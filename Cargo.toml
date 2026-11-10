@@ -1,0 +1,17 @@
+[package]
+name = "recorte-gif"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Rune e rune-kit fixados na mesma revisão de `dev` (ver DESCOBERTAS.md, seção 13).
+rune = { git = "https://github.com/anomalyco/rune", rev = "29aacb688883a9712bc27175bdafd99fc6edb421", default-features = false, features = ["embedded-fonts"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
