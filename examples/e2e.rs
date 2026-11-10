@@ -55,11 +55,18 @@ fn send(inputs: &[INPUT]) {
     unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
 }
 
-fn hotkey() {
-    let g = VIRTUAL_KEY(b'G' as u16);
-    send(&[key(VK_CONTROL, false), key(VK_MENU, false), key(g, false)]);
+fn chord(mods: &[VIRTUAL_KEY], k: VIRTUAL_KEY) {
+    let mut down: Vec<INPUT> = mods.iter().map(|m| key(*m, false)).collect();
+    down.push(key(k, false));
+    send(&down);
     std::thread::sleep(Duration::from_millis(40));
-    send(&[key(g, true), key(VK_MENU, true), key(VK_CONTROL, true)]);
+    let mut up = vec![key(k, true)];
+    up.extend(mods.iter().rev().map(|m| key(*m, true)));
+    send(&up);
+}
+
+fn hotkey() {
+    chord(&[VK_CONTROL, VK_MENU], VIRTUAL_KEY(b'G' as u16));
 }
 
 fn esc() {
@@ -186,6 +193,44 @@ fn indicator_window() -> Option<NativeWindow> {
     }
 }
 
+/// Origem da área cliente da janela de configurações (pixels físicos) e escala.
+fn settings_window() -> Option<(i32, i32, f64)> {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::core::HSTRING;
+    unsafe {
+        let hwnd = FindWindowW(None, &HSTRING::from("Recorte GIF — Configurações")).ok()?;
+        let mut p = POINT::default();
+        let _ = ClientToScreen(hwnd, &mut p);
+        Some((p.x, p.y, f64::from(GetDpiForWindow(hwnd)) / 96.0))
+    }
+}
+
+/// Posições (pontos lógicos) dos controles, calculadas pelo runtime headless do Rune
+/// com a mesma view usada pelo app.
+fn settings_positions() -> Vec<(String, f32, f32)> {
+    use recorte_gif::ui::settings_ui::{SIZE, SettingsUi, view};
+    let ui = SettingsUi::new(
+        recorte_gif::settings::Settings::default(),
+        std::rc::Rc::new(|_: Option<&rune::Shortcut>| Ok(())),
+        std::sync::Arc::new(|_| {}),
+    );
+    let env = rune::Env {
+        system_dark: true,
+        scale: 1.0,
+    };
+    let mut rt = rune::Runtime::new(ui, view, SIZE, env);
+    rt.frame(0.0);
+    ["fps-30", "atalho"]
+        .iter()
+        .map(|k| {
+            let (x, y) = rt.find(k).unwrap();
+            (k.to_string(), x, y)
+        })
+        .collect()
+}
+
 // ---------- verificação do GIF ----------
 
 #[derive(Debug)]
@@ -285,8 +330,9 @@ struct AppProc {
 }
 
 impl AppProc {
-    fn start(exe: &Path, config: &Path) -> Self {
+    fn start(exe: &Path, config: &Path, args: &[&str]) -> Self {
         let mut child = Command::new(exe)
+            .args(args)
             .env("RECORTE_GIF_CONFIG", config)
             .env("RECORTE_GIF_TRACE", "1")
             .stdout(Stdio::piped())
@@ -451,7 +497,7 @@ fn main() {
         let _ = GetCursorPos(&mut original);
     }
 
-    let app = AppProc::start(&app_exe, &config);
+    let app = AppProc::start(&app_exe, &config, &[]);
     let ready = app.wait_for("PRONTO", Duration::from_secs(20), &mut log);
     r.title("0. Inicialização");
     r.check(
@@ -711,6 +757,76 @@ fn main() {
         "nenhum erro reportado pelo app".into(),
     );
 
+    drop(app);
+
+    // ---------- 7. configurações pela interface ----------
+    r.title("7. Configurações: FPS e troca do atalho pela interface");
+    let app = AppProc::start(&app_exe, &config, &["--configuracoes"]);
+    let ready = app.wait_for("PRONTO", Duration::from_secs(20), &mut log);
+    r.check(
+        ready.is_some(),
+        "app reiniciou com a janela de configurações".into(),
+    );
+    std::thread::sleep(Duration::from_millis(1200));
+    match settings_window() {
+        None => r.check(false, "janela de configurações não encontrada".into()),
+        Some((ox, oy, scale)) => {
+            let pos = settings_positions();
+            let at = |k: &str| {
+                let (x, y) = pos.iter().find(|p| p.0 == k).map(|p| (p.1, p.2)).unwrap();
+                (
+                    ox + (f64::from(x) * scale) as i32,
+                    oy + (f64::from(y) * scale) as i32,
+                )
+            };
+            let w = (f64::from(recorte_gif::ui::settings_ui::SIZE.0) * scale) as i32;
+            let h = (f64::from(recorte_gif::ui::settings_ui::SIZE.1) * scale) as i32;
+            screenshot(&out.join("7-configuracoes.png"), ox, oy, w, h);
+            let (x, y) = at("fps-30");
+            click(x, y);
+            std::thread::sleep(Duration::from_millis(600));
+            let saved = fs::read_to_string(&config).unwrap_or_default();
+            r.check(
+                saved.contains("\"fps\": 30"),
+                "clicar em 30 fps gravou `\"fps\": 30` no config.json".into(),
+            );
+            let (x, y) = at("atalho");
+            click(x, y);
+            std::thread::sleep(Duration::from_millis(400));
+            chord(&[VK_CONTROL, VK_SHIFT], VK_F9);
+            std::thread::sleep(Duration::from_millis(700));
+            screenshot(&out.join("7-novo-atalho.png"), ox, oy, w, h);
+            let saved = fs::read_to_string(&config).unwrap_or_default();
+            r.check(
+                saved.contains("\"atalho\": \"ctrl+shift+f9\""),
+                "gravar Ctrl+Shift+F9 no recorder salvou o novo atalho".into(),
+            );
+            app.drain(&mut log);
+            let count = |log: &Vec<String>| {
+                log.iter()
+                    .filter(|l| l.starts_with("TRACE evento Hotkey"))
+                    .count()
+            };
+            let before = count(&log);
+            hotkey(); // atalho antigo: não deve fazer nada
+            std::thread::sleep(Duration::from_millis(700));
+            app.drain(&mut log);
+            r.check(
+                count(&log) == before,
+                "o atalho antigo (Ctrl+Alt+G) foi liberado".into(),
+            );
+            move_to(960, 540);
+            chord(&[VK_CONTROL, VK_SHIFT], VK_F9);
+            std::thread::sleep(Duration::from_millis(900));
+            app.drain(&mut log);
+            r.check(
+                count(&log) == before + 1,
+                "o novo atalho (Ctrl+Shift+F9) abre o seletor".into(),
+            );
+            esc();
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
     drop(app);
     unsafe {
         let _ = SetCursorPos(original.x, original.y);
