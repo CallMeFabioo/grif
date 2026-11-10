@@ -4,7 +4,7 @@ Aplicativo desktop para Windows: um atalho global personalizável abre um seleto
 
 ## Estado do projeto
 
-- Esta pasta contém apenas instruções e a investigação inicial. Ainda não há aplicação, manifesto Cargo, testes ou pipeline de build.
+- MVP implementado (ver `README.md` e `PLANO.md`). Testes: `cargo test`; prova no Windows real: `examples/e2e.rs`.
 - Leia `DESCOBERTAS.md` antes de implementar. Ele distingue capacidades verificadas no código, propostas de arquitetura e validações pendentes.
 - O nome `Recorte GIF` é provisório.
 
