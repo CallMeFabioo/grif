@@ -481,10 +481,16 @@ fn main() {
         ),
     )
     .unwrap();
+    let release = std::env::args().any(|a| a == "--release");
     let bin = root.join("target").join("debug");
-    let app_exe = bin.join("recorte-gif.exe");
+    // `--release` testa o binário de distribuição (sem console); a fixture continua a de debug.
+    let app_exe = root
+        .join("target")
+        .join(if release { "release" } else { "debug" })
+        .join("recorte-gif.exe");
     let fixture_exe = bin.join("examples").join("fixture.exe");
     let mut log = Vec::new();
+    println!("binário testado: {}", app_exe.display());
     let mut r = Report {
         lines: vec![
             "# Prova ponta a ponta — Recorte GIF\n".into(),
