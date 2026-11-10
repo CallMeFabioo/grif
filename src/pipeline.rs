@@ -49,6 +49,7 @@ pub struct Pipeline {
     encoder: Option<EncoderWorker>,
     temp: Option<TempGif>,
     failed: Option<String>,
+    duplicates: u64,
 }
 
 impl Pipeline {
@@ -64,6 +65,7 @@ impl Pipeline {
             encoder: Some(encoder),
             temp: Some(temp),
             failed: None,
+            duplicates: 0,
         })
     }
 
@@ -71,6 +73,11 @@ impl Pipeline {
     pub fn push(&mut self, frame: RgbaFrame, t: Duration) -> Result<(), String> {
         if let Some(e) = &self.failed {
             return Err(e.clone());
+        }
+        // Conteúdo repetido (outra parte do monitor mudou): o pendente segue valendo.
+        if self.timeline.same_as_pending(&frame) {
+            self.duplicates += 1;
+            return Ok(());
         }
         let Some(done) = self.timeline.push(frame, t) else {
             return Ok(());
@@ -97,7 +104,7 @@ impl Pipeline {
         let encoder = self.encoder.take().ok_or("pipeline encerrado")?;
         let temp = self.temp.take().ok_or("pipeline encerrado")?;
         let timeline = std::mem::replace(&mut self.timeline, Timeline::new(1));
-        let coalesced = timeline.coalesced;
+        let coalesced = timeline.coalesced + self.duplicates;
         if let Some(last) = timeline.finish(stop) {
             // Bloqueia: estamos fora da captura e da interface.
             let _ = encoder.tx.send(last);
@@ -190,6 +197,18 @@ mod tests {
             1,
             "só o GIF publicado, sem temporários"
         );
+    }
+
+    #[test]
+    fn frames_repetidos_nao_viram_frames_novos_mas_mantem_o_tempo() {
+        let d = dir("dup");
+        let mut p = Pipeline::new(&d, 1, PipelineConfig::new(16, 8, 15)).unwrap();
+        for i in 0..20 {
+            p.push(frame(7), Duration::from_millis(i * 100)).unwrap();
+        }
+        let done = p.finish(Duration::from_millis(2500), STAMP).unwrap();
+        assert_eq!(done.stats.frames, 1);
+        assert_eq!(done.stats.total_cs, 250);
     }
 
     #[test]

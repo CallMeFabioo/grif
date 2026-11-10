@@ -69,6 +69,15 @@ impl<F> Timeline<F> {
         }
     }
 
+    /// Verdadeiro se `frame` é idêntico ao pendente: pode ser ignorado sem perder tempo,
+    /// pois o pendente continua valendo até a próxima mudança.
+    pub fn same_as_pending(&self, frame: &F) -> bool
+    where
+        F: PartialEq,
+    {
+        self.pending.as_ref().is_some_and(|(p, _)| p == frame)
+    }
+
     /// Devolve um frame emitido que não pôde ser entregue (fila cheia): o pendente atual
     /// passa a começar onde ele começava, preservando a duração total.
     pub fn reclaim(&mut self, emitted: Timed<F>) {
@@ -175,6 +184,15 @@ mod tests {
         let c = tl.finish(ms(400)).unwrap();
         assert_eq!((c.frame, c.delay_cs), ("c", 10));
         assert_eq!(tl_coalesced_example(), 1);
+    }
+
+    #[test]
+    fn frame_identico_ao_pendente_e_detectado() {
+        let mut tl = Timeline::new(15);
+        assert!(!tl.same_as_pending(&1));
+        tl.push(1, ms(0));
+        assert!(tl.same_as_pending(&1));
+        assert!(!tl.same_as_pending(&2));
     }
 
     fn tl_coalesced_example() -> u64 {
