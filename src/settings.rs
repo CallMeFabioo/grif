@@ -100,8 +100,11 @@ pub fn default_output_dir() -> PathBuf {
     home.join("Videos").join("Recorte GIF")
 }
 
-/// `%APPDATA%\Recorte GIF\config.json`.
+/// `%APPDATA%\Recorte GIF\config.json`, ou `RECORTE_GIF_CONFIG` (usado nos testes ponta a ponta).
 pub fn config_path() -> PathBuf {
+    if let Some(p) = std::env::var_os("RECORTE_GIF_CONFIG") {
+        return PathBuf::from(p);
+    }
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);

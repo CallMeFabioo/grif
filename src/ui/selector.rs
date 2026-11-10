@@ -131,7 +131,7 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> El {
 }
 
 pub fn view(s: &Selector, cx: &mut Cx<Selector>) -> El {
-    let [vw, vh] = cx.layout_size("root").map(|[w, h]| [w, h]).unwrap_or([
+    let [vw, vh] = cx.layout_size("root").unwrap_or([
         (f64::from(s.monitor.size.0) / s.monitor.scale) as f32,
         (f64::from(s.monitor.size.1) / s.monitor.scale) as f32,
     ]);

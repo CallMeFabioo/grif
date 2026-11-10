@@ -1,6 +1,8 @@
 //! Recorte GIF: seleciona uma região da tela, grava e gera um GIF.
 
 #[cfg(windows)]
+pub mod app;
+#[cfg(windows)]
 pub mod capture;
 #[cfg(windows)]
 pub mod cli;
