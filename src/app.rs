@@ -4,13 +4,13 @@
 //! Roda na thread da interface; tudo que bloqueia (iniciar/parar captura, finalizar o GIF)
 //! vai para threads próprias, que respondem com `AppHandle::update` carregando o `SessionId`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rune::{
     Align, App, AppHandle, AppSpec, DisplayTarget, NativeDisplayId, OverlayInput, OverlayOptions,
-    OverlayPlacement, OverlaySpec, ScreenEdge, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec,
-    WindowOptions, WindowSpec, el,
+    OverlayPlacement, OverlaySpec, ScreenEdge, Shortcut, ShortcutError, ShortcutId, Tray,
+    TrayEvent, TrayIcon, TrayItem, TraySpec, WindowOptions, WindowSpec, el,
 };
 
 use crate::capture::{CaptureOptions, Recording, local_stamp, monitor_at, monitor_geometry};
@@ -19,6 +19,7 @@ use crate::settings::{Settings, config_path};
 use crate::ui::indicator::{self, Indicator};
 use crate::ui::result::{self, Outcome, ResultUi, ShellAction};
 use crate::ui::selector::{self, Selector, Sink};
+use crate::ui::settings_ui::{self, SettingsUi};
 
 /// Espera após esconder o seletor antes de capturar, para o compositor removê-lo da tela.
 const HIDE_GRACE: Duration = Duration::from_millis(150);
@@ -32,7 +33,39 @@ pub struct Ctl {
     selector: AppHandle<Selector>,
     indicator: IndicatorOps,
     result: AppHandle<ResultUi>,
+    settings_window: AppHandle<SettingsUi>,
+    hotkey: Hotkey,
     _tray: Option<Tray>,
+}
+
+/// Registro do atalho global em runtime, compartilhado com a janela de configurações.
+/// Registra o novo antes de liberar o anterior: em conflito, o anterior continua valendo.
+#[derive(Clone)]
+struct Hotkey {
+    me: AppHandle<Ctl>,
+    current: Arc<Mutex<Option<ShortcutId>>>,
+}
+
+impl Hotkey {
+    fn set(&self, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
+        let new = next
+            .map(|sc| {
+                self.me
+                    .register_shortcut(sc.clone(), |c: &mut Ctl, _| c.dispatch(Event::Hotkey))
+            })
+            .transpose()?;
+        let mut current = self.current.lock().map_err(|_| ShortcutError::NotRunning)?;
+        if let Some(old) = *current
+            && let Err(e) = self.me.unregister_shortcut(old)
+        {
+            if let Some(new) = new {
+                let _ = self.me.unregister_shortcut(new);
+            }
+            return Err(e);
+        }
+        *current = new;
+        Ok(())
+    }
 }
 
 /// Operações sobre o overlay do indicador. O Rune não reexporta `OverlayHandle`,
@@ -195,19 +228,31 @@ impl Ctl {
         });
     }
 
-    fn check_shortcut(&mut self) {
-        let errors = self.me.take_shortcut_errors();
-        if let Some(e) = errors.first() {
-            let message = format!(
-                "o atalho {} não pôde ser registrado ({e:?}). Altere \"atalho\" em {}",
-                self.settings.atalho,
-                config_path().display()
-            );
-            eprintln!("ERRO {message}");
-            self.show_result(Outcome::Failed(message));
-        } else {
-            println!("PRONTO atalho={}", self.settings.atalho);
+    fn register_initial_shortcut(&mut self) {
+        let atalho = self.settings.atalho.clone();
+        let result = atalho
+            .parse::<Shortcut>()
+            .map_err(|e| format!("{e:?}"))
+            .and_then(|sc| self.hotkey.set(Some(&sc)).map_err(|e| format!("{e:?}")));
+        match result {
+            Ok(()) => println!("PRONTO atalho={atalho}"),
+            Err(e) => {
+                let message = format!(
+                    "o atalho {atalho} não pôde ser registrado ({e}). Escolha outro em Configurações (ícone na bandeja)."
+                );
+                eprintln!("ERRO {message}");
+                self.settings_window
+                    .update(|s: &mut SettingsUi, _| s.recorder.mark_unregistered());
+                self.show_result(Outcome::Failed(message));
+            }
         }
+    }
+
+    fn apply_settings(&mut self, settings: Settings) {
+        if let Err(e) = settings.save(&config_path()) {
+            eprintln!("ERRO {e}");
+        }
+        self.settings = settings;
     }
 }
 
@@ -255,9 +300,12 @@ pub fn run() {
         || unreachable!("o estado vem de App::init"),
         |_: &Ctl, _| el(),
     ))
-    .windowless()
-    .global_shortcut(&settings.atalho, |c: &mut Ctl, _| c.dispatch(Event::Hotkey));
+    .windowless();
     let me = app.handle();
+    let hotkey = Hotkey {
+        me: me.clone(),
+        current: Arc::new(Mutex::new(None)),
+    };
     let sink = sink_for(&me);
 
     let (selector, _) = app.window(
@@ -349,6 +397,38 @@ pub fn run() {
         }),
     );
 
+    let save_handle = me.clone();
+    let register = hotkey.clone();
+    let mut settings_state = SettingsUi::new(
+        settings.clone(),
+        std::rc::Rc::new(move |next: Option<&Shortcut>| register.set(next)),
+        Arc::new(move |s: Settings| save_handle.update(move |c: &mut Ctl, _| c.apply_settings(s))),
+    );
+    settings_state.open_folder = Arc::new(crate::platform::open_path);
+    let (settings_window, _) = app.window(
+        WindowSpec::new(
+            "settings",
+            AppSpec {
+                min_size: Some(settings_ui::SIZE),
+                ..AppSpec::new(
+                    "Recorte GIF — Configurações",
+                    settings_ui::SIZE,
+                    || unreachable!(),
+                    settings_ui::view,
+                )
+            },
+        )
+        .state(settings_state)
+        .options(WindowOptions {
+            visible: false,
+            resizable: false,
+            min_size: Some(settings_ui::SIZE),
+            max_size: Some(settings_ui::SIZE),
+            ..Default::default()
+        }),
+    );
+    let tray_settings = settings_window.clone();
+
     let tray_handle = me.clone();
     let folder = settings.pasta.clone();
     let tray = Tray::new(
@@ -357,6 +437,7 @@ pub fn run() {
             .menu(vec![
                 TrayItem::action("gravar", format!("Gravar região ({})", settings.atalho)),
                 TrayItem::action("pasta", "Abrir pasta dos GIFs"),
+                TrayItem::action("config", "Configurações…"),
                 TrayItem::Separator,
                 TrayItem::action("sair", "Sair"),
             ]),
@@ -371,6 +452,7 @@ pub fn run() {
                 let _ = std::fs::create_dir_all(&folder);
                 crate::platform::open_path(&folder);
             }
+            TrayEvent::Menu(id) if id == "config" => tray_settings.open(),
             TrayEvent::Menu(id) if id == "sair" => tray_handle.quit(),
             _ => {}
         },
@@ -388,10 +470,13 @@ pub fn run() {
         selector,
         indicator,
         result,
+        settings_window,
+        hotkey,
         _tray: tray,
     });
 
-    // Depois que o host existe: verifica o atalho e reporta erros de configuração.
+    let open_settings = std::env::args().any(|a| a == "--configuracoes");
+    // Depois que o host existe: registra o atalho e reporta erros de configuração.
     let checker = me.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(800));
@@ -399,7 +484,10 @@ pub fn run() {
             if let Some(e) = settings_error {
                 c.show_result(Outcome::Failed(e));
             }
-            c.check_shortcut();
+            c.register_initial_shortcut();
+            if open_settings {
+                c.settings_window.open();
+            }
         });
     });
     app.run();
