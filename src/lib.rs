@@ -13,3 +13,4 @@ pub mod platform;
 pub mod session;
 pub mod settings;
 pub mod timeline;
+pub mod ui;
