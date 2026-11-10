@@ -9,6 +9,8 @@ publish = false
 gif = "0.14.2"
 # Rune e rune-kit fixados na mesma revisão de `dev` (ver DESCOBERTAS.md, seção 13).
 rune = { git = "https://github.com/anomalyco/rune", rev = "29aacb688883a9712bc27175bdafd99fc6edb421", default-features = false, features = ["embedded-fonts"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_System_LibraryLoader"] }
 windows-capture = "2.0.1"
 
