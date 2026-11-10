@@ -8,5 +8,14 @@ fn view(_: &State, _: &mut Cx<State>) -> El {
 }
 
 fn main() {
-    rune::run(AppSpec::new("Recorte GIF", (320.0, 200.0), State::default, view));
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(code) = recorte_gif::cli::run(&args) {
+        std::process::exit(code);
+    }
+    rune::run(AppSpec::new(
+        "Recorte GIF",
+        (320.0, 200.0),
+        State::default,
+        view,
+    ));
 }
