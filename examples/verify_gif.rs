@@ -63,7 +63,7 @@ fn main() {
             }
         }
         let mut votes = [0u64; 6];
-        for px in canvas.chunks_exact(4) {
+        for px in canvas.as_chunks::<4>().0 {
             let (i, dist) = nearest(px);
             pixels += 1;
             if dist > 40 {

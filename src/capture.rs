@@ -161,7 +161,7 @@ impl GraphicsCaptureApiHandler for Handler {
         let mut data = buf.as_nopadding_buffer(&mut scratch).to_vec();
         s.scratch = scratch;
         // A área de trabalho pode ter alfa indefinido; o GIF é opaco.
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
         drop(buf);
