@@ -3,3 +3,4 @@
 pub mod indicator;
 pub mod result;
 pub mod selector;
+pub mod settings_ui;
