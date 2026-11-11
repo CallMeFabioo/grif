@@ -171,12 +171,15 @@ struct NativeWindow {
     visible: bool,
     rect: (i32, i32, i32, i32),
     affinity: u32,
+    /// WS_EX_TRANSPARENT: o Rune liga quando o mouse está fora das regiões clicáveis.
+    click_through: bool,
 }
 
 fn indicator_window() -> Option<NativeWindow> {
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowDisplayAffinity, GetWindowRect, IsWindowVisible,
+        FindWindowW, GWL_EXSTYLE, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+        IsWindowVisible, WS_EX_TRANSPARENT,
     };
     use windows::core::HSTRING;
     unsafe {
@@ -189,6 +192,7 @@ fn indicator_window() -> Option<NativeWindow> {
             visible: IsWindowVisible(hwnd).as_bool(),
             rect: (rc.left, rc.top, rc.right, rc.bottom),
             affinity,
+            click_through: GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0,
         })
     }
 }
@@ -518,6 +522,9 @@ fn main() {
     r.title("1. Atalho → seleção → gravação → atalho → GIF");
     let rect = (300, 200, 480, 320);
     let mut fx = fixture(&fixture_exe, rect, 500, 5000);
+    // O seletor abre no monitor do cursor: garante o monitor principal.
+    move_to(rect.0 - 20, rect.1 - 20);
+    std::thread::sleep(Duration::from_millis(200));
     hotkey();
     std::thread::sleep(Duration::from_millis(900));
     screenshot(&out.join("1-seletor-aberto.png"), 250, 150, 900, 450);
@@ -626,12 +633,33 @@ fn main() {
     ));
     r.check(
         ind.as_ref().is_some_and(|w| {
-            w.visible && w.affinity == 0x11 && w.rect.0 >= rect.0 && w.rect.2 <= rect.0 + rect.2
+            w.visible
+                && w.affinity == 0x11
+                && w.rect.0 <= rect.0 - 2
+                && w.rect.1 <= rect.1 - 2
+                && w.rect.2 >= rect.0 + rect.2 + 2
+                && w.rect.3 >= rect.1 + rect.3 + 2
         }),
-        "indicador visível na tela, sobre a área, com WDA_EXCLUDEFROMCAPTURE (0x11)".into(),
+        "indicador visível, com WDA_EXCLUDEFROMCAPTURE (0x11), cobrindo a área inteira + moldura de 2 px".into(),
     );
-    // Indicador (190×40) no canto superior direito da seleção, 8 pt abaixo do topo; botão à direita.
+    // Mouse no meio da área: o overlay deixa o clique passar para o app embaixo.
+    move_to(rect.0 + rect.2 / 2, rect.1 + rect.3 / 2);
+    std::thread::sleep(Duration::from_millis(400));
+    let middle = indicator_window();
+    // Pílula (190×40) no canto superior direito da seleção, 8 pt abaixo do topo; botão à direita.
     let (bx, by) = (rect.0 + rect.2 - 10 - 35, rect.1 + 8 + 20);
+    move_to(bx, by);
+    std::thread::sleep(Duration::from_millis(400));
+    let on_button = indicator_window();
+    r.note(format!(
+        "click-through no meio da área: {:?}; sobre o Parar: {:?}",
+        middle.as_ref().map(|w| w.click_through),
+        on_button.as_ref().map(|w| w.click_through)
+    ));
+    r.check(
+        middle.is_some_and(|w| w.click_through) && on_button.is_some_and(|w| !w.click_through),
+        "moldura não bloqueia o mouse dentro da área; só o botão Parar recebe clique".into(),
+    );
     click(bx, by);
     let res = app.wait_for("RESULTADO", Duration::from_secs(20), &mut log);
     let _ = fx.kill();

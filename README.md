@@ -11,9 +11,10 @@ cargo run --release
 ```
 
 1. O app fica na bandeja (ícone vermelho). Atalho padrão: **Ctrl+Alt+G**.
-2. Pressione o atalho com o cursor no monitor desejado: a tela escurece.
+2. Pressione o atalho com o cursor no monitor desejado: a tela escurece levemente (o conteúdo continua visível, ao vivo).
 3. Arraste para selecionar a área (Esc cancela). Ao soltar, a gravação começa.
-4. Pare com o mesmo atalho ou com o botão **■ Parar** do indicador.
+4. Durante a gravação a moldura vermelha da área e o botão **■ Parar** ficam na tela (fora do GIF;
+   o mouse continua clicando normalmente dentro da área). Pare com o mesmo atalho ou com o botão.
 5. A janela de resultado oferece **Abrir**, **Abrir pasta** e **Copiar arquivo**.
 
 GIFs vão para `%USERPROFILE%\Videos\Recorte GIF` com nomes `recorte-AAAAMMDD-HHMMSS.gif`

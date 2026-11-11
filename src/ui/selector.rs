@@ -113,11 +113,12 @@ pub fn on_key(s: &mut Selector, ev: &KeyEvent, _: &mut Tx) -> bool {
     false
 }
 
-const MASK: Color = Color {
+/// Leve, para o conteúdo ao vivo continuar visível enquanto se escolhe a área.
+pub const MASK: Color = Color {
     r: 0.0,
     g: 0.0,
     b: 0.0,
-    a: 0.45,
+    a: 0.2,
 };
 const ACCENT: Color = Color {
     r: 0.95,

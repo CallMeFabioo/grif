@@ -71,7 +71,7 @@ impl Hotkey {
 /// Operações sobre o overlay do indicador. O Rune não reexporta `OverlayHandle`,
 /// então o tipo fica capturado nestes closures.
 struct IndicatorOps {
-    show: Box<dyn Fn(SessionId, isize, [f32; 4])>,
+    show: Box<dyn Fn(SessionId, isize, indicator::Layout)>,
     hide: Box<dyn Fn()>,
 }
 
@@ -129,7 +129,7 @@ impl Ctl {
             Effect::CloseSelector => self.selector.hide(),
             Effect::StartCapture { id, target } => self.start_capture(id, target),
             Effect::ShowIndicator { id, target } => {
-                (self.indicator.show)(id, target.hmonitor, indicator::placement(&target))
+                (self.indicator.show)(id, target.hmonitor, indicator::layout(&target))
             }
             Effect::HideIndicator => (self.indicator.hide)(),
             Effect::StopCapture { id } => {
@@ -337,7 +337,7 @@ pub fn run() {
     let indicator = app.overlay(
         OverlaySpec {
             name: "Recorte GIF — gravando",
-            size: indicator::SIZE,
+            size: indicator::PILL,
             edge: ScreenEdge::Top,
             margin: 0.0,
             align: Align::Start,
@@ -361,8 +361,9 @@ pub fn run() {
     );
     let (ind_show, ind_hide) = (indicator.clone(), indicator);
     let indicator = IndicatorOps {
-        show: Box::new(move |id, hmonitor, [x, y, width, height]| {
-            ind_show.update(move |s: &mut Indicator, _| s.start(id));
+        show: Box::new(move |id, hmonitor, layout: indicator::Layout| {
+            let [x, y, width, height] = layout.window;
+            ind_show.update(move |s: &mut Indicator, _| s.start(id, layout));
             ind_show.set_display(DisplayTarget::Native(NativeDisplayId::Windows(hmonitor)));
             ind_show.set_placement(Some(OverlayPlacement::Rect {
                 x,
