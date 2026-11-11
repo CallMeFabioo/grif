@@ -52,6 +52,10 @@ pub enum Event {
     StopRequested {
         id: SessionId,
     },
+    /// Esc durante a gravação: descarta sem gerar GIF.
+    CancelRequested {
+        id: SessionId,
+    },
     Finished {
         id: SessionId,
         path: PathBuf,
@@ -171,6 +175,10 @@ impl Session {
                 Phase::Finishing { id },
                 vec![E::HideIndicator, E::StopCapture { id }],
             ),
+            (
+                Phase::Starting { id, .. } | Phase::Recording { id, .. },
+                Event::CancelRequested { id: got },
+            ) if got == id => (Phase::Idle, vec![E::HideIndicator, E::CancelCapture { id }]),
             (Phase::Recording { id, .. }, Event::StopRequested { id: got }) if got == id => (
                 Phase::Finishing { id },
                 vec![E::HideIndicator, E::StopCapture { id }],
@@ -247,6 +255,28 @@ mod tests {
         });
         s.step(Event::CaptureStarted { id });
         (s, id)
+    }
+
+    #[test]
+    fn esc_durante_a_gravacao_descarta_sem_gif() {
+        let (mut s, id) = started();
+        let fx = s.step(Event::CancelRequested { id });
+        assert_eq!(
+            fx,
+            vec![Effect::HideIndicator, Effect::CancelCapture { id }]
+        );
+        assert_eq!(s.phase, Phase::Idle);
+        // Um Parar atrasado da mesma sessão não faz nada.
+        assert!(s.step(Event::StopRequested { id }).is_empty());
+        // Cancelamento de outra sessão é ignorado.
+        let (mut s, id) = started();
+        assert!(
+            s.step(Event::CancelRequested {
+                id: SessionId(id.0 + 7)
+            })
+            .is_empty()
+        );
+        assert!(matches!(s.phase, Phase::Recording { .. }));
     }
 
     #[test]

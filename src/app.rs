@@ -35,6 +35,8 @@ pub struct Ctl {
     result: AppHandle<ResultUi>,
     settings_window: AppHandle<SettingsUi>,
     hotkey: Hotkey,
+    /// Esc global, registrado só enquanto o indicador está na tela.
+    escape: Option<ShortcutId>,
     _tray: Option<Tray>,
 }
 
@@ -129,9 +131,13 @@ impl Ctl {
             Effect::CloseSelector => self.selector.hide(),
             Effect::StartCapture { id, target } => self.start_capture(id, target),
             Effect::ShowIndicator { id, target } => {
-                (self.indicator.show)(id, target.hmonitor, indicator::layout(&target))
+                (self.indicator.show)(id, target.hmonitor, indicator::layout(&target));
+                self.arm_escape(id);
             }
-            Effect::HideIndicator => (self.indicator.hide)(),
+            Effect::HideIndicator => {
+                (self.indicator.hide)();
+                self.disarm_escape();
+            }
             Effect::StopCapture { id } => {
                 let Some(rec) = self.take_recording(id) else {
                     self.dispatch(Event::FinishFailed {
@@ -162,6 +168,7 @@ impl Ctl {
             }
             Effect::CancelCapture { id } => {
                 if let Some(rec) = self.take_recording(id) {
+                    println!("CANCELADO sessao={}", id.0);
                     // Parar faz join da thread de captura: fora da interface.
                     std::thread::spawn(move || drop(rec));
                 }
@@ -172,6 +179,26 @@ impl Ctl {
                 self.show_result(Outcome::Failed(message));
             }
             Effect::HideResult => self.result.hide(),
+        }
+    }
+
+    /// Esc descarta a gravação. O indicador não recebe foco (é um overlay não ativável),
+    /// então o Esc é um atalho global que existe só durante a gravação.
+    fn arm_escape(&mut self, id: SessionId) {
+        self.disarm_escape();
+        let shortcut: Shortcut = "escape".parse().expect("escape");
+        match self.me.register_shortcut(shortcut, move |c: &mut Ctl, _| {
+            c.dispatch(Event::CancelRequested { id })
+        }) {
+            Ok(sid) => self.escape = Some(sid),
+            // Sem o Esc, Parar e o atalho continuam funcionando.
+            Err(e) => eprintln!("ERRO Esc indisponível durante a gravação: {e:?}"),
+        }
+    }
+
+    fn disarm_escape(&mut self) {
+        if let Some(sid) = self.escape.take() {
+            let _ = self.me.unregister_shortcut(sid);
         }
     }
 
@@ -300,7 +327,9 @@ pub fn run() {
         || unreachable!("o estado vem de App::init"),
         |_: &Ctl, _| el(),
     ))
-    .windowless();
+    .windowless()
+    // Necessário para o Esc sem modificadores durante a gravação.
+    .allow_unmodified_shortcuts();
     let me = app.handle();
     let hotkey = Hotkey {
         me: me.clone(),
@@ -473,6 +502,7 @@ pub fn run() {
         result,
         settings_window,
         hotkey,
+        escape: None,
         _tray: tray,
     });
 

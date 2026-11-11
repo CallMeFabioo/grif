@@ -607,6 +607,54 @@ fn main() {
         "nenhum erro reportado".into(),
     );
 
+    // ---------- 2b. Esc durante a gravação ----------
+    r.title("2b. Esc durante a gravação descarta sem GIF");
+    let before = gifs(&gif_dir).len();
+    app.drain(&mut log);
+    let mark = log.len();
+    let rect = (300, 200, 400, 260);
+    let mut fx = fixture(&fixture_exe, rect, 500, i64::MAX);
+    move_to(rect.0 - 20, rect.1 - 20);
+    std::thread::sleep(Duration::from_millis(200));
+    hotkey();
+    std::thread::sleep(Duration::from_millis(900));
+    drag((rect.0, rect.1), (rect.0 + rect.2, rect.1 + rect.3));
+    move_to(1900, 1060);
+    std::thread::sleep(Duration::from_millis(1500));
+    let recording = indicator_window().is_some_and(|w| w.visible);
+    esc();
+    let cancelled = app.wait_for("CANCELADO", Duration::from_secs(10), &mut log);
+    std::thread::sleep(Duration::from_millis(1500));
+    app.drain(&mut log);
+    let _ = fx.kill();
+    r.check(
+        recording,
+        "gravação em andamento (indicador visível) antes do Esc".into(),
+    );
+    r.check(
+        cancelled.is_some(),
+        format!(
+            "Esc cancelou a gravação: `{}`",
+            cancelled.unwrap_or_default()
+        ),
+    );
+    r.check(
+        !indicator_window().is_some_and(|w| w.visible),
+        "indicador e moldura sumiram".into(),
+    );
+    r.check(
+        gifs(&gif_dir).len() == before && !log[mark..].iter().any(|l| l.starts_with("RESULTADO")),
+        "nenhum GIF gerado".into(),
+    );
+    let parts = fs::read_dir(&gif_dir)
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+                .count()
+        })
+        .unwrap_or(0);
+    r.check(parts == 0, format!("temporário removido ({parts} `.part`)"));
+
     // ---------- 3. botão Parar, indicador sobre a área, segundo monitor ----------
     r.title(
         "3. Botão Parar do indicador, com o indicador dentro da área gravada (exclusão da captura)",
@@ -646,7 +694,7 @@ fn main() {
     move_to(rect.0 + rect.2 / 2, rect.1 + rect.3 / 2);
     std::thread::sleep(Duration::from_millis(400));
     let middle = indicator_window();
-    // Pílula (190×40) no canto superior direito da seleção, 8 pt abaixo do topo; botão à direita.
+    // Pílula (270×40) no canto superior direito da seleção, 8 pt abaixo do topo; botão à direita.
     let (bx, by) = (rect.0 + rect.2 - 10 - 35, rect.1 + 8 + 20);
     move_to(bx, by);
     std::thread::sleep(Duration::from_millis(400));

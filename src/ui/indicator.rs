@@ -13,7 +13,7 @@ use crate::geometry::MonitorGeometry;
 use crate::session::{Event, SessionId, Target};
 
 /// Tamanho da pílula (tempo + Parar), em pontos.
-pub const PILL: (f32, f32) = (190.0, 40.0);
+pub const PILL: (f32, f32) = (270.0, 40.0);
 /// Espessura da moldura, desenhada por fora da área gravada.
 pub const BORDER: f32 = 2.0;
 
@@ -111,6 +111,12 @@ fn pill(s: &Indicator) -> El {
         .child(el().size(10.0, 10.0).radius(5.0).fill(RED))
         .child(text(clock).font(type_::TITLE).color(Color::WHITE))
         .child(el().grow(1.0))
+        .child(
+            text("Esc cancela")
+                .key("esc-hint")
+                .font(type_::LABEL)
+                .color(Color::WHITE.alpha(0.6)),
+        )
         .child(stop)
 }
 
@@ -184,7 +190,7 @@ mod tests {
     fn pilula_fica_fora_da_selecao_quando_ha_espaco() {
         let l = compute(&M, [100.0, 100.0, 400.0, 300.0]);
         let abs = |l: &Layout| (l.window[0] + l.pill[0], l.window[1] + l.pill[1]);
-        assert_eq!(abs(&l), (310.0, 408.0), "abaixo");
+        assert_eq!(abs(&l), (230.0, 408.0), "abaixo");
         let l = compute(&M, [100.0, 700.0, 400.0, 370.0]);
         assert_eq!(abs(&l).1, 700.0 - 8.0 - 40.0, "acima");
         let l = compute(&M, [0.0, 0.0, 1920.0, 1080.0]);
@@ -196,6 +202,7 @@ mod tests {
         let l = compute(&M, [100.0, 100.0, 400.0, 300.0]);
         // Overlay cobre da moldura até a pílula (abaixo).
         assert_eq!(l.window, [98.0, 98.0, 404.0, 350.0]);
+        assert_eq!(l.pill, [132.0, 310.0]);
         assert_eq!(l.frame, [0.0, 0.0, 404.0, 304.0]);
         // Seleção encostada no canto: a moldura não sai do monitor.
         let l = compute(&M, [0.0, 0.0, 1920.0, 1080.0]);
@@ -208,8 +215,9 @@ mod tests {
             scale: 1.5,
         };
         let l = compute(&m, [50.0, 50.0, 200.0, 100.0]);
-        assert_eq!(l.frame, [0.0, 0.0, 204.0, 104.0]);
-        assert_eq!(l.window[0..2], [48.0, 48.0]);
+        // A pílula (270 pt) é mais larga que a seleção e encosta na borda esquerda.
+        assert_eq!(l.frame, [48.0, 0.0, 204.0, 104.0]);
+        assert_eq!(l.window[0..2], [0.0, 48.0]);
     }
 
     fn runtime(events: Arc<Mutex<Vec<Event>>>) -> Runtime<Indicator> {
