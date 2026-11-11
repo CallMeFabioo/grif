@@ -538,7 +538,7 @@ fn main() {
     let elapsed = released.elapsed().as_secs_f64();
     let res = app.wait_for("RESULTADO", Duration::from_secs(20), &mut log);
     std::thread::sleep(Duration::from_millis(600));
-    screenshot(&out.join("1-resultado.png"), 1400, 780, 520, 260);
+    screenshot(&out.join("1-resultado.png"), 1380, 560, 540, 520);
     let _ = fx.kill();
     r.check(
         res.is_some(),

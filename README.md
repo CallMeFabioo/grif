@@ -14,8 +14,10 @@ cargo run --release
 2. Pressione o atalho com o cursor no monitor desejado: a tela escurece levemente (o conteúdo continua visível, ao vivo).
 3. Arraste para selecionar a área (Esc cancela). Ao soltar, a gravação começa.
 4. Durante a gravação a moldura vermelha da área e o botão **■ Parar** ficam na tela (fora do GIF;
-   o mouse continua clicando normalmente dentro da área). Pare com o mesmo atalho ou com o botão.
-5. A janela de resultado oferece **Abrir**, **Abrir pasta** e **Copiar arquivo**.
+   o mouse continua clicando normalmente dentro da área). Pare com o mesmo atalho ou com o botão;
+   **Esc** descarta a gravação sem gerar GIF.
+5. A janela de resultado toca a prévia do GIF e mostra dimensões, duração e tamanho, com
+   **Copiar arquivo**, **Abrir** e **Mostrar na pasta**.
 
 GIFs vão para `%USERPROFILE%\Videos\Recorte GIF` com nomes `recorte-AAAAMMDD-HHMMSS.gif`
 (sem sobrescrever). Configurações (atalho, FPS, cursor, duração máxima) pelo menu da bandeja
@@ -38,7 +40,8 @@ recorte-gif --gravar-regiao X,Y,LARGURA,ALTURA --segundos 3 [--saida PASTA] [--f
 | `encoder` | Worker GIF (NeuQuant por frame) |
 | `output` | Temporário `.part`, nome único sem sobrescrever, limpeza de órfãos |
 | `capture` | WGC por `HMONITOR`, recorte no callback, parada pelo relógio (QPC) e não por frame novo |
-| `ui/*` | Seletor, indicador (overlay excluído da captura), resultado e configurações |
+| `ui/*` | Seletor, indicador (overlay excluído da captura), resultado com prévia animada e configurações |
+| `ui/kit` | Peças no estilo do [Hex](https://github.com/anomalyco/hex) sobre `rune-kit` + tema OpenCode |
 | `app` | Controlador: executa os efeitos da sessão, atalho, bandeja e janelas |
 
 ## Testes
@@ -49,6 +52,12 @@ cargo fmt --check; cargo clippy --all-targets; cargo test
 
 Os testes unitários e headless (Rune) cobrem estados, coordenadas, timeline, fila, arquivos,
 encoder (decodificando o GIF gerado) e as interações das janelas.
+
+Revisão visual com o renderer real do Rune (configurações, resultado, erro; `--theme light` também):
+
+```powershell
+$env:RECORTE_SNAP="result"; cargo run --example snap -- --snap proof/ui/result.png
+```
 
 ### Prova ponta a ponta no Windows real
 

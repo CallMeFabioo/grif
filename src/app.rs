@@ -4,6 +4,7 @@
 //! Roda na thread da interface; tudo que bloqueia (iniciar/parar captura, finalizar o GIF)
 //! vai para threads próprias, que respondem com `AppHandle::update` carregando o `SessionId`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +19,8 @@ use crate::session::{Effect, Event, Session, SessionId, Target};
 use crate::settings::{Settings, config_path};
 use crate::ui::indicator::{self, Indicator};
 use crate::ui::kit;
-use crate::ui::result::{self, Outcome, ResultUi, ShellAction};
+use crate::ui::preview;
+use crate::ui::result::{self, Outcome, PreviewState, ResultUi, ShellAction};
 use crate::ui::selector::{self, Selector, Sink};
 use crate::ui::settings_ui::{self, SettingsUi};
 
@@ -34,6 +36,10 @@ pub struct Ctl {
     selector: AppHandle<Selector>,
     indicator: IndicatorOps,
     result: AppHandle<ResultUi>,
+    /// Quadros da prévia (escritos pela thread da prévia, desenhados pela janela de resultado).
+    preview: rune::Pixels,
+    /// Para a thread da prévia atual.
+    preview_stop: Option<Arc<AtomicBool>>,
     settings_window: AppHandle<SettingsUi>,
     hotkey: Hotkey,
     /// Esc global, registrado só enquanto o indicador está na tela.
@@ -179,7 +185,10 @@ impl Ctl {
                 eprintln!("ERRO {message}");
                 self.show_result(Outcome::Failed(message));
             }
-            Effect::HideResult => self.result.hide(),
+            Effect::HideResult => {
+                self.stop_preview();
+                self.result.hide();
+            }
         }
     }
 
@@ -203,9 +212,59 @@ impl Ctl {
         }
     }
 
-    fn show_result(&self, outcome: Outcome) {
+    fn stop_preview(&mut self) {
+        if let Some(stop) = self.preview_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Decodifica e toca a prévia fora da interface; a janela recebe os fatos do arquivo.
+    fn start_preview(&mut self, path: std::path::PathBuf) {
+        self.stop_preview();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.preview_stop = Some(stop.clone());
+        let pixels = self.preview.clone();
+        let window = self.result.clone();
+        std::thread::spawn(move || {
+            let first = pixels.clone();
+            let decoded = preview::decode(
+                &path,
+                preview::MAX_PX,
+                preview::BUDGET,
+                &stop,
+                |w, h, px| first.set(w, h, px.to_vec()),
+            );
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            match decoded {
+                Ok(p) => {
+                    let info = p.info;
+                    window.update(move |s: &mut ResultUi, _| {
+                        s.preview_state = PreviewState::Ready(info)
+                    });
+                    preview::play(p, pixels, stop);
+                }
+                Err(e) => {
+                    eprintln!("ERRO prévia: {e}");
+                    window
+                        .update(|s: &mut ResultUi, _| s.preview_state = PreviewState::Unavailable);
+                }
+            }
+        });
+    }
+
+    fn show_result(&mut self, outcome: Outcome) {
+        let size = outcome.size();
+        match &outcome {
+            Outcome::Saved(path) => self.start_preview(path.clone()),
+            Outcome::Failed(_) => self.stop_preview(),
+        }
         self.result
-            .update(move |s: &mut ResultUi, _| s.set(outcome));
+            .update(move |s: &mut ResultUi, tx: &mut rune::Tx| {
+                s.set(outcome);
+                tx.resize_window_instant(size);
+            });
         self.result.place(
             DisplayTarget::UnderPointer,
             OverlayPlacement::Edge {
@@ -409,20 +468,24 @@ pub fn run() {
         }),
     };
 
+    let result_state = ResultUi::new(sink.clone(), Arc::new(run_shell));
+    let preview_pixels = result_state.preview.clone();
     let (result, _) = app.window(
         WindowSpec::new(
             "result",
             AppSpec {
-                min_size: Some(result::SIZE),
+                min_size: Some(result::SIZE_FAILED),
+                fonts: kit::FONTS,
+                families: kit::FAMILIES,
                 ..AppSpec::new("Recorte GIF", result::SIZE, || unreachable!(), result::view)
             },
         )
-        .state(ResultUi::new(sink.clone(), Arc::new(run_shell)))
+        .state(result_state)
         .options(WindowOptions {
             visible: false,
             resizable: false,
             always_on_top: true,
-            min_size: Some(result::SIZE),
+            min_size: Some(result::SIZE_FAILED),
             max_size: Some(result::SIZE),
             ..Default::default()
         }),
@@ -503,6 +566,8 @@ pub fn run() {
         selector,
         indicator,
         result,
+        preview: preview_pixels,
+        preview_stop: None,
         settings_window,
         hotkey,
         escape: None,
