@@ -1,16 +1,24 @@
-//! Janela de configurações: atalho (gravado com o `ShortcutRecorder` do rune-kit), FPS,
-//! cursor e duração máxima. Cada mudança é aplicada e salva na hora.
+//! Janela de configurações no estilo do Hex: seções com cards de linhas (título, descrição,
+//! controle), componentes do `rune-kit` e tema OpenCode. Cada mudança é aplicada e salva na hora.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::tok::{self, type_};
-use rune::{Color, Cursor, Cx, El, Shortcut, ShortcutError, Tx, col, el, row, text};
-use rune_kit::{Kit, ShortcutRecorder, ShortcutRecorderState};
+use rune::{Cx, El, Shortcut, ShortcutError, Tx, el};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, SegmentedControl, ShortcutRecorder, ShortcutRecorderState,
+    Switch,
+};
+
+use super::kit::{self, page, section, setting_row};
 
 use crate::settings::Settings;
 
-pub const SIZE: (f32, f32) = (560.0, 340.0);
+pub const SIZE: (f32, f32) = (620.0, 456.0);
+
+pub const FPS: [u32; 4] = [10, 15, 20, 30];
+pub const MAX_SECS: [u32; 4] = [30, 60, 120, 300];
+const MAX_LABELS: [&str; 4] = ["30 s", "1 min", "2 min", "5 min"];
 
 /// Registra o novo atalho antes de liberar o anterior; erro mantém o anterior.
 pub type Register = Rc<dyn Fn(Option<&Shortcut>) -> Result<(), ShortcutError>>;
@@ -64,24 +72,6 @@ impl SettingsUi {
     }
 }
 
-fn chip(key: String, label: String, on: bool) -> El {
-    let t = tok::theme(true);
-    el().key(key)
-        .role("button")
-        .label(label.clone())
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .px(10.0)
-        .py(5.0)
-        .radius(6.0)
-        .fill(if on {
-            tok::accent(0, true)
-        } else {
-            t.control_off
-        })
-        .child(text(label).font(type_::LABEL).color(Color::WHITE))
-}
-
 /// Mantém o fim do caminho (a parte que identifica a pasta) e marca o corte com "…".
 pub fn shorten(path: &str, max: usize) -> String {
     let n = path.chars().count();
@@ -92,96 +82,93 @@ pub fn shorten(path: &str, max: usize) -> String {
     format!("…{tail}")
 }
 
-fn line(label: &str, control: El) -> El {
-    let t = tok::theme(true);
-    row()
-        .w_full()
-        .gap(12.0)
-        .center_y()
-        .child(
-            el().w(150.0)
-                .child(text(label.to_string()).font(type_::BODY).color(t.text)),
-        )
-        .child(control)
-}
-
-pub fn view(s: &SettingsUi, _: &mut Cx<SettingsUi>) -> El {
-    let t = tok::theme(true);
-    let k = Kit::neutral(true);
+pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
+    let k = kit::kit(cx.system_dark());
     let recorder =
         ShortcutRecorder::new("atalho", &s.recorder, |s: &mut SettingsUi| &mut s.recorder)
             .label("Atalho para gravar")
             .on_change(|s: &mut SettingsUi, next: Option<&Shortcut>, _: &mut Tx| {
                 s.change_shortcut(next)
             })
-            .build(&k);
+            .build(k);
 
-    let mut fps = row().gap(6.0);
-    for v in [10u32, 15, 20, 30] {
-        fps = fps.child(
-            chip(format!("fps-{v}"), v.to_string(), s.settings.fps == v)
-                .on_press(move |s: &mut SettingsUi| s.set_fps(v)),
-        );
-    }
-    let mut max = row().gap(6.0);
-    for v in [30u32, 60, 120, 300] {
-        max = max.child(
-            chip(
-                format!("max-{v}"),
-                format!("{v} s"),
-                s.settings.duracao_max_s == v,
-            )
-            .on_press(move |s: &mut SettingsUi| s.set_max(v)),
-        );
-    }
-    let cursor = row()
-        .gap(6.0)
-        .child(
-            chip("cursor-sim".into(), "Sim".into(), s.settings.cursor)
-                .on_press(|s: &mut SettingsUi| s.set_cursor(true)),
-        )
-        .child(
-            chip("cursor-nao".into(), "Não".into(), !s.settings.cursor)
-                .on_press(|s: &mut SettingsUi| s.set_cursor(false)),
-        );
-    let folder = row()
-        .gap(8.0)
-        .center_y()
-        .child(
-            el().w(260.0).child(
-                text(shorten(&s.settings.pasta.display().to_string(), 40))
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
-            ),
-        )
-        .child(
-            chip("abrir-pasta".into(), "Abrir".into(), false).on_press(|s: &mut SettingsUi| {
-                let _ = std::fs::create_dir_all(&s.settings.pasta);
-                (s.open_folder)(&s.settings.pasta)
-            }),
-        );
-    col()
-        .w_full()
-        .h_full()
-        .padding(20.0)
-        .gap(14.0)
-        .fill(t.bg)
-        .child(
-            text("Configurações")
-                .font(type_::TITLE.lh(22.0))
-                .color(t.text),
-        )
-        .child(line("Atalho", recorder))
-        .child(line("Quadros por segundo", fps))
-        .child(line("Mostrar cursor", cursor))
-        .child(line("Duração máxima", max))
-        .child(line("Pasta dos GIFs", folder))
-        .child(el().grow(1.0))
-        .child(
-            text("As mudanças são salvas na hora e valem para a próxima gravação.")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        )
+    let fps_labels = FPS.map(|v| v.to_string());
+    let fps = SegmentedControl::new(&fps_labels, FPS.iter().position(|&v| v == s.settings.fps))
+        .label("Quadros por segundo")
+        .width(Some(200.0))
+        .on_pick(|s: &mut SettingsUi, i: usize, _: &mut Tx| s.set_fps(FPS[i]))
+        .build(k);
+    let max = SegmentedControl::new(
+        &MAX_LABELS,
+        MAX_SECS.iter().position(|&v| v == s.settings.duracao_max_s),
+    )
+    .label("Duração máxima")
+    .width(Some(232.0))
+    .on_pick(|s: &mut SettingsUi, i: usize, _: &mut Tx| s.set_max(MAX_SECS[i]))
+    .build(k);
+    let cursor = Switch::new(s.settings.cursor)
+        .label("Mostrar cursor")
+        .hide_label()
+        .on_toggle(|s: &mut SettingsUi| s.set_cursor(!s.settings.cursor))
+        .build(k);
+    let open = Button::new("Abrir")
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut SettingsUi| {
+            let _ = std::fs::create_dir_all(&s.settings.pasta);
+            (s.open_folder)(&s.settings.pasta)
+        })
+        .build(k);
+    let folder = shorten(&s.settings.pasta.display().to_string(), 48);
+
+    page(k, "Configurações")
+        .child(section(
+            k,
+            "gravacao",
+            "Gravação",
+            vec![
+                setting_row(
+                    k,
+                    "row-atalho",
+                    "Atalho",
+                    Some("Abre a seleção e, gravando, finaliza o GIF"),
+                    recorder,
+                ),
+                setting_row(
+                    k,
+                    "row-fps",
+                    "Quadros por segundo",
+                    Some("Mais quadros: movimento mais suave, arquivo maior"),
+                    el().key("fps").child(fps),
+                ),
+                setting_row(
+                    k,
+                    "row-cursor",
+                    "Mostrar cursor",
+                    None,
+                    el().key("cursor").child(cursor),
+                ),
+                setting_row(
+                    k,
+                    "row-max",
+                    "Duração máxima",
+                    Some("A gravação para sozinha ao chegar no limite"),
+                    el().key("max").child(max),
+                ),
+            ],
+        ))
+        .child(section(
+            k,
+            "arquivos",
+            "Arquivos",
+            vec![setting_row(
+                k,
+                "row-pasta",
+                "Pasta dos GIFs",
+                Some(&folder),
+                el().key("abrir-pasta").child(open),
+            )],
+        ))
 }
 
 #[cfg(test)]
@@ -242,9 +229,9 @@ mod tests {
     #[test]
     fn escolhas_sao_salvas_na_hora() {
         let (mut rt, saved, _) = setup(false);
-        press(&mut rt, "fps-30");
-        press(&mut rt, "cursor-nao");
-        press(&mut rt, "max-120");
+        press(&mut rt, "fps/segment3");
+        press(&mut rt, "cursor");
+        press(&mut rt, "max/segment2");
         let last = saved.lock().unwrap().last().cloned().unwrap();
         assert_eq!(
             (last.fps, last.cursor, last.duracao_max_s),

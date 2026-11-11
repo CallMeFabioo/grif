@@ -17,6 +17,7 @@ use crate::capture::{CaptureOptions, Recording, local_stamp, monitor_at, monitor
 use crate::session::{Effect, Event, Session, SessionId, Target};
 use crate::settings::{Settings, config_path};
 use crate::ui::indicator::{self, Indicator};
+use crate::ui::kit;
 use crate::ui::result::{self, Outcome, ResultUi, ShellAction};
 use crate::ui::selector::{self, Selector, Sink};
 use crate::ui::settings_ui::{self, SettingsUi};
@@ -440,6 +441,8 @@ pub fn run() {
             "settings",
             AppSpec {
                 min_size: Some(settings_ui::SIZE),
+                fonts: kit::FONTS,
+                families: kit::FAMILIES,
                 ..AppSpec::new(
                     "Recorte GIF — Configurações",
                     settings_ui::SIZE,

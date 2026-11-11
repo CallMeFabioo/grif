@@ -226,7 +226,7 @@ fn settings_positions() -> Vec<(String, f32, f32)> {
     };
     let mut rt = rune::Runtime::new(ui, view, SIZE, env);
     rt.frame(0.0);
-    ["fps-30", "atalho"]
+    ["fps/segment3", "atalho"]
         .iter()
         .map(|k| {
             let (x, y) = rt.find(k).unwrap();
@@ -864,7 +864,7 @@ fn main() {
             let w = (f64::from(recorte_gif::ui::settings_ui::SIZE.0) * scale) as i32;
             let h = (f64::from(recorte_gif::ui::settings_ui::SIZE.1) * scale) as i32;
             screenshot(&out.join("7-configuracoes.png"), ox, oy, w, h);
-            let (x, y) = at("fps-30");
+            let (x, y) = at("fps/segment3");
             click(x, y);
             std::thread::sleep(Duration::from_millis(600));
             let saved = fs::read_to_string(&config).unwrap_or_default();
