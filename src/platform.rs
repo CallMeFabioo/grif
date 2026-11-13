@@ -1,12 +1,12 @@
-//! Pequenas integrações Win32 que não pertencem à captura.
+//! Small Win32 integrations that do not belong to capture.
 
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 
-/// Coordenadas em pixels físicos (o Rune/winit também faz isso ao abrir janelas).
+/// Coordinates in physical pixels (Rune/winit also does this when opening windows).
 pub fn enable_dpi_awareness() {
-    // SAFETY: sem ponteiros; falha se já definido, o que é aceitável.
+    // SAFETY: no pointers; fails if already set, which is acceptable.
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
 
@@ -17,18 +17,18 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SW_SHOWNORMAL};
 use windows::core::{HSTRING, PCWSTR, w};
 
-/// Posição do cursor em pixels físicos globais.
+/// Cursor position in global physical pixels.
 pub fn cursor_pos() -> (i32, i32) {
     let mut p = POINT::default();
-    // SAFETY: ponteiro para POINT local.
+    // SAFETY: pointer to a local POINT.
     let _ = unsafe { GetCursorPos(&mut p) };
     (p.x, p.y)
 }
 
-/// Abre com o aplicativo padrão (arquivo) ou no Explorer (pasta).
+/// Opens with the default application (file) or in Explorer (folder).
 pub fn open_path(path: &Path) {
     let file = HSTRING::from(path.as_os_str());
-    // SAFETY: strings válidas durante a chamada.
+    // SAFETY: strings valid for the duration of the call.
     unsafe {
         ShellExecuteW(
             None,
@@ -41,7 +41,7 @@ pub fn open_path(path: &Path) {
     }
 }
 
-/// Abre a pasta no Explorer com o arquivo selecionado.
+/// Opens the folder in Explorer with the file selected.
 pub fn reveal_path(path: &Path) {
     let _ = std::process::Command::new("explorer.exe")
         .arg(format!("/select,{}", path.display()))

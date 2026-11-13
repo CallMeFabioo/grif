@@ -1,4 +1,4 @@
-//! Configurações do usuário, em JSON local (`%APPDATA%\Grif\config.json`).
+//! User settings, stored as local JSON (`%APPDATA%\Grif\config.json`).
 
 use std::path::{Path, PathBuf};
 
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Atalho global no formato do Rune, por exemplo `ctrl+alt+g`.
+    /// Global shortcut in Rune format, for example `ctrl+alt+g`.
     pub atalho: String,
     pub fps: u32,
     pub cursor: bool,
@@ -32,7 +32,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Valores fora dos limites voltam ao padrão.
+    /// Out-of-range values revert to defaults.
     pub fn sanitized(mut self) -> Self {
         let d = Self::default();
         if !(1..=50).contains(&self.fps) {
@@ -56,15 +56,15 @@ impl Settings {
         self
     }
 
-    /// Lê o arquivo; se não existir, cria com os padrões. Erro de leitura devolve os padrões
-    /// e a mensagem, sem sobrescrever o arquivo do usuário.
+    /// Reads the file; if it does not exist, creates it with defaults. A read error returns
+    /// defaults and the message, without overwriting the user's file.
     pub fn load_or_create(path: &Path) -> (Self, Option<String>) {
         match std::fs::read_to_string(path) {
             Ok(text) => match serde_json::from_str::<Self>(&text) {
                 Ok(s) => (s.sanitized(), None),
                 Err(e) => (
                     Self::default(),
-                    Some(format!("configuração inválida em {}: {e}", path.display())),
+                    Some(format!("invalid configuration in {}: {e}", path.display())),
                 ),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -74,14 +74,13 @@ impl Settings {
             }
             Err(e) => (
                 Self::default(),
-                Some(format!("não foi possível ler {}: {e}", path.display())),
+                Some(format!("could not read {}: {e}", path.display())),
             ),
         }
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let err =
-            |e: &dyn std::fmt::Display| format!("não foi possível salvar {}: {e}", path.display());
+        let err = |e: &dyn std::fmt::Display| format!("could not save {}: {e}", path.display());
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| err(&e))?;
         }
@@ -100,7 +99,7 @@ pub fn default_output_dir() -> PathBuf {
     home.join("Videos").join("Grif")
 }
 
-/// `%APPDATA%\Grif\config.json`, ou `GRIF_CONFIG` (usado nos testes ponta a ponta).
+/// `%APPDATA%\Grif\config.json`, or `GRIF_CONFIG` (used by end-to-end tests).
 pub fn config_path() -> PathBuf {
     if let Some(p) = std::env::var_os("GRIF_CONFIG") {
         return PathBuf::from(p);
@@ -109,7 +108,7 @@ pub fn config_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let path = base.join("Grif").join("config.json");
-    // Preserva configurações e pasta de saída de instalações anteriores.
+    // Preserve settings and output folder from previous installations.
     let legacy = base.join("Recorte GIF").join("config.json");
     if !path.exists() && legacy.exists() {
         return legacy;
@@ -128,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn cria_padroes_e_le_de_volta() {
+    fn creates_defaults_and_reads_them_back() {
         let p = tmp("ida-volta");
         let (s, err) = Settings::load_or_create(&p);
         assert!(err.is_none());
@@ -141,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn campos_ausentes_ou_invalidos_usam_padroes() {
+    fn missing_or_invalid_fields_use_defaults() {
         let p = tmp("parcial");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, r#"{"fps": 999, "cursor": false}"#).unwrap();
@@ -153,13 +152,13 @@ mod tests {
     }
 
     #[test]
-    fn json_corrompido_nao_e_sobrescrito() {
-        let p = tmp("corrompido");
+    fn corrupted_json_is_not_overwritten() {
+        let p = tmp("corrupted");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, "{ isso não é json").unwrap();
+        std::fs::write(&p, "{ this is not json").unwrap();
         let (s, err) = Settings::load_or_create(&p);
         assert!(err.is_some());
         assert_eq!(s, Settings::default());
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{ isso não é json");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{ this is not json");
     }
 }

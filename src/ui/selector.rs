@@ -1,5 +1,5 @@
-//! Seletor de região: janela sem bordas, topmost e com foco cobrindo um monitor.
-//! Arrastar define o retângulo; soltar confirma; Esc cancela.
+//! Region selector: focused, borderless, topmost window covering one monitor.
+//! Drag to define the rectangle; release to confirm; Esc cancels.
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use rune::{Color, Cursor, Cx, Drag, El, Key, KeyEvent, Phase, Tx, el, text};
 use crate::geometry::{LogicalPoint, MonitorGeometry, SelectionError};
 use crate::session::{Event, SessionId, Target};
 
-/// Para onde o seletor envia o resultado (o controlador).
+/// Where the selector sends the result (the controller).
 pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 
 pub struct Selector {
@@ -55,7 +55,7 @@ impl Selector {
     }
 
     fn send(&mut self, event: Event) {
-        // Depois de enviar, o seletor não pertence mais a nenhuma sessão.
+        // After sending, the selector no longer belongs to any session.
         self.id = None;
         self.drag = None;
         (self.sink)(event);
@@ -96,7 +96,7 @@ impl Selector {
                         };
                         self.send(Event::SelectionConfirmed { id, target });
                     }
-                    // Um clique sem arraste: continua selecionando.
+                    // A click without dragging: continue selecting.
                     Err(SelectionError::Empty) => {}
                     Err(e) => self.message = Some(e.to_string()),
                 }
@@ -113,7 +113,7 @@ pub fn on_key(s: &mut Selector, ev: &KeyEvent, _: &mut Tx) -> bool {
     false
 }
 
-/// Leve, para o conteúdo ao vivo continuar visível enquanto se escolhe a área.
+/// Lightweight, so live content remains visible while choosing the area.
 pub const MASK: Color = Color {
     r: 0.0,
     g: 0.0,
@@ -147,7 +147,7 @@ pub fn view(s: &Selector, cx: &mut Cx<Selector>) -> El {
             let hint = s
                 .message
                 .as_deref()
-                .unwrap_or("Arraste para selecionar a área · Esc cancela");
+                .unwrap_or("Drag to select an area · Esc cancels");
             root = root.child(rect(0.0, 0.0, vw, vh).fill(MASK)).child(
                 el().absolute(0.0, 0.0).w_full().h_full().center().child(
                     el().key("hint")
@@ -221,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn arrastar_e_soltar_confirma_a_regiao_em_pixels_do_monitor() {
+    fn drag_and_drop_confirms_region_in_monitor_pixels() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let mut rt = runtime(events.clone(), 1.5);
         rt.pointer_down(300.0, 200.0);
@@ -229,7 +229,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(
             rt.find("selection").is_some(),
-            "retângulo visível durante o arraste"
+            "rectangle visible during drag"
         );
         rt.pointer_move(100.0, 100.0);
         rt.pointer_up(100.0, 100.0);
@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn esc_cancela() {
+    fn esc_cancels() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let mut rt = runtime(events.clone(), 1.0);
         rt.key(KeyEvent {
@@ -263,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn clique_sem_arraste_nao_confirma() {
+    fn click_without_drag_does_not_confirm() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let mut rt = runtime(events.clone(), 1.0);
         rt.pointer_down(50.0, 50.0);

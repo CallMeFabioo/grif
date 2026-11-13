@@ -1,10 +1,10 @@
-//! Captura Windows (Windows Graphics Capture via `windows-capture`).
+//! Windows capture (Windows Graphics Capture via `windows-capture`).
 //!
-//! - O monitor é identificado pelo `HMONITOR` nativo.
-//! - O recorte acontece no callback: só os pixels da seleção saem dele, como `RgbaFrame` próprio.
-//! - O `Frame` da API nunca sai do callback/thread de captura.
-//! - Parar não depende de um novo frame: o instante da parada é lido do relógio (QPC) e o
-//!   último frame pendente dura até ele.
+//! - The monitor is identified by its native `HMONITOR`.
+//! - Cropping happens in the callback: only the selection's pixels leave it, as an owned `RgbaFrame`.
+//! - The API's `Frame` never leaves the capture callback/thread.
+//! - Stopping does not depend on a new frame: the stop instant is read from the clock (QPC) and
+//!   the last pending frame lasts until then.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -31,10 +31,10 @@ use crate::output::Stamp;
 use crate::pipeline::{Finished, Pipeline, PipelineConfig};
 use crate::session::Target;
 
-/// Relógio do sistema em unidades de 100 ns, a mesma base de `SystemRelativeTime` dos frames.
+/// System clock in 100 ns units, the same base as the frames' `SystemRelativeTime`.
 pub fn qpc_100ns() -> i64 {
     let (mut c, mut f) = (0i64, 0i64);
-    // SAFETY: ponteiros válidos para i64 locais.
+    // SAFETY: valid pointers to local i64s.
     unsafe {
         let _ = QueryPerformanceCounter(&mut c);
         let _ = QueryPerformanceFrequency(&mut f);
@@ -42,14 +42,14 @@ pub fn qpc_100ns() -> i64 {
     (i128::from(c) * 10_000_000 / i128::from(f.max(1))) as i64
 }
 
-/// Geometria física de um monitor pelo `HMONITOR`. `None` se ele não existe mais.
+/// Physical geometry of a monitor by its `HMONITOR`. `None` if it no longer exists.
 pub fn monitor_geometry(hmonitor: isize) -> Option<MonitorGeometry> {
     let h = HMONITOR(hmonitor as *mut _);
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    // SAFETY: `info` tem cbSize correto; um HMONITOR inválido apenas falha.
+    // SAFETY: `info` has the correct cbSize; an invalid HMONITOR simply fails.
     if !unsafe { GetMonitorInfoW(h, &mut info) }.as_bool() {
         return None;
     }
@@ -60,7 +60,7 @@ pub fn monitor_geometry(hmonitor: isize) -> Option<MonitorGeometry> {
         bottom,
     } = info.rcMonitor;
     let (mut dx, mut dy) = (96u32, 96u32);
-    // SAFETY: saídas são u32 locais.
+    // SAFETY: outputs are local u32 values.
     let scale = match unsafe { GetDpiForMonitor(h, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } {
         Ok(()) => f64::from(dx) / 96.0,
         Err(_) => 1.0,
@@ -72,16 +72,16 @@ pub fn monitor_geometry(hmonitor: isize) -> Option<MonitorGeometry> {
     })
 }
 
-/// Monitor que contém o ponto em pixels físicos globais.
+/// Monitor containing the point in global physical pixels.
 pub fn monitor_at(x: i32, y: i32) -> Option<isize> {
-    // SAFETY: chamada sem ponteiros.
+    // SAFETY: call without pointers.
     let h = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) };
     (!h.is_invalid()).then_some(h.0 as isize)
 }
 
-/// Data/hora local para o nome do arquivo.
+/// Local date/time for the file name.
 pub fn local_stamp() -> Stamp {
-    // SAFETY: sem ponteiros de entrada.
+    // SAFETY: no input pointers.
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     Stamp {
         year: t.wYear,
@@ -93,7 +93,7 @@ pub fn local_stamp() -> Stamp {
     }
 }
 
-/// Avisos assíncronos da captura para o controlador.
+/// Asynchronous capture notices to the controller.
 pub type Notify = Arc<dyn Fn(String) + Send + Sync>;
 
 struct Shared {
@@ -110,7 +110,7 @@ impl Shared {
     fn fail(&mut self, msg: String) {
         if self.error.is_none() {
             self.error = Some(msg.clone());
-            // Descarta o que foi gravado: não há GIF de uma captura que falhou.
+            // Discard what was recorded: no GIF from a failed capture.
             self.pipeline = None;
             (self.notify)(msg);
         }
@@ -142,7 +142,7 @@ impl GraphicsCaptureApiHandler for Handler {
         }
         let r = s.rect;
         if r.right() > frame.width() || r.bottom() > frame.height() {
-            s.fail("a resolução do monitor mudou durante a gravação".into());
+            s.fail("the monitor resolution changed during recording".into());
             return Ok(());
         }
         let ts = frame
@@ -153,14 +153,14 @@ impl GraphicsCaptureApiHandler for Handler {
         let buf = match frame.buffer_crop(r.x, r.y, r.right(), r.bottom()) {
             Ok(b) => b,
             Err(e) => {
-                s.fail(format!("falha ao ler o frame: {e}"));
+                s.fail(format!("failed to read frame: {e}"));
                 return Ok(());
             }
         };
         let mut scratch = std::mem::take(&mut s.scratch);
         let mut data = buf.as_nopadding_buffer(&mut scratch).to_vec();
         s.scratch = scratch;
-        // A área de trabalho pode ter alfa indefinido; o GIF é opaco.
+        // The desktop may have undefined alpha; the GIF is opaque.
         for px in data.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
@@ -180,7 +180,7 @@ impl GraphicsCaptureApiHandler for Handler {
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
         if let Ok(mut s) = self.shared.lock() {
-            s.fail("a captura foi encerrada pelo sistema (monitor desconectado?)".into());
+            s.fail("capture was stopped by the system (monitor disconnected?)".into());
         }
         Ok(())
     }
@@ -192,15 +192,15 @@ pub struct CaptureOptions {
     pub cursor: bool,
 }
 
-/// Uma gravação em andamento.
+/// A recording in progress.
 pub struct Recording {
     control: Option<CaptureControl<Handler, String>>,
     shared: Arc<Mutex<Shared>>,
 }
 
 impl Recording {
-    /// Inicia a captura do monitor `target.hmonitor`, gravando somente `target.rect`.
-    /// Bloqueia até a captura começar (chamar fora da thread da interface).
+    /// Starts capturing monitor `target.hmonitor`, recording only `target.rect`.
+    /// Blocks until capture starts (call outside the UI thread).
     pub fn start(
         target: Target,
         opts: CaptureOptions,
@@ -209,13 +209,13 @@ impl Recording {
         notify: Notify,
     ) -> Result<Self, String> {
         let current = monitor_geometry(target.hmonitor)
-            .ok_or("o monitor selecionado não está mais disponível")?;
+            .ok_or("the selected monitor is no longer available")?;
         if current.size != target.monitor.size || current.origin != target.monitor.origin {
-            return Err("a configuração do monitor mudou; selecione novamente".into());
+            return Err("monitor configuration changed; select again".into());
         }
         let r = target.rect;
         if r.w == 0 || r.h == 0 || r.right() > current.size.0 || r.bottom() > current.size.1 {
-            return Err("a seleção está fora do monitor".into());
+            return Err("the selection is outside the monitor".into());
         }
         let pipeline = Pipeline::new(dir, unique, PipelineConfig::new(r.w, r.h, opts.fps))?;
         let shared = Arc::new(Mutex::new(Shared {
@@ -245,12 +245,12 @@ impl Recording {
                 shared.clone(),
             )
         };
-        // Sem a borda amarela quando o sistema permite; senão, com o padrão.
+        // No yellow border when the system allows it; otherwise, with the default.
         let control = Handler::start_free_threaded(settings(DrawBorderSettings::WithoutBorder))
             .or_else(|_| Handler::start_free_threaded(settings(DrawBorderSettings::Default)))
-            .map_err(|e| format!("não foi possível iniciar a captura: {e}"))?;
-        // O relógio começa quando a captura está de fato ativa; frames compostos antes
-        // disso (o frame inicial) aparecem a partir do zero.
+            .map_err(|e| format!("could not start capture: {e}"))?;
+        // The clock starts when capture is actually active; frames composed before
+        // that (the initial frame) appear from zero.
         if let Ok(mut s) = shared.lock() {
             s.start_100ns = qpc_100ns();
         }
@@ -264,7 +264,7 @@ impl Recording {
         self.shared.lock().map(|s| s.frames).unwrap_or(0)
     }
 
-    /// Para agora (sem esperar frame novo), finaliza e publica o GIF. Bloqueia até o fim.
+    /// Stops now (without waiting for a new frame), finalizes and publishes the GIF. Blocks until done.
     pub fn stop(mut self, stamp: Stamp) -> Result<Finished, String> {
         let stop_100ns = qpc_100ns();
         if let Some(c) = self.control.take() {
@@ -274,20 +274,20 @@ impl Recording {
             let mut s = self
                 .shared
                 .lock()
-                .map_err(|_| "estado da captura corrompido")?;
+                .map_err(|_| "capture state is corrupted")?;
             (s.pipeline.take(), s.start_100ns, s.error.clone())
         };
         if let Some(e) = error {
             return Err(e);
         }
-        let pipeline = pipeline.ok_or("a gravação não tem dados")?;
+        let pipeline = pipeline.ok_or("recording has no data")?;
         let stop = Duration::from_nanos(((stop_100ns - start).max(0) as u64) * 100);
         pipeline.finish(stop, stamp)
     }
 }
 
 impl Drop for Recording {
-    /// Cancelamento: para a captura e descarta o temporário.
+    /// Cancellation: stops capture and discards the temp file.
     fn drop(&mut self) {
         if let Some(c) = self.control.take() {
             let _ = c.stop();

@@ -1,24 +1,24 @@
-//! Linha do tempo da gravação: transforma frames com timestamp em frames GIF com duração.
+//! Recording timeline: turns timestamped frames into GIF frames with duration.
 //!
-//! - Um frame fica pendente até se conhecer sua duração (chegada do próximo ou parada).
-//! - Durações derivam de fronteiras absolutas em centésimos (`round(fim) - round(início)`),
-//!   então o arredondamento não acumula erro ao longo da gravação.
-//! - Frames que chegam antes do intervalo mínimo substituem o conteúdo do pendente
-//!   sem mover seu início: o GIF mostra sempre o conteúdo mais recente e o tempo total é preservado.
-//! - O primeiro frame começa em zero e o último dura até o instante da parada,
-//!   inclusive em tela estática (sem frames novos).
+//! - A frame stays pending until its duration is known (arrival of the next or stop).
+//! - Durations derive from absolute boundaries in centiseconds (`round(end) - round(start)`),
+//!   so rounding does not accumulate error over the recording.
+//! - Frames arriving before the minimum interval replace the pending content
+//!   without moving its start: the GIF always shows the most recent content and total time is preserved.
+//! - The first frame starts at zero and the last lasts until the stop instant,
+//!   including on a static screen (no new frames).
 
 use std::time::Duration;
 
-/// Navegadores tratam atrasos de 0–1 cs como 10 cs; 2 cs é o menor atraso respeitado.
+/// Browsers treat 0-1 cs delays as 10 cs; 2 cs is the smallest delay respected.
 pub const MIN_DELAY_CS: u64 = 2;
 
-/// Um frame pronto para codificar, com sua duração em centésimos de segundo.
+/// A frame ready to encode, with its duration in centiseconds.
 #[derive(Debug, PartialEq)]
 pub struct Timed<F> {
     pub frame: F,
     pub delay_cs: u16,
-    /// Início em centésimos desde o começo da gravação (para devolver com [`Timeline::reclaim`]).
+    /// Start in centiseconds from the beginning of the recording (to return with [`Timeline::reclaim`]).
     pub start_cs: u64,
 }
 
@@ -26,17 +26,17 @@ pub struct Timed<F> {
 pub struct Timeline<F> {
     min_interval_cs: u64,
     pending: Option<(F, u64)>,
-    /// Frames cujo conteúdo foi substituído por um mais novo (coalescidos).
+    /// Frames whose content was replaced by newer content (coalesced).
     pub coalesced: u64,
 }
 
 fn to_cs(t: Duration) -> u64 {
-    // Arredonda para o centésimo mais próximo.
+    // Rounds to the nearest centisecond.
     ((t.as_micros() + 5_000) / 10_000) as u64
 }
 
 impl<F> Timeline<F> {
-    /// `fps` define o intervalo mínimo entre frames emitidos.
+    /// `fps` defines the minimum interval between emitted frames.
     pub fn new(fps: u32) -> Self {
         let fps = u64::from(fps.clamp(1, 50));
         let min_interval_cs = (100 / fps).max(MIN_DELAY_CS);
@@ -47,8 +47,8 @@ impl<F> Timeline<F> {
         }
     }
 
-    /// Recebe um frame com tempo `t` relativo ao início da gravação.
-    /// Devolve o frame anterior, já com duração, quando ele se completa.
+    /// Receives a frame with time `t` relative to the start of the recording.
+    /// Returns the previous frame, already with duration, when it completes.
     pub fn push(&mut self, frame: F, t: Duration) -> Option<Timed<F>> {
         let now = to_cs(t);
         match self.pending.take() {
@@ -69,8 +69,8 @@ impl<F> Timeline<F> {
         }
     }
 
-    /// Verdadeiro se `frame` é idêntico ao pendente: pode ser ignorado sem perder tempo,
-    /// pois o pendente continua valendo até a próxima mudança.
+    /// True if `frame` is identical to the pending one: it can be ignored without losing time,
+    /// since the pending one keeps holding until the next change.
     pub fn same_as_pending(&self, frame: &F) -> bool
     where
         F: PartialEq,
@@ -78,8 +78,8 @@ impl<F> Timeline<F> {
         self.pending.as_ref().is_some_and(|(p, _)| p == frame)
     }
 
-    /// Devolve um frame emitido que não pôde ser entregue (fila cheia): o pendente atual
-    /// passa a começar onde ele começava, preservando a duração total.
+    /// Returns an emitted frame that could not be delivered (full queue): the current pending
+    /// starts where it started, preserving total duration.
     pub fn reclaim(&mut self, emitted: Timed<F>) {
         self.coalesced += 1;
         if let Some((_, start)) = self.pending.as_mut() {
@@ -87,7 +87,7 @@ impl<F> Timeline<F> {
         }
     }
 
-    /// Encerra no instante `stop`: o pendente dura até lá (mínimo de [`MIN_DELAY_CS`]).
+    /// Finishes at instant `stop`: the pending lasts until then (minimum of [`MIN_DELAY_CS`]).
     pub fn finish(self, stop: Duration) -> Option<Timed<F>> {
         let (frame, start) = self.pending?;
         let end = to_cs(stop).max(start + MIN_DELAY_CS);
@@ -130,22 +130,22 @@ mod tests {
     }
 
     #[test]
-    fn tela_estatica_dura_ate_a_parada() {
-        // Um único frame e 2,5 s sem mudanças: o GIF dura 2,5 s.
+    fn static_screen_lasts_until_stop() {
+        // A single frame and 2.5 s without changes: the GIF lasts 2.5 s.
         let out = run(15, &[30], 2500);
         assert_eq!(out, vec![(0, 250)]);
     }
 
     #[test]
-    fn primeiro_frame_comeca_em_zero_e_ultimo_vai_ate_a_parada() {
+    fn first_frame_starts_at_zero_and_last_extends_to_stop() {
         let out = run(15, &[40, 500, 1000], 3000);
         assert_eq!(out, vec![(0, 50), (1, 50), (2, 200)]);
         assert_eq!(total(&out), 300);
     }
 
     #[test]
-    fn timestamps_irregulares_nao_acumulam_erro_de_arredondamento() {
-        // 1000 frames a cada 66,6 ms.
+    fn irregular_timestamps_do_not_accumulate_rounding_error() {
+        // 1000 frames every 66.6 ms.
         let frames: Vec<u64> = (0..1000).map(|i| i * 666 / 10).collect();
         let stop = 1000 * 666 / 10;
         let out = run(15, &frames, stop);
@@ -154,26 +154,26 @@ mod tests {
     }
 
     #[test]
-    fn frames_rapidos_sao_coalescidos_mostrando_o_conteudo_mais_recente() {
-        // 60 Hz com limite de 15 fps: a duração total é preservada
-        // e o conteúdo final (último frame) aparece.
+    fn fast_frames_are_coalesced_to_show_the_latest_content() {
+        // 60 Hz with a 15 fps limit: total duration is preserved
+        // and the final content (last frame) appears.
         let frames: Vec<u64> = (0..60).map(|i| i * 1000 / 60).collect();
         let out = run(15, &frames, 1000);
         assert_eq!(total(&out), 100);
         assert_eq!(out.last().unwrap().0, 59);
-        assert!(out.len() <= 16, "no máximo ~15 fps: {}", out.len());
+        assert!(out.len() <= 16, "at most ~15 fps: {}", out.len());
         assert!(out.iter().all(|f| u64::from(f.1) >= MIN_DELAY_CS));
     }
 
     #[test]
-    fn parada_imediata_ainda_gera_um_frame_valido() {
+    fn immediate_stop_still_produces_a_valid_frame() {
         let out = run(15, &[0], 0);
         assert_eq!(out, vec![(0, MIN_DELAY_CS as u16)]);
         assert_eq!(run(15, &[], 1000), vec![]);
     }
 
     #[test]
-    fn frame_devolvido_por_fila_cheia_estende_o_pendente() {
+    fn frame_returned_from_full_queue_extends_the_pending_frame() {
         let mut tl = Timeline::new(15);
         assert!(tl.push("a", ms(0)).is_none());
         let a = tl.push("b", ms(100)).unwrap();
@@ -187,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_identico_ao_pendente_e_detectado() {
+    fn identical_frame_to_pending_frame_is_detected() {
         let mut tl = Timeline::new(15);
         assert!(!tl.same_as_pending(&1));
         tl.push(1, ms(0));

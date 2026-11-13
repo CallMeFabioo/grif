@@ -1,5 +1,5 @@
-//! Renderiza as janelas de configurações e de resultado para revisão visual, com o
-//! renderer real do Rune (`--snap ARQ.png`). Qual janela: `GRIF_SNAP=settings|result|failed`.
+//! Renders the settings and result windows for visual review with the real Rune
+//! renderer (`--snap ARQ.png`). Select the window with `GRIF_SNAP=settings|result|failed`.
 //!
 //! ```powershell
 //! $env:GRIF_SNAP="result"; cargo run --example snap -- --snap proof/ui/result.png
@@ -17,13 +17,13 @@ use rune::AppSpec;
 
 fn settings_state() -> SettingsUi {
     let s = Settings {
-        pasta: PathBuf::from(r"C:\Users\voce\Videos\Grif"),
+        pasta: PathBuf::from(r"C:\Users\you\Videos\Grif"),
         ..Default::default()
     };
     SettingsUi::new(s, std::rc::Rc::new(|_| Ok(())), Arc::new(|_| {}))
 }
 
-/// Um quadro com as faixas de cor da fixture e um degradê, no lugar de um GIF real.
+/// A frame with the fixture's color bands and a gradient, in place of a real GIF.
 fn sample(w: u32, h: u32) -> Vec<u8> {
     let bands = [
         [235, 64, 52],
@@ -48,11 +48,11 @@ fn result_state(failed: bool) -> ResultUi {
     let mut s = ResultUi::new(Arc::new(|_| {}), Arc::new(|_| {}));
     if failed {
         s.set(Outcome::Failed(
-            "Sem espaço em disco na pasta de saída. Libere espaço e grave de novo.".into(),
+            "Not enough disk space in the output folder. Free some space and record again.".into(),
         ));
     } else {
         s.set(Outcome::Saved(PathBuf::from(
-            r"C:\Users\voce\Videos\Grif\grif-20261110-214933.gif",
+            r"C:\Users\you\Videos\Grif\grif-20261110-214933.gif",
         )));
         s.preview.set(480, 320, sample(480, 320));
         s.preview_state = PreviewState::Ready(GifInfo {
@@ -91,7 +91,7 @@ fn main() {
             fonts: kit::FONTS,
             families: kit::FAMILIES,
             ..AppSpec::new(
-                "Grif — Configurações",
+                "Grif — Settings",
                 settings_ui::SIZE,
                 settings_state,
                 settings_ui::view,

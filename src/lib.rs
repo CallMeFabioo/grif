@@ -1,4 +1,4 @@
-//! Grif: seleciona uma região da tela, grava e gera um GIF.
+//! Grif: selects a screen region, records, and generates a GIF.
 
 #[cfg(windows)]
 pub mod app;

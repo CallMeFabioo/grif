@@ -1,7 +1,7 @@
-//! Codificação GIF em worker próprio, alimentado por uma fila limitada.
+//! GIF encoding in a dedicated worker, fed by a bounded queue.
 //!
-//! A fila tem capacidade calculada pelo orçamento de bytes: nunca há mais que
-//! `budget` bytes de frames RGBA aguardando codificação.
+//! The queue capacity is computed from the byte budget: there are never more
+//! than `budget` bytes of RGBA frames waiting to be encoded.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -10,7 +10,7 @@ use std::thread::{self, JoinHandle};
 
 use crate::timeline::Timed;
 
-/// Pixels RGBA próprios (já recortados), sem stride.
+/// Owned RGBA pixels (already cropped), without stride.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RgbaFrame {
     pub width: u32,
@@ -24,7 +24,7 @@ impl RgbaFrame {
     }
 }
 
-/// Capacidade da fila em frames: cabe no orçamento, entre 1 e `max_frames`.
+/// Queue capacity in frames: fits the budget, between 1 and `max_frames`.
 pub fn queue_capacity(frame_bytes: usize, budget: usize, max_frames: usize) -> usize {
     (budget / frame_bytes.max(1)).clamp(1, max_frames.max(1))
 }
@@ -41,22 +41,22 @@ pub struct EncoderWorker {
 }
 
 impl EncoderWorker {
-    /// Inicia o worker escrevendo em `file`. `speed` vai de 1 (melhor) a 30 (mais rápido).
+    /// Starts the worker writing to `file`. `speed` ranges from 1 (best) to 30 (fastest).
     pub fn spawn(file: File, width: u32, height: u32, capacity: usize, speed: i32) -> Self {
         let (tx, rx) = mpsc::sync_channel(capacity);
         let handle = thread::Builder::new()
             .name("grif-encoder".into())
             .spawn(move || encode(rx, file, width, height, speed))
-            .expect("criar thread do encoder");
+            .expect("create encoder thread");
         Self { tx, handle }
     }
 
-    /// Fecha a fila e espera o arquivo ficar completo (trailer escrito e dados no disco).
+    /// Closes the queue and waits for the file to be complete (trailer written and data on disk).
     pub fn finish(self) -> Result<EncodeStats, String> {
         drop(self.tx);
         self.handle
             .join()
-            .map_err(|_| "o encoder GIF entrou em pânico".to_string())?
+            .map_err(|_| "the GIF encoder panicked".to_string())?
     }
 }
 
@@ -68,10 +68,10 @@ fn encode(
     speed: i32,
 ) -> Result<EncodeStats, String> {
     let (w, h) = (
-        u16::try_from(width).map_err(|_| "largura excede o limite do GIF")?,
-        u16::try_from(height).map_err(|_| "altura excede o limite do GIF")?,
+        u16::try_from(width).map_err(|_| "width exceeds the GIF limit")?,
+        u16::try_from(height).map_err(|_| "height exceeds the GIF limit")?,
     );
-    let err = |e: gif::EncodingError| format!("erro ao escrever o GIF: {e}");
+    let err = |e: gif::EncodingError| format!("error writing GIF: {e}");
     let mut enc = gif::Encoder::new(BufWriter::new(file), w, h, &[]).map_err(err)?;
     enc.set_repeat(gif::Repeat::Infinite).map_err(err)?;
     let mut stats = EncodeStats::default();
@@ -83,7 +83,7 @@ fn encode(
     {
         if frame.width != width || frame.height != height {
             return Err(format!(
-                "frame {}×{} difere do GIF {width}×{height}",
+                "frame {}×{} differs from GIF {width}×{height}",
                 frame.width, frame.height
             ));
         }
@@ -95,16 +95,15 @@ fn encode(
         stats.total_cs += u64::from(delay_cs);
     }
     if stats.frames == 0 {
-        return Err("nenhum frame foi capturado".into());
+        return Err("no frames were captured".into());
     }
     let mut out = enc.into_inner().map_err(err)?;
-    out.flush()
-        .map_err(|e| format!("erro ao gravar o GIF: {e}"))?;
+    out.flush().map_err(|e| format!("error saving GIF: {e}"))?;
     let file = out
         .into_inner()
-        .map_err(|e| format!("erro ao gravar o GIF: {e}"))?;
+        .map_err(|e| format!("error saving GIF: {e}"))?;
     file.sync_all()
-        .map_err(|e| format!("erro ao gravar o GIF: {e}"))?;
+        .map_err(|e| format!("error saving GIF: {e}"))?;
     Ok(stats)
 }
 
@@ -135,7 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn capacidade_respeita_orcamento_de_bytes() {
+    fn capacity_respects_byte_budget() {
         let frame = 1920 * 1200 * 4;
         assert_eq!(queue_capacity(frame, 64 << 20, 8), 7);
         assert_eq!(queue_capacity(100, 64 << 20, 8), 8);
@@ -143,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn gif_gerado_tem_cores_duracao_e_dimensoes_corretas() {
+    fn generated_gif_has_correct_colors_duration_and_dimensions() {
         let path = std::env::temp_dir().join(format!("grif-enc-{}.gif", std::process::id()));
         let file = File::create(&path).unwrap();
         let w = EncoderWorker::spawn(file, 40, 30, 2, 10);
@@ -179,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn gravacao_sem_frames_e_erro() {
+    fn recording_without_frames_is_an_error() {
         let path = std::env::temp_dir().join(format!("grif-enc0-{}.gif", std::process::id()));
         let w = EncoderWorker::spawn(File::create(&path).unwrap(), 10, 10, 1, 10);
         assert!(w.finish().is_err());
@@ -187,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_de_tamanho_errado_e_rejeitado() {
+    fn incorrectly_sized_frame_is_rejected() {
         let path = std::env::temp_dir().join(format!("grif-enc1-{}.gif", std::process::id()));
         let w = EncoderWorker::spawn(File::create(&path).unwrap(), 10, 10, 1, 10);
         let _ = w.tx.send(Timed {

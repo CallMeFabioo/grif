@@ -1,9 +1,9 @@
-//! Prévia animada do GIF na janela de resultado.
+//! Animated GIF preview in the result window.
 //!
-//! Decodifica o arquivo publicado numa thread própria, reduz cada quadro para caber na
-//! prévia e mantém tudo dentro de um orçamento de bytes: se não couber, junta quadros
-//! vizinhos (somando as durações), então a prévia toca sempre no tempo real do GIF.
-//! A reprodução escreve num `rune::Pixels`, que acorda só a janela que o mostra.
+//! Decodes the published file on a dedicated thread, shrinks each frame to fit the
+//! preview, and keeps everything within a byte budget: if it does not fit, merges
+//! neighboring frames (summing durations), so the preview always plays in real GIF time.
+//! Playback writes to a `rune::Pixels`, which wakes only the window showing it.
 
 use std::fs::File;
 use std::io::BufReader;
@@ -12,9 +12,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// Maior prévia em pixels (a área da janela a 150% cabe nisso).
+/// Largest preview in pixels (the window area at 150% fits in this).
 pub const MAX_PX: (u32, u32) = (640, 360);
-/// Memória máxima dos quadros reduzidos.
+/// Maximum memory for the reduced frames.
 pub const BUDGET: usize = 48 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub struct GifInfo {
     pub width: u32,
     pub height: u32,
     pub frames: u32,
-    /// Duração total em centésimos de segundo.
+    /// Total duration in centiseconds.
     pub total_cs: u32,
     pub bytes: u64,
 }
@@ -31,11 +31,11 @@ pub struct Preview {
     pub info: GifInfo,
     pub width: u32,
     pub height: u32,
-    /// Quadros RGBA reduzidos e quanto cada um dura (centésimos).
+    /// Reduced RGBA frames and how long each lasts (centiseconds).
     pub frames: Vec<(Vec<u8>, u32)>,
 }
 
-/// Tamanho que cabe em `max` mantendo a proporção, sem ampliar.
+/// Size that fits in `max` preserving aspect ratio, without upscaling.
 pub fn fit(w: u32, h: u32, max: (u32, u32)) -> (u32, u32) {
     let s = (f64::from(max.0) / f64::from(w))
         .min(f64::from(max.1) / f64::from(h))
@@ -46,7 +46,7 @@ pub fn fit(w: u32, h: u32, max: (u32, u32)) -> (u32, u32) {
     )
 }
 
-/// Redução por média de área (cada pixel de saída é a média do bloco de origem).
+/// Area-average reduction (each output pixel is the average of the source block).
 pub fn downscale(src: &[u8], w: u32, h: u32, ow: u32, oh: u32) -> Vec<u8> {
     if (w, h) == (ow, oh) {
         return src.to_vec();
@@ -78,8 +78,8 @@ pub fn downscale(src: &[u8], w: u32, h: u32, ow: u32, oh: u32) -> Vec<u8> {
     out
 }
 
-/// Decodifica `path`, compondo os quadros (descartes Keep/Background/Previous).
-/// `first` recebe o primeiro quadro reduzido assim que existe, para a janela não esperar o resto.
+/// Decodes `path`, compositing frames (Keep/Background/Previous disposal).
+/// `first` receives the first reduced frame as soon as it exists, so the window does not wait for the rest.
 pub fn decode(
     path: &Path,
     max: (u32, u32),
@@ -101,11 +101,11 @@ pub fn decode(
     let mut canvas = vec![0u8; (w * h * 4) as usize];
     let mut frames: Vec<(Vec<u8>, u32)> = Vec::new();
     let (mut count, mut total_cs) = (0u32, 0u32);
-    // Quando passa do orçamento, mantém um a cada `stride` quadros e soma as durações.
+    // When over budget, keeps one every `stride` frames and sums durations.
     let mut stride = 1usize;
     while let Some(frame) = dec.read_next_frame().map_err(|e| e.to_string())? {
         if stop.load(Ordering::Relaxed) {
-            return Err("cancelado".into());
+            return Err("cancelled".into());
         }
         let (fx, fy) = (u32::from(frame.left), u32::from(frame.top));
         let (fw, fh) = (u32::from(frame.width), u32::from(frame.height));
@@ -133,7 +133,7 @@ pub fn decode(
         }
         count += 1;
         if frames.len() > cap {
-            // Junta pares: metade dos quadros, mesma duração total.
+            // Merges pairs: half the frames, same total duration.
             let mut merged = Vec::with_capacity(frames.len() / 2 + 1);
             let mut it = frames.into_iter();
             while let Some((px, d)) = it.next() {
@@ -161,7 +161,7 @@ pub fn decode(
         }
     }
     if frames.is_empty() {
-        return Err("GIF sem quadros".into());
+        return Err("GIF contains no frames".into());
     }
     Ok(Preview {
         info: GifInfo {
@@ -177,7 +177,7 @@ pub fn decode(
     })
 }
 
-/// Toca a prévia em loop até `stop`. Um único quadro é mostrado e a thread termina.
+/// Plays the preview in a loop until `stop`. A single frame is shown and the thread exits.
 pub fn play(preview: Preview, pixels: rune::Pixels, stop: Arc<AtomicBool>) {
     let (w, h) = (preview.width, preview.height);
     if preview.frames.len() == 1 {
@@ -190,7 +190,7 @@ pub fn play(preview: Preview, pixels: rune::Pixels, stop: Arc<AtomicBool>) {
                 return;
             }
             pixels.set(w, h, px.clone());
-            // Dorme em fatias curtas para fechar rápido.
+            // Sleeps in short slices to close quickly.
             let mut left = Duration::from_millis(u64::from(*cs) * 10);
             while !left.is_zero() && !stop.load(Ordering::Relaxed) {
                 let step = left.min(Duration::from_millis(50));
@@ -255,21 +255,21 @@ mod tests {
     }
 
     #[test]
-    fn reduz_mantendo_proporcao_sem_ampliar() {
+    fn downscaling_preserves_aspect_ratio_without_upscaling() {
         assert_eq!(fit(1920, 1080, (640, 360)), (640, 360));
         assert_eq!(fit(500, 1000, (640, 360)), (180, 360));
         assert_eq!(fit(100, 50, (640, 360)), (100, 50));
     }
 
     #[test]
-    fn media_de_area_preserva_cor_solida() {
+    fn area_average_preserves_solid_color() {
         let src = solid(10, 10, [200, 10, 30]);
         let out = downscale(&src, 10, 10, 3, 3);
         assert!(out.chunks(4).all(|p| p == [200, 10, 30, 255]));
     }
 
     #[test]
-    fn decodifica_quadros_duracao_e_primeiro_quadro() {
+    fn decodes_frames_duration_and_first_frame() {
         let dir = tmp("dec");
         let path = write_gif(&dir, 64, 32, &[([255, 0, 0], 50), ([0, 0, 255], 30)]);
         let mut got_first = None;
@@ -285,16 +285,16 @@ mod tests {
         assert_eq!(p.info.total_cs, 80);
         assert_eq!((p.width, p.height), (32, 16));
         assert_eq!(got_first, Some((32, 16, vec![255, 0, 0])));
-        assert!(p.frames[1].0[2] > 200, "segundo quadro azul");
+        assert!(p.frames[1].0[2] > 200, "second frame is blue");
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn orcamento_estourado_junta_quadros_sem_perder_duracao() {
+    fn exceeded_budget_coalesces_frames_without_losing_duration() {
         let dir = tmp("budget");
         let colors: Vec<_> = (0..20u8).map(|i| ([i * 10, 0, 0], 10)).collect();
         let path = write_gif(&dir, 20, 20, &colors);
-        // Cabem 4 quadros 20×20.
+        // Four 20×20 frames fit.
         let p = decode(
             &path,
             (20, 20),
@@ -305,13 +305,13 @@ mod tests {
         .unwrap();
         assert!(p.frames.len() <= 5, "{}", p.frames.len());
         let total: u32 = p.frames.iter().map(|f| f.1).sum();
-        assert_eq!(total, 200, "duração total preservada");
+        assert_eq!(total, 200, "total duration preserved");
         assert_eq!(p.info.frames, 20);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn gif_do_proprio_encoder_vira_previa() {
+    fn gif_from_own_encoder_becomes_a_preview() {
         let dir = tmp("enc");
         let tmp_path = dir.join("x.gif");
         let w = EncoderWorker::spawn(File::create(&tmp_path).unwrap(), 40, 20, 4, 10);
@@ -341,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn textos_de_tamanho_e_duracao() {
+    fn size_and_duration_text() {
         assert_eq!(human_bytes(1_258_291), "1,2 MB");
         assert_eq!(human_bytes(5000), "5 KB");
         assert_eq!(human_duration(578), "5,8 s");

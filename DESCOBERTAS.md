@@ -1,97 +1,97 @@
-# Investigação técnica — Grif
+# Technical investigation — Grif
 
-## 1. Objetivo
+## 1. Objective
 
-Criar um aplicativo Windows, em Rust e com interface Rune, que permita:
+Build a Windows application in Rust with a Rune UI that allows users to:
 
-1. Acionar um atalho global configurável.
-2. Selecionar uma região da tela com clique e arraste.
-3. Gravar o que acontece dentro dessa região.
-4. Encerrar pelo atalho ou por um controle visível.
-5. Receber um GIF pronto para salvar ou compartilhar.
+1. Trigger a configurable global shortcut.
+2. Select a screen region with click and drag.
+3. Record what happens inside that region.
+4. Stop using the shortcut or a visible control.
+5. Get a GIF ready to save or share.
 
-O aplicativo se chama **Grif** (GIF + Rust), nome escolhido em 13 de novembro de 2026. A pasta do projeto continua como `recorte-gif`.
+The application is named **Grif** (GIF + Rust), chosen on November 13, 2026. The project folder remains `recorte-gif`.
 
-## 2. Base e limites da investigação
+## 2. Investigation basis and limitations
 
 - Data: 10 de novembro de 2026.
-- Repositório consultado: `https://github.com/anomalyco/rune`.
-- Clone local: `../rune`.
+- Repository consulted: `https://github.com/anomalyco/rune`.
+- Local clone: `../rune`.
 - Branch: `dev`.
-- Commit observado: `29aacb6` — `Restore the enclosing scene clock on unwind`.
-- O repositório estava sem alterações locais antes e depois da investigação.
-- Foram lidos código-fonte, exemplos, manifestos, documentação e changelog do Rune, além da documentação das bibliotecas candidatas e da Microsoft.
-- Não foram implementados protótipo, integração entre bibliotecas ou testes gráficos. A viabilidade é uma conclusão da análise, não uma validação de execução.
-- Esta pasta inicialmente contém apenas este arquivo e `AGENTS.md`.
+- Commit observed: `29aacb6` — `Restore the enclosing scene clock on unwind`.
+- The repository had no local changes before or after the investigation.
+- Reviewed Rune source code, examples, manifests, documentation, and changelog, as well as documentation for candidate libraries and Microsoft APIs.
+- No prototype, library integration, or graphical tests were implemented. Feasibility is an analytical conclusion, not a runtime validation.
+- This folder initially contained only this file and `AGENTS.md`.
 
-As versões mencionadas abaixo são as consultadas nessa data. A revisão e a compatibilidade exatas deverão ser confirmadas ao criar o manifesto.
+Versions mentioned below are those consulted on that date. Exact revisions and compatibility must be confirmed when creating the manifest.
 
-## 3. Conclusão principal
+## 3. Main conclusion
 
-**A proposta é viável com Rust + Rune, mas Rune é o framework de interface e shell nativo, não o mecanismo de captura e exportação GIF.**
+**The proposal is feasible with Rust + Rune, but Rune is the UI and native-shell framework, not the screen capture or GIF export mechanism.**
 
-Stack recomendada para a primeira prova de conceito:
+Recommended stack for the first proof of concept:
 
-| Camada | Tecnologia proposta | Situação |
+| Layer | Proposed technology | Status |
 | --- | --- | --- |
-| Interface e shell | Rune | APIs verificadas no código; execução local pendente |
-| Componentes | rune-kit | Inclui componente para registrar atalhos |
-| Captura Windows | windows-capture 2.0.1 | Documentação consultada; integração pendente |
-| Codificação GIF | gif 0.14.2 | Documentação consultada; integração pendente |
-| Configurações | Arquivo local, por exemplo JSON com serde | Proposta, não decisão implementada |
+| UI and shell | Rune | APIs verified in source; local runtime validation pending |
+| Components | rune-kit | Includes a shortcut registration component |
+| Windows capture | windows-capture 2.0.1 | Documentation reviewed; integration pending |
+| GIF encoding | gif 0.14.2 | Documentation reviewed; integration pending |
+| Settings | Local file, for example JSON with serde | Proposal, not an implemented decision |
 
-Não foi identificada necessidade inicial de fork do Rune, backend remoto, WebView ou FFmpeg.
+No initial need was identified for a Rune fork, remote backend, WebView, or FFmpeg.
 
-## 4. O que já existe no Rune
+## 4. Existing Rune capabilities
 
-Todos os caminhos desta seção são relativos a `../rune`.
+All paths in this section are relative to `../rune`.
 
-### 4.1 Atalhos globais
+### 4.1 Global shortcuts
 
-O backend Windows usa `RegisterHotKey` em uma janela somente de mensagens, pertencente à thread do event loop. A opção `MOD_NOREPEAT` evita disparos repetidos ao manter a combinação pressionada.
+The Windows backend uses `RegisterHotKey` on a message-only window owned by the event-loop thread. The `MOD_NOREPEAT` option prevents repeated triggers while the key combination is held.
 
-Existem:
+Available features:
 
 - builder `App::global_shortcut`;
-- registro em runtime com `AppHandle::register_shortcut`;
-- remoção com `unregister_shortcut`;
-- tratamento de conflito e combinações inválidas;
-- registro virtual para testes headless;
-- `rune_kit::ShortcutRecorder` e `ShortcutRecorderState` para a configuração pelo usuário.
+- runtime registration with `AppHandle::register_shortcut`;
+- removal with `unregister_shortcut`;
+- handling for conflicts and invalid combinations;
+- virtual registration for headless tests;
+- `rune_kit::ShortcutRecorder` and `ShortcutRecorderState` for user-configured shortcuts.
 
-Combinações reservadas pelo Windows podem falhar. O sistema não garante informar qual outro aplicativo ocupa um atalho. O código resolve a tecla física para virtual usando o layout atual e orienta registrar novamente quando o layout muda.
+Combinations reserved by Windows may fail. The system does not guarantee that it can identify which other application owns a shortcut. The code maps the physical key to a virtual key using the current layout and recommends registering again when the layout changes.
 
-Referências:
+References:
 
 - `crates/rune/src/shortcuts/windows.rs`
 - `crates/rune/src/shortcuts/mod.rs`
 - `crates/rune/src/shortcuts/README.md`
 
-### 4.2 Processo sem janela e bandeja
+### 4.2 Windowless process and system tray
 
-`App::windowless()` permite iniciar sem janela e implica manter o aplicativo vivo. `keep_running()` permite preservar o host ao fechar a janela.
+`App::windowless()` allows starting without a window and keeps the application alive. `keep_running()` allows the host to remain active when a window closes.
 
-O Rune oferece `Tray`, `TraySpec`, `TrayIcon`, `TrayItem` e `TrayEvent`. O backend Windows usa `Shell_NotifyIcon` em uma thread própria. O callback da bandeja deve ser curto e encaminhar ações ao controlador/interface.
+Rune provides `Tray`, `TraySpec`, `TrayIcon`, `TrayItem`, and `TrayEvent`. The Windows backend uses `Shell_NotifyIcon` on its own thread. The tray callback should be short and forward actions to the controller/UI.
 
-Não é necessário adicionar outra biblioteca de tray ou hotkeys antes de testar as APIs existentes.
+There is no need to add another tray or hotkey library before testing the existing APIs.
 
-Referências:
+References:
 
 - `crates/rune/src/app.rs`
 - `crates/rune/src/tray.rs`
 - `crates/rune/src/tray/win32.rs`
 
-### 4.3 Janelas, monitores e arraste
+### 4.3 Windows, monitors, and dragging
 
-Há suporte para janelas independentes no mesmo event loop, inclusive com tipos de estado diferentes. As opções incluem transparência, ausência de bordas, topmost, visibilidade inicial, posição e tamanho físicos.
+Independent windows, including windows with different state types, are supported in the same event loop. Options include transparency, borderless mode, topmost placement, initial visibility, physical position, and size.
 
-`Display` informa posição, tamanho, escala e identidade nativa. No Windows, a identidade contém o `HMONITOR`.
+`Display` provides position, size, scale, and native identity. On Windows, the identity contains the `HMONITOR`.
 
-Os eventos de `Drag` incluem fases `Down`, `Move` e `Up`, posições locais, cancelamento e acesso ao ponto físico do desktop por `screen_point()` quando disponível.
+`Drag` events include `Down`, `Move`, and `Up` phases, local positions, cancellation, and access to the physical desktop point through `screen_point()` when available.
 
-A seleção em si ainda precisa ser construída: retângulo normalizado, máscara escura externa, dimensões e confirmação/cancelamento.
+The selection itself still needs to be built: normalized rectangle, outer dark mask, dimensions, and confirmation/cancellation.
 
-Referências:
+References:
 
 - `crates/rune/src/window/spec.rs`
 - `crates/rune/src/window/handle.rs`
@@ -99,77 +99,77 @@ Referências:
 - `examples/overlay/src/main.rs`
 - `examples/launcher/src/main.rs`
 
-### 4.4 Overlays e exclusão da captura
+### 4.4 Overlays and capture exclusion
 
-As opções incluem seleção de display, posicionamento fullscreen ou retangular, passagem de cliques, regiões interativas e exclusão de captura.
+Options include display selection, fullscreen or rectangular placement, click-through, interactive regions, and capture exclusion.
 
-No Windows, o código implementa overlays com estilos como `WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW` e `WS_EX_TOPMOST`. A exclusão usa `SetWindowDisplayAffinity` com `WDA_EXCLUDEFROMCAPTURE`.
+On Windows, overlays use styles such as `WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`, and `WS_EX_TOPMOST`. Exclusion uses `SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE`.
 
-O estado de suporte distingue solicitação aceita de garantia de exclusão. Precisaremos testar o arquivo capturado, não apenas o retorno da API.
+The support status distinguishes an accepted request from guaranteed exclusion. Test the captured file, not only the API return value.
 
-Referências:
+References:
 
 - `crates/rune/src/overlay/options.rs`
 - `crates/rune/src/overlay/lifetime.rs`
 - `crates/rune/src/platform/win32.rs`
 
-### 4.5 Arquivos, clipboard e testes de interface
+### 4.5 Files, clipboard, and UI testing
 
-- O feature `native-file-dialog` disponibiliza diálogos nativos no Windows via rfd, incluindo salvamento.
-- `ClipboardContent::with_files` permite copiar uma lista de arquivos. Isso não garante que qualquer aplicativo aceite colar um GIF animado.
-- O runtime headless permite simular entrada, renderizar PNGs e inspecionar elementos.
+- The `native-file-dialog` feature provides native Windows dialogs through rfd, including save dialogs.
+- `ClipboardContent::with_files` can copy a list of files. This does not guarantee that every application accepts a pasted animated GIF.
+- The headless runtime can simulate input, render PNGs, and inspect elements.
 
-Referências:
+References:
 
 - `crates/rune/src/file_dialog.rs`
 - `crates/rune/src/clipboard/content.rs`
 - `crates/rune/src/clipboard/tx.rs`
 - `examples/hello/src/main.rs`
 
-## 5. Recursos parecidos que não resolvem a captura
+## 5. Similar features that do not solve capture
 
-### Exportação `--video`
+### `--video` export
 
-O Rune consegue exportar seus próprios frames renderizados para demonstrações e testes. Isso não captura a área de trabalho nem outros aplicativos.
+Rune can export its own rendered frames for demos and tests. This does not capture the desktop or other applications.
 
-O código consultado aceita MP4, MOV e WebM e usa um processo FFmpeg. GIF não é um container aceito nessa ferramenta.
+The reviewed code accepts MP4, MOV, and WebM and uses an FFmpeg process. GIF is not a supported container in this tool.
 
-Referência: `crates/rune/src/tooling/record.rs`.
+Reference: `crates/rune/src/tooling/record.rs`.
 
 ### `Recorder`
 
-É um gravador de microfone, não um gravador de tela. A implementação nativa documentada é macOS; a documentação informa ausência de suporte de gravação no Windows.
+This is a microphone recorder, not a screen recorder. The documented native implementation is for macOS; the documentation says recording is unsupported on Windows.
 
 ### `Player`
 
-A reprodução nativa de vídeo/áudio documentada também é macOS. Nas outras plataformas, a API reporta falha de suporte. Não planejar preview Windows supondo que `Player` reproduzirá o resultado.
+The documented native video/audio playback is also for macOS. On other platforms, the API reports unsupported. Do not plan Windows preview on the assumption that `Player` will play the result.
 
-Para preview animado futuro, uma opção é decodificar o GIF e alimentar `rune::Pixels` com o frame correspondente ao relógio de reprodução. Decodificação, descarte de frames e limites de cache serão responsabilidade do aplicativo.
+For a future animated preview, one option is to decode the GIF and feed `rune::Pixels` with the frame matching the playback clock. Decoding, frame disposal, and cache limits will be the application's responsibility.
 
-Referência geral: `crates/rune/README.md`, seções de Pixels, Player e Recorder.
+General reference: `crates/rune/README.md`, Pixels, Player, and Recorder sections.
 
-## 6. Bibliotecas complementares
+## 6. Complementary libraries
 
 ### 6.1 windows-capture
 
-Versão consultada: **2.0.1**. Licença informada: **MIT**.
+Version reviewed: **2.0.1**. License: **MIT**.
 
-A biblioteca oferece Windows Graphics Capture e suporte a DXGI Desktop Duplication. A API documenta captura de monitor/janela, cursor, timestamps e extração de pixels.
+The library provides Windows Graphics Capture and DXGI Desktop Duplication support. Its API documents monitor/window capture, cursor capture, timestamps, and pixel extraction.
 
-Pontos relevantes:
+Relevant points:
 
-- `Monitor::from_raw_hmonitor` permite associar a captura ao monitor identificado pelo Rune.
-- `Frame::buffer_crop(start_x, start_y, end_x, end_y)` permite obter o recorte.
-- `Frame::timestamp` permite preservar o tempo da gravação.
-- A frequência de updates não equivale a FPS constante garantido.
-- `Frame` não é `Send` nem `Sync`. Não encaminhá-lo diretamente a outro worker.
-- A API de início bloqueante do exemplo não deve rodar na thread da interface. Escolher um modo de execução e controle compatível e validar parada externa.
+- `Monitor::from_raw_hmonitor` can associate capture with the monitor identified by Rune.
+- `Frame::buffer_crop(start_x, start_y, end_x, end_y)` can extract the crop.
+- `Frame::timestamp` can preserve recording time.
+- The update frequency does not guarantee a constant FPS.
+- `Frame` is neither `Send` nor `Sync`. Do not send it directly to another worker.
+- The example's blocking start API must not run on the UI thread. Choose a compatible execution and control mode, and validate external stopping.
 
-**Limite de privacidade e arquitetura:** a fonte é o monitor; o retângulo selecionado é extraído do frame. Apenas o recorte deverá seguir para armazenamento/codificação. Não afirmar que o sistema operacional captura exclusivamente o retângulo.
+**Privacy and architecture limitation:** the monitor is the capture source; the selected rectangle is extracted from each frame. Only the crop should proceed to storage/encoding. Do not claim that the operating system captures only the rectangle.
 
-Começar com Windows Graphics Capture. Considerar DXGI como alternativa somente após testar uma limitação concreta, não como segundo backend obrigatório do MVP.
+Start with Windows Graphics Capture. Consider DXGI only after testing a concrete limitation, not as a required second MVP backend.
 
-Fontes:
+Sources:
 
 - https://docs.rs/windows-capture/2.0.1/windows_capture/
 - https://docs.rs/windows-capture/2.0.1/windows_capture/frame/struct.Frame.html
@@ -178,271 +178,271 @@ Fontes:
 
 ### 6.2 gif
 
-Versão consultada: **0.14.2**. Licença informada: **MIT ou Apache-2.0**.
+Version reviewed: **0.14.2**. License: **MIT or Apache-2.0**.
 
-Oferece encoder/decoder em Rust, controle de repetição, frames, paletas e duração. Pode escrever em arquivo sem depender de um executável FFmpeg.
+Provides a Rust encoder/decoder, repeat control, frames, palettes, and duration handling. It can write to a file without relying on an FFmpeg executable.
 
-É a escolha inicial recomendada. Ainda será necessário definir quantização, composição/descarte, duração e estratégia de otimização.
+This is the recommended initial choice. Quantization, composition/disposal, duration, and optimization strategy still need to be defined.
 
-Fonte: https://docs.rs/gif/0.14.2/gif/
+Source: https://docs.rs/gif/0.14.2/gif/
 
 ### 6.3 gifski
 
-Versão consultada: **1.34.0**. Licença informada: **AGPL-3.0-or-later**.
+Version reviewed: **1.34.0**. License: **AGPL-3.0-or-later**.
 
-É uma alternativa voltada à qualidade da animação, mas sua adoção exige avaliar a licença e o modelo de distribuição do aplicativo. Não é a dependência padrão proposta.
+This is an alternative focused on animation quality, but adopting it requires evaluating the license and the application's distribution model. It is not the proposed default dependency.
 
-Fonte: https://docs.rs/gifski/1.34.0/gifski/
+Source: https://docs.rs/gifski/1.34.0/gifski/
 
-## 7. Arquitetura proposta
+## 7. Proposed architecture
 
 ```text
-Atalho global / bandeja
+Global shortcut / tray
           |
           v
-Controlador da sessão
+Session controller
           |
           v
-Janela Rune de seleção
+Rune selection window
           |
           v
-Captura Windows + recorte
+Windows capture + crop
           |
           v
-Frames próprios com timestamps
+Owned frames with timestamps
           |
           v
-Fila limitada em quantidade e bytes
+Queue bounded by item count and bytes
           |
           v
-Worker GIF -> arquivo temporário
+GIF worker -> temporary file
           |
           v
-Finalização -> arquivo publicado -> resultado
+Finalization -> published file -> result
 ```
 
-Separação sugerida, sem necessidade inicial de múltiplos crates:
+Suggested separation, with no initial need for multiple crates:
 
-| Capacidade | Responsabilidade |
+| Capability | Responsibility |
 | --- | --- |
-| Sessão | Estado, eventos, cancelamento e coordenação |
-| UI | Seletor, indicador, configurações e resultado |
-| Captura Windows | Monitor, cursor, frames, recorte e encerramento |
-| GIF | Quantização, timeline, codificação e finalização |
-| Configuração | Atalho, FPS, limites e pasta de saída |
-| Saída | Nomes únicos, temporários, publicação e limpeza |
+| Session | State, events, cancellation, and coordination |
+| UI | Selector, indicator, settings, and result |
+| Windows capture | Monitor, cursor, frames, cropping, and stopping |
+| GIF | Quantization, timeline, encoding, and finalization |
+| Settings | Shortcut, FPS, limits, and output folder |
+| Output | Unique names, temporary files, publication, and cleanup |
 
-O controlador deve usar estados explícitos:
+The controller should use explicit states:
 
 ```text
-Ocioso -> Selecionando -> Iniciando -> Gravando -> Finalizando -> Concluído
+Idle -> Selecting -> Starting -> Recording -> Finishing -> Done
 ```
 
-Cancelamento e erro devem ter transições definidas. Respostas assíncronas carregam identidade da sessão para que uma resposta atrasada não altere uma sessão nova.
+Cancellation and error must have defined transitions. Asynchronous responses carry the session identity so a late response cannot alter a new session.
 
-Não registrar tempo, booleanos e handles opcionais independentes que permitam combinações inválidas, como sessão ociosa com captura ativa.
+Do not track time, booleans, and optional handles independently if they allow invalid combinations, such as an idle session with active capture.
 
-## 8. Riscos e decisões técnicas
+## 8. Risks and technical decisions
 
-### 8.1 Teclado do seletor
+### 8.1 Selector keyboard input
 
-**Verificado:** os overlays não ativáveis do Rune reportam `nonactivating_keys: Unsupported` no Windows. O processamento de `request_keys` tem caminhos macOS/Linux, mas não Windows.
+**Verified:** Rune's non-activatable overlays report `nonactivating_keys: Unsupported` on Windows. `request_keys` processing has macOS/Linux paths, but no Windows path.
 
-**Proposta:** usar uma janela normal sem bordas e topmost para o seletor, solicitando foco. Essa janela recebe `Esc`. Depois de confirmar, escondê-la e usar um overlay não ativável para o indicador de gravação.
+**Proposal:** use a normal borderless, topmost window for the selector and request focus. This window receives `Esc`. After confirmation, hide it and use a non-activatable overlay for the recording indicator.
 
-Não registrar `Esc` globalmente durante toda a vida do aplicativo nem presumir que um `on_key` de overlay o receberá.
+Do not register `Esc` globally for the application's entire lifetime or assume that an overlay's `on_key` will receive it.
 
-Referências:
+References:
 
 - `crates/rune/src/overlay/input.rs`
 - `crates/rune/src/overlay/lifetime.rs`
 - `crates/rune/src/window/spec.rs`
 
-### 8.2 Transparência, GPU e DirectComposition
+### 8.2 Transparency, GPU, and DirectComposition
 
-O código exige DX12 com DirectComposition para compor corretamente os pixels transparentes de overlays Windows. O Rune seleciona um adaptador compatível e pode reportar indisponibilidade quando não consegue criar uma superfície translúcida.
+The code requires DX12 with DirectComposition to correctly composite transparent pixels in Windows overlays. Rune selects a compatible adapter and may report unavailability if it cannot create a translucent surface.
 
-É necessário testar em execução, especialmente em notebooks com GPU integrada e dedicada. Uma compilação Windows não comprova transparência, foco ou exclusão da captura.
+Runtime testing is required, especially on laptops with integrated and dedicated GPUs. A Windows build does not prove transparency, focus, or capture exclusion.
 
-Referências:
+References:
 
 - `crates/rune/src/render/translucency.rs`
 - `crates/rune/src/overlay/surface.rs`
 
-### 8.3 Coordenadas e múltiplos monitores
+### 8.3 Coordinates and multiple monitors
 
-Usar três espaços explicitamente identificados:
+Use three explicitly identified coordinate spaces:
 
-1. Pontos lógicos da interface.
-2. Pixels físicos globais do desktop.
-3. Pixels físicos locais ao monitor capturado.
+1. Logical UI points.
+2. Global physical desktop pixels.
+3. Physical pixels local to the captured monitor.
 
-Converter a seleção para pixels locais do monitor antes do recorte. Manter origens globais negativas sem aplicar escala novamente. Considerar arredondamento dos limites, escala fracionária e arraste em qualquer direção.
+Convert the selection to monitor-local pixels before cropping. Preserve negative global origins without scaling them again. Account for boundary rounding, fractional scale, and drags in any direction.
 
-O MVP deve permitir escolher um monitor, mas uma região não atravessa monitores. Captura entre monitores requer composição e sincronização próprias.
+The MVP should let the user choose a monitor, but a region must not span monitors. Cross-monitor capture requires its own composition and synchronization.
 
-A documentação de múltiplas janelas descreve enumeração inicial como snapshot. Não assumir que uma lista guardada na inicialização continuará válida após conexão/desconexão ou mudança de resolução. Validar o monitor ao iniciar cada sessão e tratar alterações durante a captura.
+The multiple-window documentation describes initial enumeration as a snapshot. Do not assume that a list saved at startup remains valid after a monitor is connected/disconnected or its resolution changes. Validate the monitor when each session starts and handle changes during capture.
 
-### 8.4 Memória e processamento
+### 8.4 Memory and processing
 
-Exemplo de custo bruto:
+Example of raw memory cost:
 
 ```text
-800 x 600 pixels x 4 bytes x 15 FPS x 30 segundos
+800 x 600 pixels x 4 bytes x 15 FPS x 30 seconds
 = 864.000.000 bytes
 ≈ 824 MiB
 ```
 
-Esse total não inclui texturas GPU, buffers intermediários nem overhead do encoder.
+This total excludes GPU textures, intermediate buffers, and encoder overhead.
 
-**Proposta:** codificar durante a captura em worker separado, mantendo apenas uma fila limitada e os frames necessários à temporização. Finalizar e publicar ao parar.
+**Proposal:** encode during capture on a separate worker, keeping only a bounded queue and the frames needed for timing. Finalize and publish on stop.
 
-Definir:
+Define:
 
-- limites de resolução e duração;
-- orçamento de bytes da fila;
-- comportamento quando o encoder fica para trás;
-- eventual redução de FPS/resolução, descarte controlado ou interrupção informada;
-- limpeza do arquivo temporário em falha/cancelamento.
+- resolution and duration limits;
+- queue byte budget;
+- behavior when the encoder falls behind;
+- whether to reduce FPS/resolution, drop frames in a controlled way, or stop with an error;
+- temporary-file cleanup on failure/cancellation.
 
-Não bloquear indefinidamente callbacks da captura ou a thread da interface. Caso uma estratégia streaming não entregue qualidade/desempenho adequados, avaliar spool limitado em disco em vez de acúmulo ilimitado na RAM.
+Do not block capture callbacks or the UI thread indefinitely. If a streaming strategy does not provide adequate quality/performance, consider a bounded disk spool instead of unbounded RAM accumulation.
 
-### 8.5 Timeline e períodos estáticos
+### 8.5 Timeline and static periods
 
-A ausência de um frame novo não significa ausência de tempo transcorrido. Um conteúdo parado por dois segundos deve permanecer por dois segundos no GIF.
+The absence of a new frame does not mean no time has elapsed. Content that stays still for two seconds should remain for two seconds in the GIF.
 
-É necessário:
+Requirements:
 
-- usar timestamps e normalizá-los para a sessão;
-- preservar o intervalo entre o último frame e a parada;
-- permitir parada em tela completamente estática;
-- manter a timeline quando descartar frames;
-- adaptar as durações à unidade de centésimos de segundo do GIF sem acumular erro desnecessário;
-- tratar frames duplicados sem remover sua duração.
+- use timestamps and normalize them to the session;
+- preserve the interval between the last frame and stop;
+- allow stopping on a completely static screen;
+- preserve the timeline when dropping frames;
+- convert durations to GIF centiseconds without unnecessary accumulated error;
+- handle duplicate frames without losing their duration.
 
-Uma estratégia possível é manter um frame pendente até conhecer sua duração e descarregá-lo ao chegar o seguinte ou ao parar. Ainda precisa ser implementada e medida.
+A possible strategy is to keep a frame pending until its duration is known, then flush it when the next frame arrives or on stop. This still needs implementation and measurement.
 
-### 8.6 Qualidade visual
+### 8.6 Visual quality
 
-GIF usa uma paleta de no máximo 256 cores por tabela. Gradientes, texto antialiasado e movimentos podem sofrer com quantização, dithering e variações entre paletas de frames.
+GIF uses a palette of at most 256 colors per table. Gradients, antialiased text, and motion may be affected by quantization, dithering, and palette variations between frames.
 
-Começar pela correção e medir qualidade/tamanho. Otimização por regiões alteradas, paleta consistente e ajustes de dithering podem vir depois; não são capacidades automaticamente resolvidas pela UI.
+Start with correctness and measure quality/file size. Changed-region optimization, a consistent palette, and dithering adjustments can come later; the UI does not provide these capabilities automatically.
 
-15 FPS é uma configuração inicial proposta, não promessa de capturar todas as mudanças transitórias da tela.
+15 FPS is a proposed initial setting, not a promise to capture every transient screen change.
 
-### 8.7 Controles fora do GIF
+### 8.7 Keeping controls out of the GIF
 
-O seletor deve desaparecer antes de armazenar frames. O indicador deve solicitar exclusão e, quando possível, ficar fora da área selecionada.
+The selector must disappear before frames are stored. The indicator must request exclusion and, when possible, stay outside the selected area.
 
-Segundo a Microsoft, `WDA_EXCLUDEFROMCAPTURE` é suportado desde Windows 10 2004; em versões anteriores, comporta-se como `WDA_MONITOR`. A API depende de composição DWM e não é uma fronteira de segurança.
+According to Microsoft, `WDA_EXCLUDEFROMCAPTURE` is supported starting with Windows 10 2004; on earlier versions, it behaves like `WDA_MONITOR`. The API depends on DWM composition and is not a security boundary.
 
-Testar o GIF final com os controles visíveis e conferir ausência de borda, máscara escura e botões.
+Test the final GIF with controls visible and check that the outline, dark mask, and buttons are absent.
 
-Fonte: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity
+Source: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity
 
-### 8.8 Arquivos e clipboard
+### 8.8 Files and clipboard
 
-Salvar primeiro em temporário, finalizar com sucesso e só então disponibilizar o nome final. Evitar sobrescrever arquivos e definir cancelamento/limpeza, inclusive se houver falta de espaço.
+Write to a temporary file first, finalize successfully, and only then publish the final name. Avoid overwriting files and define cancellation/cleanup behavior, including when disk space runs out.
 
-Copiar uma imagem RGBA para o clipboard não preserva animação GIF. A primeira função de compartilhamento deve ser copiar o arquivo gerado. A compatibilidade de colagem será validada por aplicativo de destino.
+Copying an RGBA image to the clipboard does not preserve GIF animation. The first sharing feature should copy the generated file. Paste compatibility will be validated per destination application.
 
-## 9. MVP proposto
+## 9. Proposed MVP
 
-Primeira plataforma de validação: **Windows 11 x64**. Avaliar Windows 10 separadamente antes de anunciá-lo como suportado.
+First validation platform: **Windows 11 x64**. Evaluate Windows 10 separately before announcing it as supported.
 
-Incluído:
+Included:
 
-- Aplicativo residente na bandeja.
-- Atalho global configurável e mensagem de conflito.
-- Seleção por arraste em um único monitor por sessão.
-- Esc para cancelar a seleção.
-- Início após soltar o mouse e após esconder o seletor.
-- Parada pelo mesmo atalho ou botão.
-- 15 FPS como configuração inicial, com limites explícitos.
-- Opção de incluir cursor.
-- GIF salvo automaticamente em pasta configurada.
-- Resultado com abrir arquivo, abrir pasta e copiar arquivo.
+- App resident in the system tray.
+- Configurable global shortcut and conflict message.
+- Drag selection on one monitor per session.
+- Esc to cancel selection.
+- Start after releasing the mouse and hiding the selector.
+- Stop using the same shortcut or the button.
+- 15 FPS as the initial setting, with explicit limits.
+- Option to include the cursor.
+- GIF automatically saved to a configured folder.
+- Result actions to open the file, open its folder, and copy the file.
 
-Fora do primeiro MVP:
+Outside the first MVP:
 
-- Editor de frames e timeline.
-- Áudio e webcam.
-- Seleção atravessando monitores.
-- Upload, contas, sincronização ou backend.
-- Exportação MP4/WebM e outros formatos.
-- Suporte macOS/Linux.
+- Frame and timeline editor.
+- Audio and webcam.
+- Selection spanning monitors.
+- Upload, accounts, synchronization, or backend.
+- MP4/WebM export and other formats.
+- macOS/Linux support.
 
-Essas são recomendações de escopo, não requisitos adicionais já aprovados pelo usuário.
+These are scope recommendations, not additional requirements already approved by the user.
 
-## 10. Sequência de implementação recomendada
+## 10. Recommended implementation sequence
 
-### Etapa 1 — Preparar dependências e build
+### Stage 1 — Prepare dependencies and build
 
-- Criar um projeto Cargo próprio nesta pasta.
-- Definir a revisão Git completa de Rune/rune-kit e toolchain compatível.
-- Confirmar ferramentas MSVC e Windows SDK.
-- Resolver o sparse checkout do clone de referência apenas se necessário para builds locais dele e mediante autorização para essa alteração.
-- Compilar uma janela mínima Rune no Windows.
+- Create a standalone Cargo project in this folder.
+- Pin the full Rune/rune-kit Git revision and a compatible toolchain.
+- Confirm the MSVC tools and Windows SDK.
+- Fix the reference clone's sparse checkout only if needed to build it locally and after authorization for that change.
+- Build a minimal Rune window on Windows.
 
-### Etapa 2 — Prova de conceito vertical
+### Stage 2 — Vertical proof of concept
 
-- Registrar um atalho.
-- Abrir seletor de um monitor.
-- Confirmar/cancelar a região.
-- Capturar alguns segundos com recorte correto.
-- Parar inclusive sem novos frames.
-- Gerar e abrir um GIF de duração correta.
+- Register a shortcut.
+- Open a selector on one monitor.
+- Confirm/cancel the region.
+- Capture a few seconds with the correct crop.
+- Stop even without new frames.
+- Generate and open a GIF with the correct duration.
 
-Essa etapa deve preceder um painel extenso de configurações ou acabamento visual.
+This stage should come before an extensive settings panel or visual polish.
 
-### Etapa 3 — Robustez
+### Stage 3 — Robustness
 
-- Máquina de estados e identificação de sessão.
-- Workers, limites de memória e política de saturação.
-- Erros de captura/arquivo, cancelamento e limpeza.
-- Repetidas sessões, troca de atalho e mudanças de monitor.
-- Verificação da exclusão dos controles.
+- State machine and session identity.
+- Workers, memory limits, and saturation policy.
+- Capture/file errors, cancellation, and cleanup.
+- Repeated sessions, shortcut changes, and monitor changes.
+- Verify control exclusion.
 
-### Etapa 4 — Produto mínimo utilizável
+### Stage 4 — Minimum usable product
 
-- Bandeja e configurações persistidas.
-- Indicador, resultado e copiar arquivo.
-- Empacotamento, ícone e execução sem console.
-- Avaliação de assinatura de código e comportamento do Windows na distribuição.
+- Tray and persistent settings.
+- Indicator, result, and copy-file action.
+- Packaging, icon, and running without a console.
+- Evaluate code signing and Windows behavior in distribution.
 
-Não há estimativa de prazo validada nesta investigação.
+No schedule estimate was validated in this investigation.
 
-## 11. Plano de validação
+## 11. Validation plan
 
-### Testes automatizáveis
+### Automatable tests
 
-- Transições de sessão e eventos fora de ordem.
-- Conversão de coordenadas, origens negativas, escala e arraste invertido.
-- Rejeição de áreas inválidas.
-- Frames sintéticos, timestamps irregulares e pausas estáticas.
-- Duração final, leitura do GIF gerado e composição de frames.
-- Saturação de fila e orçamento de memória.
-- Falhas de escrita, cancelamento e publicação do arquivo.
-- Interações e estados da interface no runtime headless do Rune.
+- Session transitions and out-of-order events.
+- Coordinate conversion, negative origins, scaling, and reversed drags.
+- Invalid-area rejection.
+- Synthetic frames, irregular timestamps, and static pauses.
+- Final duration, generated GIF reading, and frame composition.
+- Queue saturation and memory budget.
+- Write failures, cancellation, and file publication.
+- UI interactions and states in Rune's headless runtime.
 
-### Testes nativos Windows
+### Native Windows tests
 
-- Atalho funcionando enquanto outro aplicativo está em foco.
-- Conflito e substituição do atalho sem perder o binding anterior em falha.
-- Esc cancelando o seletor.
-- Transparência e topmost em execução real.
-- Escalas 100%, 125%, 150% e 200%.
-- Monitor secundário à esquerda/acima, com coordenadas negativas.
-- Cursor incluído e excluído.
-- Tela estática por vários segundos e parada imediata.
-- Controles ausentes do GIF final.
-- Repetidas gravações sem crescimento persistente de memória.
-- Desconexão de monitor, mudança de resolução, bloqueio de sessão e falha do dispositivo gráfico.
-- Comportamento com conteúdo protegido: informar limitação, sem tentar contorná-la.
+- Shortcut working while another application has focus.
+- Shortcut conflict and replacement without losing the previous binding on failure.
+- Esc cancelling the selector.
+- Transparency and topmost behavior at runtime.
+- 100%, 125%, 150%, and 200% scaling.
+- Secondary monitor to the left/above, with negative coordinates.
+- Cursor included and excluded.
+- Static screen for several seconds and immediate stop.
+- Controls absent from the final GIF.
+- Repeated recordings without persistent memory growth.
+- Monitor disconnection, resolution changes, session lock, and graphics device failure.
+- Behavior with protected content: report the limitation; do not attempt to bypass it.
 
-## 12. Bloqueio local encontrado
+## 12. Local blocker found
 
-O clone Rune está em sparse checkout com:
+The Rune clone uses a sparse checkout containing:
 
 ```text
 crates
@@ -450,38 +450,38 @@ examples
 themes
 ```
 
-O `Cargo.toml` raiz inclui o membro `www/app`, mas seu manifesto não está presente no checkout.
+The root `Cargo.toml` includes the `www/app` member, but its manifest is absent from the checkout.
 
-Foi executado:
+Command executed:
 
 ```powershell
 cargo +1.99.0 metadata --no-deps --offline --format-version 1
 ```
 
-O comando falhou porque não conseguiu ler `www/app/Cargo.toml`. Isso aconteceu antes de uma compilação; não comprova incompatibilidade do código com a toolchain utilizada para o diagnóstico.
+The command failed because it could not read `www/app/Cargo.toml`. This happened before compilation; it does not prove that the code is incompatible with the toolchain used for diagnosis.
 
-O arquivo `rust-toolchain.toml` do Rune fixa **1.99.1**, com Clippy e rustfmt. A tentativa inicial de consultar o ambiente com `rustup show` acionou sincronização/download dessa toolchain e atingiu o timeout; isso não foi tratado como validação de build.
+Rune's `rust-toolchain.toml` pins **1.99.1**, with Clippy and rustfmt. An initial attempt to inspect the environment with `rustup show` triggered synchronization/download of that toolchain and timed out; this was not treated as build validation.
 
-Não foram executados com sucesso `cargo check`, `cargo test`, exemplos nativos ou testes de captura. Não houve alteração nos arquivos do clone.
+`cargo check`, `cargo test`, native examples, and capture tests did not complete successfully. No files in the clone were changed.
 
-## 13. Dependência e manutenção
+## 13. Dependency and maintenance
 
-- Manter o aplicativo independente do workspace do Rune.
-- Usar a origem Git correta; não confundir com outro crate chamado `rune` no registro.
-- Fixar Rune e seus crates relacionados na mesma revisão completa de `dev`.
-- Atualizar a revisão deliberadamente e repetir testes nativos críticos.
-- A licença do Rune consultada é MIT; preservar avisos e verificar todas as dependências efetivamente incluídas no build.
-- Não adotar `gifski` sem avaliação específica de licença.
+- Keep the application independent of Rune's workspace.
+- Use the correct Git source; do not confuse it with another crate named `rune` in the registry.
+- Pin Rune and its related crates to the same full `dev` revision.
+- Update the revision deliberately and repeat critical native tests.
+- The reviewed Rune license is MIT; preserve notices and verify all dependencies included in the build.
+- Do not adopt `gifski` without a specific license review.
 
-## 14. Decisões ainda pendentes
+## 14. Decisions still pending
 
-- Nome definido em 13 de novembro de 2026: **Grif** (GIF + Rust).
-- Revisão completa de Rune para a primeira implementação.
-- Valores máximos de duração, resolução e memória.
-- Pasta padrão e convenção dos nomes de saída.
-- Comportamento exato de contagem regressiva e confirmação antes de gravar.
-- Preview animado no MVP ou em etapa posterior.
-- Política ao atingir limites ou perder o monitor.
-- Licença do aplicativo, instalador e assinatura de distribuição.
+- Name chosen on November 13, 2026: **Grif** (GIF + Rust).
+- Full Rune revision for the first implementation.
+- Maximum duration, resolution, and memory values.
+- Default folder and output naming convention.
+- Exact countdown behavior and whether to confirm before recording.
+- Animated preview in the MVP or a later stage.
+- Policy for reaching limits or losing the monitor.
+- Application license, installer, and distribution signing.
 
-**Próximo marco recomendado:** comprovar, no Windows real, o fluxo atalho → seleção → captura → parada → GIF, antes de expandir funcionalidades.
+**Recommended next milestone:** validate the shortcut → selection → capture → stop → GIF flow on real Windows before expanding functionality.

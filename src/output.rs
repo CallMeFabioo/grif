@@ -1,5 +1,5 @@
-//! Arquivos de saída: temporário na mesma pasta, publicação com nome único sem sobrescrever,
-//! limpeza em erro/cancelamento e recuperação de temporários órfãos.
+//! Output files: temp file in the same folder, publish with a unique name without overwriting,
+//! cleanup on error/cancellation, and recovery of orphaned temp files.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const TEMP_PREFIX: &str = ".grif-";
 const TEMP_SUFFIX: &str = ".gif.part";
 
-/// Data/hora local usada no nome do arquivo.
+/// Local date/time used in the file name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
     pub year: u16,
@@ -28,7 +28,7 @@ impl Stamp {
     }
 }
 
-/// Arquivo temporário em escrita. Removido no `Drop` se não for publicado.
+/// Temp file being written. Removed on `Drop` if not published.
 #[derive(Debug)]
 pub struct TempGif {
     path: PathBuf,
@@ -61,8 +61,8 @@ impl TempGif {
         &self.path
     }
 
-    /// Move o temporário para `grif-<data>.gif` (ou `-2`, `-3`…) sem sobrescrever nada.
-    /// O arquivo já deve estar fechado e completo.
+    /// Moves the temp file to `grif-<date>.gif` (or `-2`, `-3`…) without overwriting anything.
+    /// The file must already be closed and complete.
     pub fn publish(mut self, stamp: Stamp) -> io::Result<PathBuf> {
         let base = stamp.base_name();
         for n in 1..10_000u32 {
@@ -72,7 +72,7 @@ impl TempGif {
                 format!("{base}-{n}.gif")
             };
             let target = self.dir.join(name);
-            // Reserva o nome atomicamente; se existir, tenta o próximo.
+            // Reserve the name atomically; if it exists, try the next one.
             match OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -82,7 +82,7 @@ impl TempGif {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
-            // Substitui apenas a reserva vazia que acabamos de criar.
+            // Replace only the empty reservation just created.
             if let Err(e) = fs::rename(&self.path, &target) {
                 let _ = fs::remove_file(&target);
                 return Err(e);
@@ -92,7 +92,7 @@ impl TempGif {
         }
         Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "nenhum nome livre para o GIF",
+            "no available name for the GIF",
         ))
     }
 }
@@ -105,7 +105,7 @@ impl Drop for TempGif {
     }
 }
 
-/// Remove temporários deixados por execuções interrompidas. Devolve quantos removeu.
+/// Removes temp files left by interrupted runs. Returns how many were removed.
 pub fn clean_orphans(dir: &Path) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
@@ -143,24 +143,24 @@ mod tests {
     };
 
     #[test]
-    fn publica_com_nome_unico_sem_sobrescrever() {
-        let d = tmpdir("unico");
-        fs::write(d.join("grif-20261110-090503.gif"), b"antigo").unwrap();
+    fn publishes_with_unique_name_without_overwriting() {
+        let d = tmpdir("unique");
+        fs::write(d.join("grif-20261110-090503.gif"), b"old").unwrap();
         let (t, mut f) = TempGif::create(&d, 1).unwrap();
-        f.write_all(b"novo").unwrap();
+        f.write_all(b"new").unwrap();
         drop(f);
         let p = t.publish(STAMP).unwrap();
         assert_eq!(p.file_name().unwrap(), "grif-20261110-090503-2.gif");
-        assert_eq!(fs::read(&p).unwrap(), b"novo");
+        assert_eq!(fs::read(&p).unwrap(), b"new");
         assert_eq!(
             fs::read(d.join("grif-20261110-090503.gif")).unwrap(),
-            b"antigo"
+            b"old"
         );
-        assert_eq!(clean_orphans(&d), 0, "nenhum temporário sobra");
+        assert_eq!(clean_orphans(&d), 0, "no temporary files remain");
     }
 
     #[test]
-    fn temporario_nao_publicado_e_removido() {
+    fn unpublished_temporary_file_is_removed() {
         let d = tmpdir("cancel");
         let (t, f) = TempGif::create(&d, 7).unwrap();
         let path = t.path().to_path_buf();
@@ -172,19 +172,19 @@ mod tests {
     }
 
     #[test]
-    fn orfaos_sao_limpos_e_outros_arquivos_preservados() {
-        let d = tmpdir("orfaos");
+    fn orphaned_files_are_cleaned_and_other_files_are_preserved() {
+        let d = tmpdir("orphans");
         fs::write(d.join(".grif-1-2.gif.part"), b"x").unwrap();
-        fs::write(d.join("meu.gif"), b"y").unwrap();
+        fs::write(d.join("user.gif"), b"y").unwrap();
         assert_eq!(clean_orphans(&d), 1);
-        assert!(d.join("meu.gif").exists());
+        assert!(d.join("user.gif").exists());
     }
 
     #[test]
-    fn falha_ao_criar_em_pasta_invalida_e_reportada() {
-        let d = tmpdir("invalida");
-        let arquivo = d.join("nao-e-pasta");
-        fs::write(&arquivo, b"").unwrap();
-        assert!(TempGif::create(&arquivo, 1).is_err());
+    fn creation_failure_in_invalid_folder_is_reported() {
+        let d = tmpdir("invalid");
+        let file = d.join("not-a-directory");
+        fs::write(&file, b"").unwrap();
+        assert!(TempGif::create(&file, 1).is_err());
     }
 }

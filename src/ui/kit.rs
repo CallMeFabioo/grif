@@ -1,14 +1,14 @@
-//! Peças de layout no estilo do Hex (anomalyco/hex, `rune_ui/controls.rs`), sobre o
-//! `rune-kit` com o tema OpenCode: página, seção com rótulo, card elevado com separadores
-//! e linha de configuração (título, descrição, controle). Cores, tipos e raios vêm só do kit.
+//! Layout pieces in the Hex style (anomalyco/hex, `rune_ui/controls.rs`), on top of
+//! `rune-kit` with the OpenCode theme: page, section with label, elevated card with separators
+//! and a settings row (title, description, control). Colors, types, and radii come only from the kit.
 
 use rune::{El, TextStyle, col, el, row, text};
 use rune_kit::Kit;
 
-/// Fontes do tema (Inter e IBM Plex Mono) para `AppSpec::fonts`/`families`.
+/// Theme fonts (Inter and IBM Plex Mono) for `AppSpec::fonts`/`families`.
 pub use rune_theme_opencode::{FAMILIES, FONTS};
 
-/// Medidas da página (as mesmas do Hex).
+/// Page measurements (same as Hex).
 pub const GUTTER: f32 = 32.0;
 pub const SECTION_GAP: f32 = 20.0;
 pub const LABEL_GAP: f32 = 8.0;
@@ -16,15 +16,15 @@ pub const ROW_PX: f32 = 16.0;
 pub const ROW_H: f32 = 48.0;
 pub const ROW_H_DESCRIBED: f32 = 60.0;
 
-/// Descrições e textos secundários.
+/// Descriptions and secondary text.
 pub const DESCRIPTION: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 
 pub fn kit(dark: bool) -> &'static Kit {
     rune_theme_opencode::kit(dark)
 }
 
-/// Coluna de seções; os cards passam `ROW_PX` da margem, então o texto das linhas
-/// fica alinhado ao título da página.
+/// Column of sections; cards offset `ROW_PX` from the margin, so row text
+/// aligns with the page title.
 pub fn page(k: &Kit, title: &str) -> El {
     col()
         .w_full()
@@ -45,7 +45,7 @@ pub fn page(k: &Kit, title: &str) -> El {
         )
 }
 
-/// Seção: rótulo discreto acima de um card com as linhas.
+/// Section: discreet label above a card with the rows.
 pub fn section(k: &Kit, key: &str, title: &str, rows: Vec<El>) -> El {
     col()
         .key(key)
@@ -61,7 +61,7 @@ pub fn section(k: &Kit, key: &str, title: &str, rows: Vec<El>) -> El {
         .child(card(k, rows))
 }
 
-/// Card elevado com separadores finos entre as linhas.
+/// Elevated card with thin separators between rows.
 pub fn card(k: &Kit, rows: Vec<El>) -> El {
     let mut surface = col().key("card").fill(k.c.bg_base).radius(k.radius.lg);
     for shadow in &k.elevation.raised {
@@ -82,7 +82,7 @@ pub fn card(k: &Kit, rows: Vec<El>) -> El {
     surface
 }
 
-/// Linha de configuração: título e descrição opcional à esquerda, controle à direita.
+/// Settings row: title and optional description on the left, control on the right.
 pub fn setting_row(k: &Kit, key: &str, title: &str, description: Option<&str>, control: El) -> El {
     let mut copy = col().grow(1.0).shrink().gap(2.0).child(
         text(title.to_string())

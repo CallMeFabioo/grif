@@ -7,10 +7,10 @@ publish = false
 
 [dependencies]
 gif = "0.14.2"
-# Rune e rune-kit fixados na mesma revisão de `dev` (ver DESCOBERTAS.md, seção 13).
+# Rune and rune-kit pinned to the same `dev` revision (see DESCOBERTAS.md, section 13).
 rune = { git = "https://github.com/anomalyco/rune", rev = "29aacb688883a9712bc27175bdafd99fc6edb421", default-features = false, features = ["embedded-fonts"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "29aacb688883a9712bc27175bdafd99fc6edb421", default-features = false }
-# Linguagem visual do OpenCode (a mesma do Hex): tokens, Inter e IBM Plex Mono (OFL).
+# OpenCode visual language (the same as Hex): tokens, Inter and IBM Plex Mono (OFL).
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "29aacb688883a9712bc27175bdafd99fc6edb421" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

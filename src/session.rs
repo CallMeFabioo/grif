@@ -1,8 +1,8 @@
-//! Máquina de estados da sessão de gravação.
+//! Recording session state machine.
 //!
-//! `step` não executa nada: devolve efeitos que o controlador executa.
-//! Toda resposta assíncrona carrega o [`SessionId`]; respostas de sessões antigas são ignoradas
-//! (ou, se for uma captura que começou tarde, são canceladas).
+//! `step` does nothing itself: it returns effects for the controller to execute.
+//! Every async response carries a [`SessionId`]; responses from older sessions are ignored
+//! (or, if it is a capture that started late, cancelled).
 
 use std::path::PathBuf;
 
@@ -11,7 +11,7 @@ use crate::geometry::{MonitorGeometry, MonitorRect};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SessionId(pub u64);
 
-/// O que será gravado: monitor identificado pelo `HMONITOR` e o recorte em pixels do monitor.
+/// What will be recorded: monitor identified by `HMONITOR` and the crop in monitor pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Target {
     pub hmonitor: isize,
@@ -32,7 +32,7 @@ pub enum Phase {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// Atalho global ou item "Gravar" da bandeja.
+    /// Global shortcut or "Record" tray item.
     Hotkey,
     SelectionConfirmed {
         id: SessionId,
@@ -48,11 +48,11 @@ pub enum Event {
         id: SessionId,
         message: String,
     },
-    /// Botão Parar do indicador ou limite de duração.
+    /// Stop button on the indicator or duration limit.
     StopRequested {
         id: SessionId,
     },
-    /// Esc durante a gravação: descarta sem gerar GIF.
+    /// Esc during recording: discard without generating a GIF.
     CancelRequested {
         id: SessionId,
     },
@@ -64,7 +64,7 @@ pub enum Event {
         id: SessionId,
         message: String,
     },
-    /// Fechar a janela de resultado/erro.
+    /// Close the result/error window.
     Dismiss,
 }
 
@@ -78,11 +78,11 @@ pub enum Effect {
         id: SessionId,
         target: Target,
     },
-    /// Para e finaliza o GIF (resposta: `Finished` ou `FinishFailed`).
+    /// Stops and finalizes the GIF (response: `Finished` or `FinishFailed`).
     StopCapture {
         id: SessionId,
     },
-    /// Interrompe e descarta (sem GIF).
+    /// Interrupts and discards (no GIF).
     CancelCapture {
         id: SessionId,
     },
@@ -131,7 +131,7 @@ impl Session {
         use Effect as E;
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         let (next, effects) = match (phase, event) {
-            // Iniciar uma nova sessão (a partir de ocioso, resultado ou erro).
+            // Start a new session (from idle, result, or error).
             (Phase::Idle | Phase::Done { .. } | Phase::Error { .. }, Event::Hotkey) => {
                 let id = SessionId(self.next_id);
                 self.next_id += 1;
@@ -140,7 +140,7 @@ impl Session {
                     vec![E::HideResult, E::OpenSelector { id }],
                 )
             }
-            // O atalho durante a seleção cancela (equivale a Esc).
+            // The shortcut during selection cancels (equivalent to Esc).
             (Phase::Selecting { .. }, Event::Hotkey) => (Phase::Idle, vec![E::CloseSelector]),
             (Phase::Selecting { id }, Event::SelectionConfirmed { id: got, target })
                 if got == id =>
@@ -167,7 +167,7 @@ impl Session {
                     vec![E::ShowError { message }],
                 )
             }
-            // Parar enquanto ainda inicia: descarta, não há nada gravado.
+            // Stop while still starting: discard, nothing recorded yet.
             (Phase::Starting { id, .. }, Event::Hotkey) => {
                 (Phase::Idle, vec![E::CancelCapture { id }])
             }
@@ -183,7 +183,7 @@ impl Session {
                 Phase::Finishing { id },
                 vec![E::HideIndicator, E::StopCapture { id }],
             ),
-            // A captura pode falhar durante a gravação (monitor desconectado, por exemplo).
+            // Capture may fail during recording (monitor disconnected, for example).
             (Phase::Recording { id, .. }, Event::CaptureFailed { id: got, message })
                 if got == id =>
             {
@@ -214,9 +214,9 @@ impl Session {
             (Phase::Done { .. } | Phase::Error { .. }, Event::Dismiss) => {
                 (Phase::Idle, vec![E::HideResult])
             }
-            // Uma captura que começou depois de a sessão ter sido abandonada é cancelada.
+            // A capture that started after the session was abandoned is cancelled.
             (phase, Event::CaptureStarted { id }) => (phase, vec![E::CancelCapture { id }]),
-            // Qualquer outra combinação (eventos atrasados, duplicados ou de outra sessão) é ignorada.
+            // Any other combination (late, duplicate, or other-session events) is ignored.
             (phase, _) => (phase, vec![]),
         };
         self.phase = next;
@@ -258,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn esc_durante_a_gravacao_descarta_sem_gif() {
+    fn esc_during_recording_discards_without_a_gif() {
         let (mut s, id) = started();
         let fx = s.step(Event::CancelRequested { id });
         assert_eq!(
@@ -266,9 +266,9 @@ mod tests {
             vec![Effect::HideIndicator, Effect::CancelCapture { id }]
         );
         assert_eq!(s.phase, Phase::Idle);
-        // Um Parar atrasado da mesma sessão não faz nada.
+        // A late Stop from the same session does nothing.
         assert!(s.step(Event::StopRequested { id }).is_empty());
-        // Cancelamento de outra sessão é ignorado.
+        // Cancellation from another session is ignored.
         let (mut s, id) = started();
         assert!(
             s.step(Event::CancelRequested {
@@ -280,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn fluxo_completo_do_atalho_ao_gif() {
+    fn full_flow_from_shortcut_to_gif() {
         let mut s = Session::default();
         let fx = s.step(Event::Hotkey);
         let id = SessionId(1);
@@ -322,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn esc_cancela_a_selecao() {
+    fn esc_cancels_selection() {
         let mut s = Session::default();
         s.step(Event::Hotkey);
         let id = s.current_id().unwrap();
@@ -334,18 +334,18 @@ mod tests {
     }
 
     #[test]
-    fn nao_ha_sessoes_simultaneas() {
+    fn simultaneous_sessions_are_prevented() {
         let (mut s, id) = started();
-        // Botão parar duplicado: o segundo é ignorado.
+        // Duplicate stop button: the second is ignored.
         s.step(Event::StopRequested { id });
         assert_eq!(s.step(Event::StopRequested { id }), vec![]);
         assert_eq!(s.phase, Phase::Finishing { id });
-        // Atalho durante a finalização não abre outra seleção.
+        // Shortcut during finalization does not open another selection.
         assert_eq!(s.step(Event::Hotkey), vec![]);
     }
 
     #[test]
-    fn eventos_de_sessoes_antigas_sao_ignorados() {
+    fn events_from_old_sessions_are_ignored() {
         let mut s = Session::default();
         s.step(Event::Hotkey);
         let old = s.current_id().unwrap();
@@ -371,12 +371,12 @@ mod tests {
         assert_eq!(
             s.step(Event::StopRequested { id: old }),
             vec![],
-            "parar de outra sessão não faz nada"
+            "stopping another session does nothing"
         );
     }
 
     #[test]
-    fn captura_que_inicia_tarde_e_cancelada() {
+    fn late_starting_capture_is_cancelled() {
         let mut s = Session::default();
         s.step(Event::Hotkey);
         let id = s.current_id().unwrap();
@@ -384,7 +384,7 @@ mod tests {
             id,
             target: target(),
         });
-        // Usuário apertou o atalho antes de a captura iniciar.
+        // User pressed the shortcut before capture started.
         assert_eq!(s.step(Event::Hotkey), vec![Effect::CancelCapture { id }]);
         assert_eq!(s.phase, Phase::Idle);
         assert_eq!(
@@ -395,11 +395,11 @@ mod tests {
     }
 
     #[test]
-    fn falhas_levam_a_erro_e_permitem_nova_sessao() {
+    fn failures_enter_error_and_allow_a_new_session() {
         let (mut s, id) = started();
         let fx = s.step(Event::CaptureFailed {
             id,
-            message: "monitor removido".into(),
+            message: "monitor disconnected".into(),
         });
         assert!(fx.contains(&Effect::CancelCapture { id }));
         assert!(matches!(s.phase, Phase::Error { .. }));
@@ -410,12 +410,12 @@ mod tests {
         s.step(Event::Hotkey);
         s.step(Event::FinishFailed {
             id,
-            message: "disco cheio".into(),
+            message: "disk full".into(),
         });
         assert_eq!(
             s.phase,
             Phase::Error {
-                message: "disco cheio".into()
+                message: "disk full".into()
             }
         );
     }

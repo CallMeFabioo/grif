@@ -1,4 +1,4 @@
-//! Interface Rune: seletor, indicador de gravação e resultado.
+//! Rune UI: selector, recording indicator, and result.
 
 pub mod indicator;
 pub mod kit;

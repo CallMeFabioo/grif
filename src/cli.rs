@@ -1,6 +1,6 @@
-//! Modo de linha de comando para testar a captura sem interface:
-//! `grif --gravar-regiao X,Y,W,H --segundos N [--saida PASTA] [--sem-cursor] [--fps N]`.
-//! X,Y,W,H em pixels físicos globais do desktop.
+//! Command-line mode to test capture without UI:
+//! `grif --gravar-regiao X,Y,W,H --segundos SECONDS [--saida OUTPUT_FOLDER] [--sem-cursor] [--fps N]`.
+//! X,Y,W,H in global physical desktop pixels.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -26,13 +26,13 @@ fn arg(args: &[String], name: &str) -> Option<String> {
         .and_then(|i| args.get(i + 1).cloned())
 }
 
-/// Devolve `Some(código de saída)` se o modo CLI foi usado.
+/// Returns `Some(exit code)` if CLI mode was used.
 pub fn run(args: &[String]) -> Option<i32> {
     let rect = arg(args, "--gravar-regiao")?;
     Some(match record(args, &rect) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("erro: {e}");
+            eprintln!("error: {e}");
             1
         }
     })
@@ -40,7 +40,7 @@ pub fn run(args: &[String]) -> Option<i32> {
 
 fn record(args: &[String], rect: &str) -> Result<(), String> {
     crate::platform::enable_dpi_awareness();
-    let (x, y, w, h) = parse_rect(rect).ok_or("região inválida, use X,Y,W,H")?;
+    let (x, y, w, h) = parse_rect(rect).ok_or("invalid region; use X,Y,W,H")?;
     let secs: f64 = arg(args, "--segundos")
         .and_then(|s| s.parse().ok())
         .unwrap_or(3.0);
@@ -50,11 +50,11 @@ fn record(args: &[String], rect: &str) -> Result<(), String> {
     let dir = arg(args, "--saida")
         .map(PathBuf::from)
         .unwrap_or_else(crate::settings::default_output_dir);
-    let hmonitor = monitor_at(x, y).ok_or("nenhum monitor nesse ponto")?;
-    let monitor = monitor_geometry(hmonitor).ok_or("monitor indisponível")?;
+    let hmonitor = monitor_at(x, y).ok_or("no monitor at this point")?;
+    let monitor = monitor_geometry(hmonitor).ok_or("monitor unavailable")?;
     let (lx, ly) = ((x - monitor.origin.0) as u32, (y - monitor.origin.1) as u32);
     if lx + w > monitor.size.0 || ly + h > monitor.size.1 {
-        return Err("a região precisa caber em um único monitor".into());
+        return Err("the region must fit within a single monitor".into());
     }
     let target = Target {
         hmonitor,
@@ -65,13 +65,13 @@ fn record(args: &[String], rect: &str) -> Result<(), String> {
         fps,
         cursor: !args.iter().any(|a| a == "--sem-cursor"),
     };
-    let notify = std::sync::Arc::new(|msg: String| eprintln!("captura: {msg}"));
+    let notify = std::sync::Arc::new(|msg: String| eprintln!("capture: {msg}"));
     let rec = Recording::start(target, opts, &dir, 1, notify)?;
     std::thread::sleep(Duration::from_secs_f64(secs));
     let seen = rec.frames_seen();
     let done = rec.stop(local_stamp())?;
     println!(
-        "{{\"arquivo\":{:?},\"frames_recebidos\":{seen},\"frames_gif\":{},\"duracao_cs\":{},\"coalescidos\":{}}}",
+        "{{\"file\":{:?},\"frames_received\":{seen},\"gif_frames\":{},\"duration_cs\":{},\"coalesced\":{}}}",
         done.path.display().to_string(),
         done.stats.frames,
         done.stats.total_cs,
@@ -83,7 +83,7 @@ fn record(args: &[String], rect: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn regiao_e_interpretada() {
+    fn region_is_parsed() {
         assert_eq!(
             super::parse_rect("-10, 20,300,40"),
             Some((-10, 20, 300, 40))

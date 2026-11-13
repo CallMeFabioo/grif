@@ -1,8 +1,8 @@
-//! Controlador: dono da sessão. Recebe eventos (atalho, bandeja, seletor, indicador, captura),
-//! passa pela máquina de estados e executa os efeitos.
+//! Controller: owns the session. Receives events (shortcut, tray, selector, indicator, capture),
+//! runs them through the state machine, and executes the effects.
 //!
-//! Roda na thread da interface; tudo que bloqueia (iniciar/parar captura, finalizar o GIF)
-//! vai para threads próprias, que respondem com `AppHandle::update` carregando o `SessionId`.
+//! Runs on the UI thread; anything blocking (start/stop capture, finalize the GIF)
+//! goes to dedicated threads, which respond via `AppHandle::update` carrying the `SessionId`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,7 +24,7 @@ use crate::ui::result::{self, Outcome, PreviewState, ResultUi, ShellAction};
 use crate::ui::selector::{self, Selector, Sink};
 use crate::ui::settings_ui::{self, SettingsUi};
 
-/// Espera após esconder o seletor antes de capturar, para o compositor removê-lo da tela.
+/// Waits after hiding the selector before capturing, so the compositor removes it from the screen.
 const HIDE_GRACE: Duration = Duration::from_millis(150);
 
 pub struct Ctl {
@@ -36,19 +36,19 @@ pub struct Ctl {
     selector: AppHandle<Selector>,
     indicator: IndicatorOps,
     result: AppHandle<ResultUi>,
-    /// Quadros da prévia (escritos pela thread da prévia, desenhados pela janela de resultado).
+    /// Preview frames (written by the preview thread, drawn by the result window).
     preview: rune::Pixels,
-    /// Para a thread da prévia atual.
+    /// Stops the current preview thread.
     preview_stop: Option<Arc<AtomicBool>>,
     settings_window: AppHandle<SettingsUi>,
     hotkey: Hotkey,
-    /// Esc global, registrado só enquanto o indicador está na tela.
+    /// Global Esc, registered only while the indicator is on screen.
     escape: Option<ShortcutId>,
     _tray: Option<Tray>,
 }
 
-/// Registro do atalho global em runtime, compartilhado com a janela de configurações.
-/// Registra o novo antes de liberar o anterior: em conflito, o anterior continua valendo.
+/// Runtime registration of the global shortcut, shared with the settings window.
+/// Registers the new one before releasing the previous: on conflict, the previous stays in effect.
 #[derive(Clone)]
 struct Hotkey {
     me: AppHandle<Ctl>,
@@ -77,14 +77,14 @@ impl Hotkey {
     }
 }
 
-/// Operações sobre o overlay do indicador. O Rune não reexporta `OverlayHandle`,
-/// então o tipo fica capturado nestes closures.
+/// Operations on the indicator overlay. Rune does not re-export `OverlayHandle`,
+/// so the type is captured in these closures.
 struct IndicatorOps {
     show: Box<dyn Fn(SessionId, isize, indicator::Layout)>,
     hide: Box<dyn Fn()>,
 }
 
-/// Eventos que chegam de outras threads para o controlador.
+/// Events sent to the controller from other threads.
 fn sink_for(me: &AppHandle<Ctl>) -> Sink {
     let me = me.clone();
     Arc::new(move |e: Event| me.update(move |c: &mut Ctl, _| c.dispatch(e)))
@@ -94,11 +94,11 @@ impl Ctl {
     pub fn dispatch(&mut self, event: Event) {
         let trace = std::env::var_os("GRIF_TRACE").is_some();
         if trace {
-            eprintln!("TRACE evento {event:?} em {:?}", self.session.phase);
+            eprintln!("TRACE event {event:?} in {:?}", self.session.phase);
         }
         let effects = self.session.step(event);
         if trace {
-            eprintln!("TRACE -> {:?} efeitos {effects:?}", self.session.phase);
+            eprintln!("TRACE -> {:?} effects {effects:?}", self.session.phase);
         }
         for effect in effects {
             self.apply(effect);
@@ -109,7 +109,7 @@ impl Ctl {
         match rec {
             Ok(rec) => {
                 self.recording = Some((id, rec));
-                // Limite de duração: um evento de parada atrasado de outra sessão é ignorado.
+                // Duration limit: a late stop event from another session is ignored.
                 let me = self.me.clone();
                 let max = Duration::from_secs(u64::from(self.settings.duracao_max_s));
                 std::thread::spawn(move || {
@@ -149,7 +149,7 @@ impl Ctl {
                 let Some(rec) = self.take_recording(id) else {
                     self.dispatch(Event::FinishFailed {
                         id,
-                        message: "a gravação não estava ativa".into(),
+                        message: "recording was not active".into(),
                     });
                     return;
                 };
@@ -158,7 +158,7 @@ impl Ctl {
                     let event = match rec.stop(local_stamp()) {
                         Ok(done) => {
                             println!(
-                                "RESULTADO {} frames={} duracao_cs={}",
+                                "RESULT {} frames={} duration_cs={}",
                                 done.path.display(),
                                 done.stats.frames,
                                 done.stats.total_cs
@@ -175,14 +175,14 @@ impl Ctl {
             }
             Effect::CancelCapture { id } => {
                 if let Some(rec) = self.take_recording(id) {
-                    println!("CANCELADO sessao={}", id.0);
-                    // Parar faz join da thread de captura: fora da interface.
+                    println!("CANCELLED session={}", id.0);
+                    // Stopping joins the capture thread: outside the UI.
                     std::thread::spawn(move || drop(rec));
                 }
             }
             Effect::ShowResult { path } => self.show_result(Outcome::Saved(path)),
             Effect::ShowError { message } => {
-                eprintln!("ERRO {message}");
+                eprintln!("ERROR {message}");
                 self.show_result(Outcome::Failed(message));
             }
             Effect::HideResult => {
@@ -192,8 +192,8 @@ impl Ctl {
         }
     }
 
-    /// Esc descarta a gravação. O indicador não recebe foco (é um overlay não ativável),
-    /// então o Esc é um atalho global que existe só durante a gravação.
+    /// Esc discards the recording. The indicator does not receive focus (it is a non-activatable overlay),
+    /// so Esc is a global shortcut that exists only during recording.
     fn arm_escape(&mut self, id: SessionId) {
         self.disarm_escape();
         let shortcut: Shortcut = "escape".parse().expect("escape");
@@ -201,8 +201,8 @@ impl Ctl {
             c.dispatch(Event::CancelRequested { id })
         }) {
             Ok(sid) => self.escape = Some(sid),
-            // Sem o Esc, Parar e o atalho continuam funcionando.
-            Err(e) => eprintln!("ERRO Esc indisponível durante a gravação: {e:?}"),
+            // Without Esc, Stop and the shortcut keep working.
+            Err(e) => eprintln!("ERROR Esc unavailable during recording: {e:?}"),
         }
     }
 
@@ -218,7 +218,7 @@ impl Ctl {
         }
     }
 
-    /// Decodifica e toca a prévia fora da interface; a janela recebe os fatos do arquivo.
+    /// Decodes and plays the preview outside the UI; the window receives the file facts.
     fn start_preview(&mut self, path: std::path::PathBuf) {
         self.stop_preview();
         let stop = Arc::new(AtomicBool::new(false));
@@ -246,7 +246,7 @@ impl Ctl {
                     preview::play(p, pixels, stop);
                 }
                 Err(e) => {
-                    eprintln!("ERRO prévia: {e}");
+                    eprintln!("ERROR preview: {e}");
                     window
                         .update(|s: &mut ResultUi, _| s.preview_state = PreviewState::Unavailable);
                 }
@@ -322,12 +322,12 @@ impl Ctl {
             .map_err(|e| format!("{e:?}"))
             .and_then(|sc| self.hotkey.set(Some(&sc)).map_err(|e| format!("{e:?}")));
         match result {
-            Ok(()) => println!("PRONTO atalho={atalho}"),
+            Ok(()) => println!("READY shortcut={atalho}"),
             Err(e) => {
                 let message = format!(
-                    "o atalho {atalho} não pôde ser registrado ({e}). Escolha outro em Configurações (ícone na bandeja)."
+                    "could not register shortcut {atalho} ({e}). Choose another in Settings (tray icon)."
                 );
-                eprintln!("ERRO {message}");
+                eprintln!("ERROR {message}");
                 self.settings_window
                     .update(|s: &mut SettingsUi, _| s.recorder.mark_unregistered());
                 self.show_result(Outcome::Failed(message));
@@ -337,7 +337,7 @@ impl Ctl {
 
     fn apply_settings(&mut self, settings: Settings) {
         if let Err(e) = settings.save(&config_path()) {
-            eprintln!("ERRO {e}");
+            eprintln!("ERROR {e}");
         }
         self.settings = settings;
     }
@@ -369,7 +369,7 @@ fn run_shell(action: ShellAction) {
     }
 }
 
-/// Inicia o aplicativo residente (bandeja + atalho).
+/// Starts the resident application (tray and shortcut).
 pub fn run() {
     crate::platform::enable_dpi_awareness();
     if !rune::single_instance("grif") {
@@ -378,17 +378,17 @@ pub fn run() {
     let (settings, settings_error) = Settings::load_or_create(&config_path());
     let removed = crate::output::clean_orphans(&settings.pasta);
     if removed > 0 {
-        eprintln!("removidos {removed} temporários de execuções anteriores");
+        eprintln!("removed {removed} temporary files from previous runs");
     }
 
     let mut app = App::new(AppSpec::new(
         "Grif",
         (1.0, 1.0),
-        || unreachable!("o estado vem de App::init"),
+        || unreachable!("state is provided by App::init"),
         |_: &Ctl, _| el(),
     ))
     .windowless()
-    // Necessário para o Esc sem modificadores durante a gravação.
+    // Required for unmodified Esc during recording.
     .allow_unmodified_shortcuts();
     let me = app.handle();
     let hotkey = Hotkey {
@@ -404,7 +404,7 @@ pub fn run() {
                 on_key: Some(selector::on_key),
                 min_size: Some((1.0, 1.0)),
                 ..AppSpec::new(
-                    "Grif — seleção",
+                    "Grif — Selection",
                     (800.0, 600.0),
                     || unreachable!(),
                     selector::view,
@@ -425,7 +425,7 @@ pub fn run() {
 
     let indicator = app.overlay(
         OverlaySpec {
-            name: "Grif — gravando",
+            name: "Grif — Recording",
             size: indicator::PILL,
             edge: ScreenEdge::Top,
             margin: 0.0,
@@ -442,7 +442,7 @@ pub fn run() {
         .poll(indicator::poll)
         .on_created(|c| {
             println!(
-                "INDICADOR exclusao_captura={:?}",
+                "INDICATOR capture_exclusion={:?}",
                 c.capabilities.capture_exclusion
             )
         }),
@@ -507,7 +507,7 @@ pub fn run() {
                 fonts: kit::FONTS,
                 families: kit::FAMILIES,
                 ..AppSpec::new(
-                    "Grif — Configurações",
+                    "Grif — Settings",
                     settings_ui::SIZE,
                     || unreachable!(),
                     settings_ui::view,
@@ -531,11 +531,11 @@ pub fn run() {
         TraySpec::new("grif", "Grif", tray_icon())
             .tooltip(format!("Grif — {}", settings.atalho))
             .menu(vec![
-                TrayItem::action("gravar", format!("Gravar região ({})", settings.atalho)),
-                TrayItem::action("pasta", "Abrir pasta dos GIFs"),
-                TrayItem::action("config", "Configurações…"),
+                TrayItem::action("gravar", format!("Record region ({})", settings.atalho)),
+                TrayItem::action("pasta", "Open GIF folder"),
+                TrayItem::action("config", "Settings…"),
                 TrayItem::Separator,
-                TrayItem::action("sair", "Sair"),
+                TrayItem::action("sair", "Quit"),
             ]),
         move |event| match event {
             TrayEvent::Activate { .. } => {
@@ -553,7 +553,7 @@ pub fn run() {
             _ => {}
         },
     )
-    .map_err(|e| eprintln!("bandeja indisponível: {e:?}"))
+    .map_err(|e| eprintln!("tray unavailable: {e:?}"))
     .ok();
 
     let me2 = me.clone();
@@ -575,7 +575,7 @@ pub fn run() {
     });
 
     let open_settings = std::env::args().any(|a| a == "--configuracoes");
-    // Depois que o host existe: registra o atalho e reporta erros de configuração.
+    // After the host exists: register the shortcut and report configuration errors.
     let checker = me.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(800));

@@ -1,11 +1,11 @@
-//! Prova ponta a ponta no Windows real: dirige o `grif.exe` como um usuário,
-//! com teclado e mouse sintéticos (`SendInput`), sobre uma janela-fixture de cores conhecidas,
-//! e verifica os GIFs produzidos.
+//! End-to-end test on real Windows: drives `grif.exe` like a user,
+//! with synthetic keyboard and mouse input (`SendInput`), over a fixture window with known colors,
+//! and verifies the resulting GIFs.
 //!
 //! `cargo build --examples && cargo build && target/debug/examples/e2e.exe`
 //!
-//! Move o mouse e pressiona `ctrl+alt+g`/Esc: não use o computador enquanto roda (~40 s).
-//! Resultados em `proof/e2e/` (GIFs, capturas de tela e `RELATORIO.md`).
+//! Moves the mouse and presses `ctrl+alt+g`/Esc: do not use the computer while it runs (~40 s).
+//! Results are in `proof/e2e/` (GIFs, screenshots, and `REPORT.md`).
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -22,7 +22,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
 
-const PALETA: [[u8; 3]; 6] = [
+const PALETTE: [[u8; 3]; 6] = [
     [230, 30, 30],
     [30, 200, 60],
     [30, 80, 230],
@@ -30,9 +30,9 @@ const PALETA: [[u8; 3]; 6] = [
     [200, 40, 220],
     [20, 210, 220],
 ];
-const NOMES: [&str; 6] = ["vermelho", "verde", "azul", "amarelo", "magenta", "ciano"];
+const COLOR_NAMES: [&str; 6] = ["red", "green", "blue", "yellow", "magenta", "cyan"];
 
-// ---------- entrada sintética ----------
+// ---------- synthetic input ----------
 
 fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT {
@@ -91,7 +91,7 @@ fn move_to(x: i32, y: i32) {
     unsafe {
         let _ = SetCursorPos(x, y);
     }
-    // Um movimento relativo nulo gera WM_MOUSEMOVE para a janela sob o cursor.
+    // A zero relative movement generates WM_MOUSEMOVE for the window under the cursor.
     mouse(MOUSEEVENTF_MOVE);
 }
 
@@ -119,7 +119,7 @@ fn click(x: i32, y: i32) {
     mouse(MOUSEEVENTF_LEFTUP);
 }
 
-// ---------- captura de tela para o relatório (GDI) ----------
+// ---------- screenshots for the report (GDI) ----------
 
 fn screenshot(path: &Path, x: i32, y: i32, w: i32, h: i32) {
     unsafe {
@@ -163,7 +163,7 @@ fn screenshot(path: &Path, x: i32, y: i32, w: i32, h: i32) {
     }
 }
 
-// ---------- janela nativa do indicador ----------
+// ---------- native indicator window ----------
 
 #[derive(Debug)]
 #[allow(dead_code)]
@@ -171,7 +171,7 @@ struct NativeWindow {
     visible: bool,
     rect: (i32, i32, i32, i32),
     affinity: u32,
-    /// WS_EX_TRANSPARENT: o Rune liga quando o mouse está fora das regiões clicáveis.
+    /// WS_EX_TRANSPARENT: Rune enables this when the mouse is outside clickable regions.
     click_through: bool,
 }
 
@@ -183,7 +183,7 @@ fn indicator_window() -> Option<NativeWindow> {
     };
     use windows::core::HSTRING;
     unsafe {
-        let hwnd: HWND = FindWindowW(None, &HSTRING::from("Grif — gravando")).ok()?;
+        let hwnd: HWND = FindWindowW(None, &HSTRING::from("Grif — Recording")).ok()?;
         let mut rc = RECT::default();
         let _ = GetWindowRect(hwnd, &mut rc);
         let mut affinity = 0u32;
@@ -197,22 +197,22 @@ fn indicator_window() -> Option<NativeWindow> {
     }
 }
 
-/// Origem da área cliente da janela de configurações (pixels físicos) e escala.
+/// Origin of the settings window's client area (physical pixels) and scale.
 fn settings_window() -> Option<(i32, i32, f64)> {
     use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
     use windows::core::HSTRING;
     unsafe {
-        let hwnd = FindWindowW(None, &HSTRING::from("Grif — Configurações")).ok()?;
+        let hwnd = FindWindowW(None, &HSTRING::from("Grif — Settings")).ok()?;
         let mut p = POINT::default();
         let _ = ClientToScreen(hwnd, &mut p);
         Some((p.x, p.y, f64::from(GetDpiForWindow(hwnd)) / 96.0))
     }
 }
 
-/// Posições (pontos lógicos) dos controles, calculadas pelo runtime headless do Rune
-/// com a mesma view usada pelo app.
+/// Control positions (logical points), calculated by Rune's headless runtime
+/// using the same view as the app.
 fn settings_positions() -> Vec<(String, f32, f32)> {
     use grif::ui::settings_ui::{SIZE, SettingsUi, view};
     let ui = SettingsUi::new(
@@ -235,7 +235,7 @@ fn settings_positions() -> Vec<(String, f32, f32)> {
         .collect()
 }
 
-// ---------- verificação do GIF ----------
+// ---------- GIF verification ----------
 
 #[derive(Debug)]
 struct GifInfo {
@@ -248,7 +248,7 @@ struct GifInfo {
 }
 
 fn nearest(px: &[u8]) -> (usize, i32) {
-    PALETA
+    PALETTE
         .iter()
         .enumerate()
         .map(|(i, c)| {
@@ -326,7 +326,7 @@ fn inspect(path: &Path, png_dir: Option<&Path>) -> GifInfo {
     }
 }
 
-// ---------- processos ----------
+// ---------- processes ----------
 
 struct AppProc {
     child: Child,
@@ -342,7 +342,7 @@ impl AppProc {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("iniciar grif");
+            .expect("start Grif");
         let (tx, rx) = mpsc::channel();
         for stream in [
             Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
@@ -358,7 +358,7 @@ impl AppProc {
         Self { child, lines: rx }
     }
 
-    /// Espera uma linha que começa com `prefix`; guarda as outras no log.
+    /// Waits for a line starting with `prefix`; saves the others in the log.
     fn wait_for(&self, prefix: &str, timeout: Duration, log: &mut Vec<String>) -> Option<String> {
         let end = Instant::now() + timeout;
         while let Some(left) = end.checked_duration_since(Instant::now()) {
@@ -396,7 +396,7 @@ fn fixture(exe: &Path, rect: (i32, i32, i32, i32), period: u32, static_after: i6
         .arg(static_after.to_string())
         .stdout(Stdio::null())
         .spawn()
-        .expect("iniciar fixture");
+        .expect("start fixture");
     std::thread::sleep(Duration::from_millis(700));
     c
 }
@@ -424,7 +424,7 @@ fn working_set_kb(pid: u32) -> Option<u64> {
         .ok()
 }
 
-// ---------- relatório ----------
+// ---------- report ----------
 
 struct Report {
     lines: Vec<String>,
@@ -438,7 +438,7 @@ impl Report {
         if !ok {
             self.failures += 1;
         }
-        println!("{} {what}", if ok { "OK  " } else { "FALHA" });
+        println!("{} {what}", if ok { "OK  " } else { "FAIL" });
     }
     fn title(&mut self, t: &str) {
         self.lines.push(format!("\n## {t}\n"));
@@ -454,10 +454,10 @@ fn describe(i: &GifInfo) -> String {
     let segs: Vec<String> = i
         .segments
         .iter()
-        .map(|(c, d)| format!("{} {:.2}s", NOMES[*c], f64::from(*d) / 100.0))
+        .map(|(c, d)| format!("{} {:.2}s", COLOR_NAMES[*c], f64::from(*d) / 100.0))
         .collect();
     format!(
-        "GIF {}×{}, {} frames, {:.2} s, pixels fora da paleta da fixture: {:.3}%. Trechos: {}",
+        "GIF {}×{}, {} frames, {:.2} s, pixels outside the fixture palette: {:.3}%. Segments: {}",
         i.w,
         i.h,
         i.frames,
@@ -487,18 +487,18 @@ fn main() {
     .unwrap();
     let release = std::env::args().any(|a| a == "--release");
     let bin = root.join("target").join("debug");
-    // `--release` testa o binário de distribuição (sem console); a fixture continua a de debug.
+    // `--release` tests the distribution binary (no console); the fixture remains the debug build.
     let app_exe = root
         .join("target")
         .join(if release { "release" } else { "debug" })
         .join("grif.exe");
     let fixture_exe = bin.join("examples").join("fixture.exe");
     let mut log = Vec::new();
-    println!("binário testado: {}", app_exe.display());
+    println!("binary under test: {}", app_exe.display());
     let mut r = Report {
         lines: vec![
-            "# Prova ponta a ponta — Grif\n".into(),
-            "Executado por `examples/e2e.rs` no Windows real: o app é dirigido por teclado e mouse sintéticos (`SendInput`) sobre uma janela-fixture que pinta cores conhecidas (troca a cada 0,5 s). Os GIFs são decodificados e conferidos pixel a pixel.".into(),
+            "# End-to-end test — Grif\n".into(),
+            "Executed by `examples/e2e.rs` on real Windows: the app is driven by synthetic keyboard and mouse input (`SendInput`) over a fixture window painting known colors (changing every 0.5 s). GIFs are decoded and checked pixel by pixel.".into(),
         ],
         failures: 0,
     };
@@ -508,59 +508,59 @@ fn main() {
     }
 
     let app = AppProc::start(&app_exe, &config, &[]);
-    let ready = app.wait_for("PRONTO", Duration::from_secs(20), &mut log);
-    r.title("0. Inicialização");
+    let ready = app.wait_for("READY", Duration::from_secs(20), &mut log);
+    r.title("0. Initialization");
     r.check(
         ready.is_some(),
         format!(
-            "app iniciou e registrou o atalho global (`{}`)",
+            "app started and registered the global shortcut (`{}`)",
             ready.unwrap_or_default()
         ),
     );
 
-    // ---------- 1. fluxo completo com o atalho ----------
-    r.title("1. Atalho → seleção → gravação → atalho → GIF");
+    // ---------- 1. complete shortcut flow ----------
+    r.title("1. Shortcut → selection → recording → shortcut → GIF");
     let rect = (300, 200, 480, 320);
     let mut fx = fixture(&fixture_exe, rect, 500, 5000);
-    // O seletor abre no monitor do cursor: garante o monitor principal.
+    // The selector opens on the cursor's monitor: ensure it is the primary monitor.
     move_to(rect.0 - 20, rect.1 - 20);
     std::thread::sleep(Duration::from_millis(200));
     hotkey();
     std::thread::sleep(Duration::from_millis(900));
-    screenshot(&out.join("1-seletor-aberto.png"), 250, 150, 900, 450);
+    screenshot(&out.join("1-selector-open.png"), 250, 150, 900, 450);
     drag((rect.0, rect.1), (rect.0 + rect.2, rect.1 + rect.3));
     let released = Instant::now();
-    move_to(1900, 1060); // cursor fora da área gravada
+    move_to(1900, 1060); // cursor outside the recorded area
     std::thread::sleep(Duration::from_millis(1500));
-    screenshot(&out.join("1-gravando.png"), 250, 150, 600, 450);
+    screenshot(&out.join("1-recording.png"), 250, 150, 600, 450);
     std::thread::sleep(Duration::from_millis(4500));
     hotkey();
     let elapsed = released.elapsed().as_secs_f64();
-    let res = app.wait_for("RESULTADO", Duration::from_secs(20), &mut log);
+    let res = app.wait_for("RESULT", Duration::from_secs(20), &mut log);
     std::thread::sleep(Duration::from_millis(600));
-    screenshot(&out.join("1-resultado.png"), 1380, 560, 540, 520);
+    screenshot(&out.join("1-result.png"), 1380, 560, 540, 520);
     let _ = fx.kill();
     r.check(
         res.is_some(),
-        format!("GIF publicado: `{}`", res.clone().unwrap_or_default()),
+        format!("GIF published: `{}`", res.clone().unwrap_or_default()),
     );
     if let Some(path) = gifs(&gif_dir).first() {
         let i = inspect(path, Some(&out.join("1-frames")));
         r.note(describe(&i));
         r.check(
             (i.w, i.h) == (480, 320),
-            format!("dimensões = seleção arrastada (480×320): {}×{}", i.w, i.h),
+            format!("dimensions = dragged selection (480×320): {}×{}", i.w, i.h),
         );
         r.check(
             i.foreign_pct < 0.5,
             format!(
-                "nenhum seletor/máscara/indicador/cursor no GIF ({:.3}% pixels estranhos)",
+                "no selector/mask/indicator/cursor in GIF ({:.3}% unexpected pixels)",
                 i.foreign_pct
             ),
         );
         let real = elapsed;
         let gifd = f64::from(i.cs) / 100.0;
-        r.check((real - gifd) >= -0.05 && (real - gifd) < 0.8, format!("duração do GIF ({gifd:.2}s) corresponde ao tempo real entre soltar o mouse e apertar o atalho ({real:.2}s), descontada a inicialização"));
+        r.check((real - gifd) >= -0.05 && (real - gifd) < 0.8, format!("GIF duration ({gifd:.2}s) matches elapsed time between mouse release and shortcut ({real:.2}s), excluding startup"));
         let middle: Vec<u32> = i
             .segments
             .iter()
@@ -570,45 +570,45 @@ fn main() {
             .collect();
         r.check(
             !middle.is_empty() && middle.iter().all(|&d| (40..=60).contains(&d)),
-            format!("cada cor intermediária dura 0,5 s ±0,1 (cs: {middle:?})"),
+            format!("each intermediate color lasts 0.5 s ±0.1 (cs: {middle:?})"),
         );
         let last = i.segments.last().map(|s| s.1).unwrap_or(0);
         r.check(
             last >= 100,
             format!(
-                "trecho final estático (fixture parada) preservado: {:.2}s",
+                "final static segment (fixture frozen) preserved: {:.2}s",
                 f64::from(last) / 100.0
             ),
         );
     } else {
-        r.check(false, "nenhum GIF encontrado".into());
+        r.check(false, "no GIF found".into());
     }
-    hotkey(); // reabre seletor e fecha o resultado
+    hotkey(); // reopen the selector and close the result
     std::thread::sleep(Duration::from_millis(700));
     esc();
     std::thread::sleep(Duration::from_millis(500));
 
-    // ---------- 2. Esc cancela ----------
-    r.title("2. Esc cancela a seleção");
+    // ---------- 2. Esc cancels ----------
+    r.title("2. Esc cancels selection");
     let before = gifs(&gif_dir).len();
     hotkey();
     std::thread::sleep(Duration::from_millis(900));
-    screenshot(&out.join("2-seletor-antes-do-esc.png"), 660, 440, 600, 200);
+    screenshot(&out.join("2-selector-before-esc.png"), 660, 440, 600, 200);
     esc();
     std::thread::sleep(Duration::from_millis(900));
-    screenshot(&out.join("2-depois-do-esc.png"), 660, 440, 600, 200);
+    screenshot(&out.join("2-after-esc.png"), 660, 440, 600, 200);
     app.drain(&mut log);
     r.check(
         gifs(&gif_dir).len() == before,
-        "nenhum GIF criado após Esc".into(),
+        "no GIF created after Esc".into(),
     );
     r.check(
-        !log.iter().any(|l| l.starts_with("ERRO")),
-        "nenhum erro reportado".into(),
+        !log.iter().any(|l| l.starts_with("ERROR")),
+        "no error reported".into(),
     );
 
-    // ---------- 2b. Esc durante a gravação ----------
-    r.title("2b. Esc durante a gravação descarta sem GIF");
+    // ---------- 2b. Esc during recording ----------
+    r.title("2b. Esc during recording discards without a GIF");
     let before = gifs(&gif_dir).len();
     app.drain(&mut log);
     let mark = log.len();
@@ -623,28 +623,28 @@ fn main() {
     std::thread::sleep(Duration::from_millis(1500));
     let recording = indicator_window().is_some_and(|w| w.visible);
     esc();
-    let cancelled = app.wait_for("CANCELADO", Duration::from_secs(10), &mut log);
+    let cancelled = app.wait_for("CANCELLED", Duration::from_secs(10), &mut log);
     std::thread::sleep(Duration::from_millis(1500));
     app.drain(&mut log);
     let _ = fx.kill();
     r.check(
         recording,
-        "gravação em andamento (indicador visível) antes do Esc".into(),
+        "recording in progress (indicator visible) before Esc".into(),
     );
     r.check(
         cancelled.is_some(),
         format!(
-            "Esc cancelou a gravação: `{}`",
+            "Esc cancelled recording: `{}`",
             cancelled.unwrap_or_default()
         ),
     );
     r.check(
         !indicator_window().is_some_and(|w| w.visible),
-        "indicador e moldura sumiram".into(),
+        "indicator and outline disappeared".into(),
     );
     r.check(
-        gifs(&gif_dir).len() == before && !log[mark..].iter().any(|l| l.starts_with("RESULTADO")),
-        "nenhum GIF gerado".into(),
+        gifs(&gif_dir).len() == before && !log[mark..].iter().any(|l| l.starts_with("RESULT")),
+        "no GIF generated".into(),
     );
     let parts = fs::read_dir(&gif_dir)
         .map(|d| {
@@ -653,13 +653,16 @@ fn main() {
                 .count()
         })
         .unwrap_or(0);
-    r.check(parts == 0, format!("temporário removido ({parts} `.part`)"));
-
-    // ---------- 3. botão Parar, indicador sobre a área, segundo monitor ----------
-    r.title(
-        "3. Botão Parar do indicador, com o indicador dentro da área gravada (exclusão da captura)",
+    r.check(
+        parts == 0,
+        format!("temporary files removed ({parts} `.part`)"),
     );
-    let rect = (2300, 40, 500, 1000); // segundo monitor; sem espaço acima/abaixo
+
+    // ---------- 3. Stop button, indicator over the area, second monitor ----------
+    r.title(
+        "3. Indicator Stop button, with the indicator inside the recorded area (capture exclusion)",
+    );
+    let rect = (2300, 40, 500, 1000); // second monitor; no room above or below
     let mut fx = fixture(&fixture_exe, rect, 500, i64::MAX);
     move_to(rect.0 + 10, rect.1 + 10);
     std::thread::sleep(Duration::from_millis(200));
@@ -669,16 +672,14 @@ fn main() {
     move_to(3800, 1060);
     std::thread::sleep(Duration::from_millis(2500));
     screenshot(
-        &out.join("3-gravando-indicador-sobre-a-area.png"),
+        &out.join("3-recording-indicator-over-area.png"),
         2280,
         20,
         540,
         200,
     );
     let ind = indicator_window();
-    r.note(format!(
-        "Janela nativa do indicador durante a gravação: {ind:?}"
-    ));
+    r.note(format!("Native indicator window during recording: {ind:?}"));
     r.check(
         ind.as_ref().is_some_and(|w| {
             w.visible
@@ -688,33 +689,34 @@ fn main() {
                 && w.rect.2 >= rect.0 + rect.2 + 2
                 && w.rect.3 >= rect.1 + rect.3 + 2
         }),
-        "indicador visível, com WDA_EXCLUDEFROMCAPTURE (0x11), cobrindo a área inteira + moldura de 2 px".into(),
+        "indicator visible, with WDA_EXCLUDEFROMCAPTURE (0x11), covering the entire area plus a 2 px outline".into(),
     );
-    // Mouse no meio da área: o overlay deixa o clique passar para o app embaixo.
+    // Mouse in the middle of the area: the overlay lets the click pass to the app beneath.
     move_to(rect.0 + rect.2 / 2, rect.1 + rect.3 / 2);
     std::thread::sleep(Duration::from_millis(400));
     let middle = indicator_window();
-    // Pílula (270×40) no canto superior direito da seleção, 8 pt abaixo do topo; botão à direita.
+    // Pill (270×40) in the selection's top-right corner, 8 pt below the top; button on the right.
     let (bx, by) = (rect.0 + rect.2 - 10 - 35, rect.1 + 8 + 20);
     move_to(bx, by);
     std::thread::sleep(Duration::from_millis(400));
     let on_button = indicator_window();
     r.note(format!(
-        "click-through no meio da área: {:?}; sobre o Parar: {:?}",
+        "click-through in the middle of the area: {:?}; over Stop: {:?}",
         middle.as_ref().map(|w| w.click_through),
         on_button.as_ref().map(|w| w.click_through)
     ));
     r.check(
         middle.is_some_and(|w| w.click_through) && on_button.is_some_and(|w| !w.click_through),
-        "moldura não bloqueia o mouse dentro da área; só o botão Parar recebe clique".into(),
+        "outline does not block the mouse inside the area; only the Stop button receives clicks"
+            .into(),
     );
     click(bx, by);
-    let res = app.wait_for("RESULTADO", Duration::from_secs(20), &mut log);
+    let res = app.wait_for("RESULT", Duration::from_secs(20), &mut log);
     let _ = fx.kill();
     r.check(
         res.is_some(),
         format!(
-            "clicar em Parar finalizou: `{}`",
+            "clicking Stop finished recording: `{}`",
             res.clone().unwrap_or_default()
         ),
     );
@@ -727,31 +729,31 @@ fn main() {
         r.note(describe(&i));
         r.check(
             (i.w, i.h) == (500, 1000),
-            format!("dimensões no segundo monitor (500×1000): {}×{}", i.w, i.h),
+            format!("dimensions on second monitor (500×1000): {}×{}", i.w, i.h),
         );
         r.check(
             i.foreign_pct < 0.5,
             format!(
-                "indicador sobre a área NÃO aparece no GIF ({:.3}% pixels estranhos)",
+                "indicator over the area does NOT appear in the GIF ({:.3}% unexpected pixels)",
                 i.foreign_pct
             ),
         );
     }
-    let indicator = log.iter().find(|l| l.starts_with("INDICADOR")).cloned();
+    let indicator = log.iter().find(|l| l.starts_with("INDICATOR")).cloned();
     r.note(format!(
-        "Relato do Rune sobre a exclusão: `{}`",
-        indicator.unwrap_or_else(|| "não informado".into())
+        "Rune's exclusion report: `{}`",
+        indicator.unwrap_or_else(|| "not reported".into())
     ));
     hotkey();
     std::thread::sleep(Duration::from_millis(700));
     esc();
     std::thread::sleep(Duration::from_millis(500));
 
-    // ---------- 4. tela estática ----------
-    r.title("4. Parar com a tela totalmente estática");
+    // ---------- 4. static screen ----------
+    r.title("4. Stop with a completely static screen");
     let rect = (400, 300, 300, 200);
     let mut fx = fixture(&fixture_exe, rect, 500, 0);
-    move_to(rect.0 + 10, rect.1 + 10); // o seletor abre no monitor do cursor
+    move_to(rect.0 + 10, rect.1 + 10); // selector opens on the cursor's monitor
     std::thread::sleep(Duration::from_millis(200));
     hotkey();
     std::thread::sleep(Duration::from_millis(900));
@@ -761,7 +763,7 @@ fn main() {
     std::thread::sleep(Duration::from_millis(3000));
     hotkey();
     let real = released.elapsed().as_secs_f64();
-    let res = app.wait_for("RESULTADO", Duration::from_secs(20), &mut log);
+    let res = app.wait_for("RESULT", Duration::from_secs(20), &mut log);
     let _ = fx.kill();
     if let Some(path) = res
         .as_ref()
@@ -771,17 +773,20 @@ fn main() {
         let i = inspect(&path, None);
         r.note(describe(&i));
         let gifd = f64::from(i.cs) / 100.0;
-        r.check(i.segments.len() == 1 && (real - gifd) >= -0.05 && (real - gifd) < 0.8, format!("um único conteúdo durando {gifd:.2}s (real {real:.2}s): a parada não dependeu de frame novo"));
+        r.check(i.segments.len() == 1 && (real - gifd) >= -0.05 && (real - gifd) < 0.8, format!("one image lasting {gifd:.2}s (actual {real:.2}s): stopping did not depend on a new frame"));
     } else {
-        r.check(false, "parada em tela estática não gerou GIF".into());
+        r.check(
+            false,
+            "stopping on a static screen did not produce a GIF".into(),
+        );
     }
     hotkey();
     std::thread::sleep(Duration::from_millis(700));
     esc();
     std::thread::sleep(Duration::from_millis(500));
 
-    // ---------- 5. sessões repetidas e memória ----------
-    r.title("5. Cinco sessões seguidas (estabilidade e memória)");
+    // ---------- 5. repeated sessions and memory ----------
+    r.title("5. Five consecutive sessions (stability and memory)");
     let pid = app.child.id();
     let rect = (300, 200, 640, 480);
     let mut fx = fixture(&fixture_exe, rect, 200, i64::MAX);
@@ -795,7 +800,7 @@ fn main() {
         std::thread::sleep(Duration::from_millis(2000));
         hotkey();
         if app
-            .wait_for("RESULTADO", Duration::from_secs(20), &mut log)
+            .wait_for("RESULT", Duration::from_secs(20), &mut log)
             .is_some()
         {
             ok += 1;
@@ -804,14 +809,16 @@ fn main() {
         mem.push(working_set_kb(pid).unwrap_or(0) / 1024);
     }
     let _ = fx.kill();
-    r.check(ok == 5, format!("5 de 5 sessões geraram GIF ({ok})"));
+    r.check(ok == 5, format!("5 of 5 sessions produced GIFs ({ok})"));
     r.note(format!(
-        "Memória (working set, MiB) após cada sessão: {mem:?}"
+        "Memory (working set, MiB) after each session: {mem:?}"
     ));
     let growth = mem.last().copied().unwrap_or(0) as i64 - mem.get(1).copied().unwrap_or(0) as i64;
     r.check(
         growth < 60,
-        format!("sem crescimento persistente relevante entre a 2ª e a 5ª sessão ({growth:+} MiB)"),
+        format!(
+            "no substantial persistent growth between the 2nd and 5th sessions ({growth:+} MiB)"
+        ),
     );
 
     app.drain(&mut log);
@@ -820,10 +827,10 @@ fn main() {
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
         .count();
-    r.title("6. Arquivos");
+    r.title("6. Files");
     r.check(
         temps == 0,
-        format!("nenhum temporário `.part` sobrando ({temps})"),
+        format!("no `.part` temporary files left ({temps})"),
     );
     let names: Vec<String> = gifs(&gif_dir)
         .iter()
@@ -832,26 +839,26 @@ fn main() {
     let unique: std::collections::HashSet<_> = names.iter().collect();
     r.check(
         unique.len() == names.len() && names.len() >= 7,
-        format!("{} GIFs com nomes únicos: {names:?}", names.len()),
+        format!("{} GIFs with unique names: {names:?}", names.len()),
     );
     r.check(
-        !log.iter().any(|l| l.starts_with("ERRO")),
-        "nenhum erro reportado pelo app".into(),
+        !log.iter().any(|l| l.starts_with("ERROR")),
+        "no error reported by the app".into(),
     );
 
     drop(app);
 
-    // ---------- 7. configurações pela interface ----------
-    r.title("7. Configurações: FPS e troca do atalho pela interface");
+    // ---------- 7. settings through the UI ----------
+    r.title("7. Settings: FPS and changing the shortcut through the UI");
     let app = AppProc::start(&app_exe, &config, &["--configuracoes"]);
-    let ready = app.wait_for("PRONTO", Duration::from_secs(20), &mut log);
+    let ready = app.wait_for("READY", Duration::from_secs(20), &mut log);
     r.check(
         ready.is_some(),
-        "app reiniciou com a janela de configurações".into(),
+        "app restarted with the settings window".into(),
     );
     std::thread::sleep(Duration::from_millis(1200));
     match settings_window() {
-        None => r.check(false, "janela de configurações não encontrada".into()),
+        None => r.check(false, "settings window not found".into()),
         Some((ox, oy, scale)) => {
             let pos = settings_positions();
             let at = |k: &str| {
@@ -863,39 +870,39 @@ fn main() {
             };
             let w = (f64::from(grif::ui::settings_ui::SIZE.0) * scale) as i32;
             let h = (f64::from(grif::ui::settings_ui::SIZE.1) * scale) as i32;
-            screenshot(&out.join("7-configuracoes.png"), ox, oy, w, h);
+            screenshot(&out.join("7-settings.png"), ox, oy, w, h);
             let (x, y) = at("fps/segment3");
             click(x, y);
             std::thread::sleep(Duration::from_millis(600));
             let saved = fs::read_to_string(&config).unwrap_or_default();
             r.check(
                 saved.contains("\"fps\": 30"),
-                "clicar em 30 fps gravou `\"fps\": 30` no config.json".into(),
+                "clicking 30 fps saved `\"fps\": 30` in config.json".into(),
             );
             let (x, y) = at("atalho");
             click(x, y);
             std::thread::sleep(Duration::from_millis(400));
             chord(&[VK_CONTROL, VK_SHIFT], VK_F9);
             std::thread::sleep(Duration::from_millis(700));
-            screenshot(&out.join("7-novo-atalho.png"), ox, oy, w, h);
+            screenshot(&out.join("7-new-shortcut.png"), ox, oy, w, h);
             let saved = fs::read_to_string(&config).unwrap_or_default();
             r.check(
                 saved.contains("\"atalho\": \"ctrl+shift+f9\""),
-                "gravar Ctrl+Shift+F9 no recorder salvou o novo atalho".into(),
+                "recording Ctrl+Shift+F9 saved the new shortcut".into(),
             );
             app.drain(&mut log);
             let count = |log: &Vec<String>| {
                 log.iter()
-                    .filter(|l| l.starts_with("TRACE evento Hotkey"))
+                    .filter(|l| l.starts_with("TRACE event Hotkey"))
                     .count()
             };
             let before = count(&log);
-            hotkey(); // atalho antigo: não deve fazer nada
+            hotkey(); // old shortcut: should do nothing
             std::thread::sleep(Duration::from_millis(700));
             app.drain(&mut log);
             r.check(
                 count(&log) == before,
-                "o atalho antigo (Ctrl+Alt+G) foi liberado".into(),
+                "the old shortcut (Ctrl+Alt+G) was released".into(),
             );
             move_to(960, 540);
             chord(&[VK_CONTROL, VK_SHIFT], VK_F9);
@@ -903,7 +910,7 @@ fn main() {
             app.drain(&mut log);
             r.check(
                 count(&log) == before + 1,
-                "o novo atalho (Ctrl+Shift+F9) abre o seletor".into(),
+                "the new shortcut (Ctrl+Shift+F9) opens the selector".into(),
             );
             esc();
             std::thread::sleep(Duration::from_millis(500));
@@ -914,16 +921,16 @@ fn main() {
         let _ = SetCursorPos(original.x, original.y);
     }
     r.lines.push(format!(
-        "\n## Log do app (stdout/stderr)\n\n```text\n{}\n```",
+        "\n## App log (stdout/stderr)\n\n```text\n{}\n```",
         log.join("\n")
     ));
     r.lines
-        .push(format!("\n**Resultado: {} falha(s).**", r.failures));
-    fs::write(out.join("RELATORIO.md"), r.lines.join("\n")).unwrap();
+        .push(format!("\n**Result: {} failure(s).**", r.failures));
+    fs::write(out.join("REPORT.md"), r.lines.join("\n")).unwrap();
     println!(
-        "\n{} falha(s). Relatório: {}",
+        "\n{} failure(s). Report: {}",
         r.failures,
-        out.join("RELATORIO.md").display()
+        out.join("REPORT.md").display()
     );
     std::process::exit(if r.failures == 0 { 0 } else { 1 });
 }

@@ -1,6 +1,6 @@
-//! Janela de resultado. Salvo: a prévia animada ocupa o topo de ponta a ponta, com o nome,
-//! os fatos do arquivo e as ações abaixo; "Copiar arquivo" é a única ação em destaque (o caminho
-//! mais comum é colar o GIF num chat). Erro: título, mensagem e Fechar, numa janela menor.
+//! Result window. When saved, the animated preview fills the top, with the name,
+//! file details and actions below; "Copy file" is the only highlighted action (the most
+//! common path is pasting the GIF into a chat). On error, show a title, message and Close in a smaller window.
 
 use std::path::PathBuf;
 
@@ -12,10 +12,10 @@ use super::preview::{GifInfo, human_bytes, human_duration};
 use super::selector::Sink;
 use crate::session::Event;
 
-/// Janela com prévia (GIF salvo) e sem prévia (erro).
+/// Window sizes with preview (saved GIF) and without preview (error).
 pub const SIZE: (f32, f32) = (480.0, 396.0);
 pub const SIZE_FAILED: (f32, f32) = (480.0, 150.0);
-/// Altura da área da prévia.
+/// Height of the preview area.
 pub const STAGE_H: f32 = 252.0;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,7 +33,7 @@ impl Outcome {
     }
 }
 
-/// Ações de shell executadas fora da interface (abrir arquivo/pasta).
+/// Shell actions performed outside the UI (open file/folder).
 pub type Shell = std::sync::Arc<dyn Fn(ShellAction) + Send + Sync>;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,7 +42,7 @@ pub enum ShellAction {
     Reveal(PathBuf),
 }
 
-/// Estado da prévia do GIF salvo.
+/// Preview state of the saved GIF.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PreviewState {
     Loading,
@@ -75,7 +75,7 @@ impl ResultUi {
         self.outcome = Some(outcome);
         self.copied = false;
         self.preview_state = PreviewState::Loading;
-        // Não mostrar o quadro do GIF anterior enquanto o novo carrega.
+        // Do not show the previous GIF's frame while the new one loads.
         self.preview.set(1, 1, vec![0, 0, 0, 0]);
     }
 
@@ -91,7 +91,7 @@ fn action(key: &'static str, button: El) -> El {
     el().key(key).child(button)
 }
 
-/// Fato do arquivo (dimensões, duração, tamanho): etiqueta discreta, nunca clicável.
+/// File detail (dimensions, duration, size): subtle label, never clickable.
 fn fact(k: &Kit, label: String) -> El {
     el().px(8.0)
         .py(3.0)
@@ -113,8 +113,8 @@ fn stage(s: &ResultUi, k: &Kit) -> El {
                 .pixels_fit(&s.preview, SurfaceFit::Fit),
         );
     let caption = match s.preview_state {
-        PreviewState::Loading => Some("Preparando prévia…"),
-        PreviewState::Unavailable => Some("Prévia indisponível"),
+        PreviewState::Loading => Some("Preparing preview…"),
+        PreviewState::Unavailable => Some("Preview unavailable"),
         PreviewState::Ready(_) => None,
     };
     if let Some(caption) = caption {
@@ -145,21 +145,17 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
             .child(fact(k, human_duration(info.total_cs)))
             .child(fact(k, human_bytes(info.bytes)));
     }
-    let copy = Button::new(if s.copied {
-        "Copiado"
-    } else {
-        "Copiar arquivo"
-    })
-    .variant(ButtonVariant::Contrast)
-    .control_size(ControlSize::Regular)
-    .on_press_tx(|s: &mut ResultUi, tx: &mut Tx| {
-        if let Some(p) = s.path() {
-            tx.copy_rich(ClipboardContent::default().with_files([p]));
-            s.copied = true;
-        }
-    })
-    .build(k);
-    let open = Button::new("Abrir")
+    let copy = Button::new(if s.copied { "Copied" } else { "Copy file" })
+        .variant(ButtonVariant::Contrast)
+        .control_size(ControlSize::Regular)
+        .on_press_tx(|s: &mut ResultUi, tx: &mut Tx| {
+            if let Some(p) = s.path() {
+                tx.copy_rich(ClipboardContent::default().with_files([p]));
+                s.copied = true;
+            }
+        })
+        .build(k);
+    let open = Button::new("Open")
         .variant(ButtonVariant::Neutral)
         .on_press(|s: &mut ResultUi| {
             if let Some(p) = s.path() {
@@ -167,7 +163,7 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
             }
         })
         .build(k);
-    let reveal = Button::new("Mostrar na pasta")
+    let reveal = Button::new("Show in folder")
         .variant(ButtonVariant::Neutral)
         .on_press(|s: &mut ResultUi| {
             if let Some(p) = s.path() {
@@ -192,7 +188,7 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
                     col()
                         .gap(4.0)
                         .child(
-                            text("GIF salvo")
+                            text("GIF saved")
                                 .key("title")
                                 .role("heading")
                                 .level(1)
@@ -225,7 +221,7 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
 fn close(k: &Kit) -> El {
     action(
         "close",
-        Button::new("Fechar")
+        Button::new("Close")
             .variant(ButtonVariant::Ghost)
             .on_press_tx(|s: &mut ResultUi, tx: &mut Tx| {
                 (s.sink)(Event::Dismiss);
@@ -250,7 +246,7 @@ fn failed(k: &Kit, message: &str) -> El {
                 .center_y()
                 .child(el().size(8.0, 8.0).radius(4.0).fill(k.c.danger.fg))
                 .child(
-                    text("Não foi possível gerar o GIF")
+                    text("Could not generate the GIF")
                         .key("title")
                         .role("heading")
                         .level(1)
@@ -291,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn botoes_abrem_arquivo_e_pasta_e_fechar_dispensa() {
+    fn buttons_open_file_and_folder_and_close_dismisses() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let actions = Arc::new(Mutex::new(Vec::new()));
         let (e2, a2) = (events.clone(), actions.clone());
@@ -318,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn previa_carregando_e_depois_fatos_do_arquivo() {
+    fn preview_shows_loading_then_file_facts() {
         let mut s = ResultUi::new(Arc::new(|_| {}), Arc::new(|_| {}));
         s.set(Outcome::Saved(PathBuf::from(r"C:\x\grif.gif")));
         let mut rt = Runtime::new(s, view, SIZE, env());
@@ -343,14 +339,14 @@ mod tests {
         let (_, by) = rt.find("copy").unwrap();
         assert!(
             fy > STAGE_H && by > fy && by < SIZE.1,
-            "ordem: prévia, fatos, ações"
+            "order: preview, facts, actions"
         );
     }
 
     #[test]
-    fn erro_nao_mostra_acoes_de_arquivo() {
+    fn error_does_not_show_file_actions() {
         let mut s = ResultUi::new(Arc::new(|_| {}), Arc::new(|_| {}));
-        s.set(Outcome::Failed("disco cheio".into()));
+        s.set(Outcome::Failed("disk full".into()));
         let mut rt = Runtime::new(s, view, SIZE_FAILED, env());
         rt.frame(0.0);
         assert!(rt.find("open").is_none());

@@ -1,13 +1,13 @@
-//! Lê um GIF e descreve o que ele contém, para provar o resultado de uma gravação:
-//! dimensões, número de frames, duração total e a sequência de cores da paleta da fixture
-//! com a duração de cada trecho. Também conta pixels "estranhos" (fora da paleta),
-//! que indicariam seletor, máscara ou indicador gravados por engano.
+//! Reads a GIF and describes its contents to verify a recording:
+//! dimensions, frame count, total duration, and the fixture palette's color sequence
+//! with the duration of each segment. Also counts "unexpected" pixels outside the palette,
+//! which could indicate a selector, mask, or indicator captured by mistake.
 //!
-//! `cargo run --example verify_gif -- arquivo.gif [--png-dir PASTA]`
+//! `cargo run --example verify_gif -- FILE.gif [--png-dir OUTPUT_DIR]`
 
 use std::fs::File;
 
-const PALETA: [[u8; 3]; 6] = [
+const PALETTE: [[u8; 3]; 6] = [
     [230, 30, 30],
     [30, 200, 60],
     [30, 80, 230],
@@ -15,10 +15,10 @@ const PALETA: [[u8; 3]; 6] = [
     [200, 40, 220],
     [20, 210, 220],
 ];
-const NOMES: [&str; 6] = ["vermelho", "verde", "azul", "amarelo", "magenta", "ciano"];
+const COLOR_NAMES: [&str; 6] = ["red", "green", "blue", "yellow", "magenta", "cyan"];
 
 fn nearest(px: &[u8]) -> (usize, i32) {
-    PALETA
+    PALETTE
         .iter()
         .enumerate()
         .map(|(i, c)| {
@@ -44,14 +44,15 @@ fn main() {
     let mut opts = gif::DecodeOptions::new();
     opts.set_color_output(gif::ColorOutput::RGBA);
     let mut d = opts
-        .read_info(File::open(path).expect("abrir GIF"))
-        .expect("ler GIF");
+        .read_info(File::open(path).expect("open GIF"))
+        .expect("read GIF");
     let (w, h) = (d.width(), d.height());
     let mut canvas = vec![0u8; w as usize * h as usize * 4];
-    let mut segs: Vec<(usize, u32)> = Vec::new();
-    let (mut frames, mut total, mut estranhos, mut pixels) = (0u32, 0u32, 0u64, 0u64);
+    let mut segments: Vec<(usize, u32)> = Vec::new();
+    let (mut frames, mut duration_cs, mut unexpected_pixels, mut total_pixels) =
+        (0u32, 0u32, 0u64, 0u64);
     while let Some(f) = d.read_next_frame().expect("frame") {
-        // Composição: frames desenhados sobre o canvas (dispose Keep).
+        // Composition: frames drawn on the canvas (disposal Keep).
         for y in 0..f.height as usize {
             for x in 0..f.width as usize {
                 let s = (y * f.width as usize + x) * 4;
@@ -65,17 +66,17 @@ fn main() {
         let mut votes = [0u64; 6];
         for px in canvas.as_chunks::<4>().0 {
             let (i, dist) = nearest(px);
-            pixels += 1;
+            total_pixels += 1;
             if dist > 40 {
-                estranhos += 1;
+                unexpected_pixels += 1;
             } else {
                 votes[i] += 1;
             }
         }
-        let cor = (0..6).max_by_key(|&i| votes[i]).unwrap();
-        match segs.last_mut() {
-            Some((c, dur)) if *c == cor => *dur += u32::from(f.delay),
-            _ => segs.push((cor, u32::from(f.delay))),
+        let color = (0..6).max_by_key(|&i| votes[i]).unwrap();
+        match segments.last_mut() {
+            Some((c, dur)) if *c == color => *dur += u32::from(f.delay),
+            _ => segments.push((color, u32::from(f.delay))),
         }
         if let Some(dir) = &png_dir {
             std::fs::create_dir_all(dir).unwrap();
@@ -88,15 +89,15 @@ fn main() {
                 .unwrap();
         }
         frames += 1;
-        total += u32::from(f.delay);
+        duration_cs += u32::from(f.delay);
     }
-    let segs_json: Vec<String> = segs
+    let segments_json: Vec<String> = segments
         .iter()
-        .map(|(c, d)| format!("{{\"cor\":\"{}\",\"cs\":{d}}}", NOMES[*c]))
+        .map(|(c, d)| format!("{{\"color\":\"{}\",\"duration_cs\":{d}}}", COLOR_NAMES[*c]))
         .collect();
     println!(
-        "{{\"largura\":{w},\"altura\":{h},\"frames\":{frames},\"duracao_cs\":{total},\"pixels_fora_da_paleta_pct\":{:.3},\"trechos\":[{}]}}",
-        estranhos as f64 * 100.0 / pixels.max(1) as f64,
-        segs_json.join(",")
+        "{{\"width\":{w},\"height\":{h},\"frames\":{frames},\"duration_cs\":{duration_cs},\"pixels_outside_palette_pct\":{:.3},\"segments\":[{}]}}",
+        unexpected_pixels as f64 * 100.0 / total_pixels.max(1) as f64,
+        segments_json.join(",")
     );
 }

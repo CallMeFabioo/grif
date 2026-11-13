@@ -1,17 +1,17 @@
-//! Espaços de coordenadas da seleção.
+//! Coordinate spaces for the selection.
 //!
-//! - [`LogicalPoint`]: pontos lógicos da interface, locais à janela do seletor.
-//! - [`DesktopRect`]: pixels físicos globais do desktop (origens podem ser negativas).
-//! - [`MonitorRect`]: pixels físicos locais ao monitor capturado (origem 0,0).
+//! - [`LogicalPoint`]: logical points of the UI, local to the selector window.
+//! - [`DesktopRect`]: global physical desktop pixels (origins may be negative).
+//! - [`MonitorRect`]: physical pixels local to the captured monitor (origin 0,0).
 
-/// Ponto em pontos lógicos, relativo ao canto superior esquerdo da janela do seletor.
+/// Point in logical points, relative to the top-left corner of the selector window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LogicalPoint {
     pub x: f32,
     pub y: f32,
 }
 
-/// Retângulo em pixels físicos globais do desktop.
+/// Rectangle in global physical desktop pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DesktopRect {
     pub x: i32,
@@ -20,7 +20,7 @@ pub struct DesktopRect {
     pub h: u32,
 }
 
-/// Retângulo em pixels físicos locais ao monitor.
+/// Rectangle in physical pixels local to the monitor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MonitorRect {
     pub x: u32,
@@ -38,7 +38,7 @@ impl MonitorRect {
     }
 }
 
-/// Monitor em que a seleção acontece: origem física global, tamanho físico e escala.
+/// Monitor where the selection happens: global physical origin, physical size, and scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MonitorGeometry {
     pub origin: (i32, i32),
@@ -48,32 +48,36 @@ pub struct MonitorGeometry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectionError {
-    /// Área vazia (ou menor que o mínimo) depois de normalizar e limitar ao monitor.
+    /// Empty area (or smaller than the minimum) after normalizing and clamping to the monitor.
     Empty,
-    /// Área maior que o limite configurado.
+    /// Area larger than the configured limit.
     TooLarge { w: u32, h: u32, max: (u32, u32) },
 }
 
 impl std::fmt::Display for SelectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Empty => write!(f, "a seleção está vazia"),
+            Self::Empty => write!(f, "the selection is empty"),
             Self::TooLarge { w, h, max } => {
-                write!(f, "a seleção {w}×{h} excede o limite {}×{}", max.0, max.1)
+                write!(
+                    f,
+                    "the selection {w}×{h} exceeds the limit {}×{}",
+                    max.0, max.1
+                )
             }
         }
     }
 }
 
-/// Menor lado aceito, em pixels físicos.
+/// Smallest accepted side, in physical pixels.
 pub const MIN_SIDE: u32 = 8;
 
 impl MonitorGeometry {
-    /// Converte um arraste em pontos lógicos locais à janela que cobre o monitor
-    /// para um retângulo em pixels físicos locais ao monitor.
+    /// Converts a drag in logical points local to the window covering the monitor
+    /// into a rectangle in physical pixels local to the monitor.
     ///
-    /// Normaliza qualquer direção de arraste, limita aos bounds do monitor e rejeita áreas vazias.
-    /// A escala só é aplicada aos deslocamentos locais, nunca à origem global do monitor.
+    /// Normalizes any drag direction, clamps to the monitor bounds, and rejects empty areas.
+    /// Scale is applied only to local offsets, never to the monitor's global origin.
     pub fn selection(
         &self,
         a: LogicalPoint,
@@ -97,7 +101,7 @@ impl MonitorGeometry {
         Ok(MonitorRect { x: x0, y: y0, w, h })
     }
 
-    /// Converte um retângulo local ao monitor para pixels físicos globais do desktop.
+    /// Converts a rectangle local to the monitor into global physical desktop pixels.
     pub fn to_desktop(&self, r: MonitorRect) -> DesktopRect {
         DesktopRect {
             x: self.origin.0 + r.x as i32,
@@ -107,7 +111,7 @@ impl MonitorGeometry {
         }
     }
 
-    /// Converte um retângulo local ao monitor para pontos lógicos locais à janela que o cobre.
+    /// Converts a rectangle local to the monitor into logical points local to the window covering it.
     pub fn to_logical(&self, r: MonitorRect) -> [f32; 4] {
         let s = self.scale.max(0.01);
         let f = |v: u32| (f64::from(v) / s) as f32;
@@ -134,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn arraste_em_qualquer_direcao_gera_o_mesmo_retangulo() {
+    fn drag_in_any_direction_produces_the_same_rectangle() {
         let m = mon((0, 0), (1920, 1080), 1.0);
         let want = MonitorRect {
             x: 100,
@@ -153,8 +157,8 @@ mod tests {
     }
 
     #[test]
-    fn escala_fracionaria_multiplica_somente_o_deslocamento_local() {
-        // Monitor secundário à esquerda e acima, 150%.
+    fn fractional_scale_only_affects_the_local_offset() {
+        // Secondary monitor to the left and above, 150%.
         let m = mon((-2880, -200), (2880, 1620), 1.5);
         let r = m.selection(p(10.0, 20.0), p(110.0, 70.0), MAX).unwrap();
         assert_eq!(
@@ -180,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn escalas_comuns_arredondam_para_pixels_inteiros() {
+    fn common_scales_round_to_integer_pixels() {
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let m = mon((0, 0), (3840, 2160), scale);
             let r = m
@@ -193,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn selecao_e_limitada_aos_bounds_do_monitor() {
+    fn selection_is_limited_to_monitor_bounds() {
         let m = mon((1920, 0), (1280, 720), 1.0);
         let r = m
             .selection(p(-50.0, -50.0), p(5000.0, 5000.0), MAX)
@@ -211,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn area_vazia_ou_minuscula_e_rejeitada() {
+    fn empty_or_tiny_area_is_rejected() {
         let m = mon((0, 0), (1920, 1080), 1.0);
         assert_eq!(
             m.selection(p(10.0, 10.0), p(10.0, 10.0), MAX),
@@ -221,7 +225,7 @@ mod tests {
             m.selection(p(10.0, 10.0), p(500.0, 12.0), MAX),
             Err(SelectionError::Empty)
         );
-        // Totalmente fora do monitor.
+        // Entirely outside the monitor.
         assert_eq!(
             m.selection(p(-100.0, -100.0), p(-10.0, -10.0), MAX),
             Err(SelectionError::Empty)
@@ -229,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn area_acima_do_limite_e_rejeitada() {
+    fn area_above_limit_is_rejected() {
         let m = mon((0, 0), (3840, 2160), 1.0);
         assert!(matches!(
             m.selection(p(0.0, 0.0), p(3000.0, 100.0), MAX),

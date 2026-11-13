@@ -1,7 +1,7 @@
-//! Indicador de gravação: overlay não ativável e excluído da captura que cobre a área gravada.
-//! Desenha a moldura da seleção (para ver o recorte enquanto grava) e a pílula com tempo e
-//! botão Parar. Só o botão recebe cliques (`OverlayInput::Regions` + `.hit()`); o resto do
-//! overlay deixa o mouse passar para os aplicativos embaixo.
+//! Recording indicator: non-activatable overlay, excluded from capture, covering the recorded area.
+//! Draws the selection frame (to see the crop while recording) and the pill with time and
+//! Stop button. Only the button receives clicks (`OverlayInput::Regions` + `.hit()`); the rest of
+//! the overlay lets the mouse pass to the apps underneath.
 
 use std::time::{Duration, Instant};
 
@@ -12,9 +12,9 @@ use super::selector::Sink;
 use crate::geometry::MonitorGeometry;
 use crate::session::{Event, SessionId, Target};
 
-/// Tamanho da pílula (tempo + Parar), em pontos.
+/// Pill size (time + Stop), in points.
 pub const PILL: (f32, f32) = (270.0, 40.0);
-/// Espessura da moldura, desenhada por fora da área gravada.
+/// Frame thickness, drawn outside the recorded area.
 pub const BORDER: f32 = 2.0;
 
 const RED: Color = Color {
@@ -24,14 +24,14 @@ const RED: Color = Color {
     a: 1.0,
 };
 
-/// Onde fica o overlay no monitor e, dentro dele, a moldura e a pílula (pontos lógicos).
+/// Where the overlay sits on the monitor, and within it the frame and pill (logical points).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
-    /// Retângulo do overlay, local ao monitor.
+    /// Overlay rectangle, local to the monitor.
     pub window: [f32; 4],
-    /// Moldura (seleção expandida por `BORDER`), local ao overlay.
+    /// Frame (selection expanded by `BORDER`), local to the overlay.
     pub frame: [f32; 4],
-    /// Canto superior esquerdo da pílula, local ao overlay.
+    /// Top-left corner of the pill, local to the overlay.
     pub pill: [f32; 2],
 }
 
@@ -72,7 +72,7 @@ impl Indicator {
     }
 }
 
-/// Atualiza o relógio uma vez por segundo enquanto grava.
+/// Updates the clock once per second while recording.
 pub fn poll(s: &mut Indicator, _: f64, tx: &mut Tx) -> bool {
     let Some(started) = s.started.filter(|_| s.id.is_some()) else {
         return false;
@@ -90,13 +90,13 @@ fn pill(s: &Indicator) -> El {
         .key("stop")
         .hit()
         .role("button")
-        .label("Parar gravação")
+        .label("Stop recording")
         .cursor(Cursor::Pointer)
         .px(12.0)
         .py(6.0)
         .radius(8.0)
         .fill(RED)
-        .child(text("■ Parar").font(type_::TITLE).color(Color::WHITE))
+        .child(text("■ Stop").font(type_::TITLE).color(Color::WHITE))
         .on_press(|s: &mut Indicator| s.stop());
     let [x, y] = s.layout.pill;
     row()
@@ -112,7 +112,7 @@ fn pill(s: &Indicator) -> El {
         .child(text(clock).font(type_::TITLE).color(Color::WHITE))
         .child(el().grow(1.0))
         .child(
-            text("Esc cancela")
+            text("Esc cancels")
                 .key("esc-hint")
                 .font(type_::LABEL)
                 .color(Color::WHITE.alpha(0.6)),
@@ -133,7 +133,7 @@ pub fn view(s: &Indicator, _: &mut Cx<Indicator>) -> El {
         .child(pill(s))
 }
 
-/// Layout do indicador para a seleção da sessão.
+/// Indicator layout for the session's selection.
 pub fn layout(target: &Target) -> Layout {
     compute(&target.monitor, target.monitor.to_logical(target.rect))
 }
@@ -143,7 +143,7 @@ fn compute(m: &MonitorGeometry, sel: [f32; 4]) -> Layout {
     let screen_h = (f64::from(m.size.1) / m.scale) as f32;
     let [px, py, pw, ph] = place_pill(screen_w, screen_h, sel);
     let [x, y, w, h] = sel;
-    // Moldura por fora da seleção; na borda do monitor ela encosta por dentro.
+    // Frame outside the selection; at the monitor edge it touches from inside.
     let f0 = ((x - BORDER).max(0.0), (y - BORDER).max(0.0));
     let f1 = (
         (x + w + BORDER).min(screen_w),
@@ -158,8 +158,8 @@ fn compute(m: &MonitorGeometry, sel: [f32; 4]) -> Layout {
     }
 }
 
-/// Pílula abaixo da seleção, ou acima, ou dentro do canto superior direito
-/// (ela é excluída da captura, mas evitamos cobrir a área).
+/// Pill below the selection, or above, or inside the top-right corner
+/// (it is excluded from capture, but we avoid covering the area).
 fn place_pill(screen_w: f32, screen_h: f32, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
     let (iw, ih) = PILL;
     let gap = 8.0;
@@ -187,35 +187,35 @@ mod tests {
     };
 
     #[test]
-    fn pilula_fica_fora_da_selecao_quando_ha_espaco() {
+    fn pill_stays_outside_the_selection_when_space_is_available() {
         let l = compute(&M, [100.0, 100.0, 400.0, 300.0]);
         let abs = |l: &Layout| (l.window[0] + l.pill[0], l.window[1] + l.pill[1]);
-        assert_eq!(abs(&l), (230.0, 408.0), "abaixo");
+        assert_eq!(abs(&l), (230.0, 408.0), "below");
         let l = compute(&M, [100.0, 700.0, 400.0, 370.0]);
-        assert_eq!(abs(&l).1, 700.0 - 8.0 - 40.0, "acima");
+        assert_eq!(abs(&l).1, 700.0 - 8.0 - 40.0, "above");
         let l = compute(&M, [0.0, 0.0, 1920.0, 1080.0]);
-        assert_eq!(abs(&l).1, 8.0, "tela cheia: dentro, no topo");
+        assert_eq!(abs(&l).1, 8.0, "full screen: inside, at the top");
     }
 
     #[test]
-    fn moldura_contorna_a_selecao_por_fora_e_cabe_no_overlay() {
+    fn frame_surrounds_the_selection_and_fits_the_overlay() {
         let l = compute(&M, [100.0, 100.0, 400.0, 300.0]);
-        // Overlay cobre da moldura até a pílula (abaixo).
+        // Overlay covers from the frame to the pill (below).
         assert_eq!(l.window, [98.0, 98.0, 404.0, 350.0]);
         assert_eq!(l.pill, [132.0, 310.0]);
         assert_eq!(l.frame, [0.0, 0.0, 404.0, 304.0]);
-        // Seleção encostada no canto: a moldura não sai do monitor.
+        // Selection flush against the corner: the frame stays inside the monitor.
         let l = compute(&M, [0.0, 0.0, 1920.0, 1080.0]);
         assert_eq!(l.window, [0.0, 0.0, 1920.0, 1080.0]);
         assert_eq!(l.frame, [0.0, 0.0, 1920.0, 1080.0]);
-        // Escala 150%: tudo em pontos lógicos.
+        // 150% scale: everything in logical points.
         let m = MonitorGeometry {
             origin: (-1600, 0),
             size: (2400, 1500),
             scale: 1.5,
         };
         let l = compute(&m, [50.0, 50.0, 200.0, 100.0]);
-        // A pílula (270 pt) é mais larga que a seleção e encosta na borda esquerda.
+        // The pill (270 pt) is wider than the selection and touches the left edge.
         assert_eq!(l.frame, [48.0, 0.0, 204.0, 104.0]);
         assert_eq!(l.window[0..2], [0.0, 48.0]);
     }
@@ -234,16 +234,16 @@ mod tests {
     }
 
     #[test]
-    fn moldura_e_pilula_sao_desenhadas_nas_posicoes_do_layout() {
+    fn frame_and_pill_are_drawn_at_the_layout_positions() {
         let rt = runtime(Arc::new(Mutex::new(Vec::new())));
-        let (fx, fy) = rt.find("frame").expect("moldura");
+        let (fx, fy) = rt.find("frame").expect("frame");
         assert_eq!((fx, fy), (202.0, 152.0), "centro da moldura");
-        let (_, sy) = rt.find("stop").expect("botão");
-        assert!(sy > 310.0, "botão na pílula abaixo da área: {sy}");
+        let (_, sy) = rt.find("stop").expect("button");
+        assert!(sy > 310.0, "button in the pill below the area: {sy}");
     }
 
     #[test]
-    fn clique_dentro_da_area_nao_para_e_botao_para_uma_unica_vez() {
+    fn click_inside_area_does_not_stop_but_button_stops_once() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let mut rt = runtime(events.clone());
         rt.pointer_down(200.0, 150.0);

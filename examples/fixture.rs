@@ -1,8 +1,8 @@
-//! Janela de teste com padrão conhecido (GDI, cores exatas), usada pela prova ponta a ponta.
+//! Test window with a known pattern (GDI, exact colors), used by the end-to-end test.
 //!
-//! `cargo run --example fixture -- X Y W H PERIODO_MS ESTATICO_APOS_MS`
-//! Pinta a cor `PALETA[(t / PERIODO) % 6]`; depois de `ESTATICO_APOS_MS` congela a cor atual
-//! (tela estática). Fecha sozinha após 60 s ou com Esc.
+//! `cargo run --example fixture -- X Y WIDTH HEIGHT PERIOD_MS STATIC_AFTER_MS`
+//! Cycles through a six-color palette every `PERIOD` ms, then freezes after `STATIC_AFTER` ms
+//! for a static screen. Closes itself after 60 seconds or on Esc.
 
 use std::time::Instant;
 
@@ -17,7 +17,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
-pub const PALETA: [[u8; 3]; 6] = [
+pub const PALETTE: [[u8; 3]; 6] = [
     [230, 30, 30],
     [30, 200, 60],
     [30, 80, 230],
@@ -31,13 +31,13 @@ static mut PERIOD: u128 = 500;
 static mut STATIC_AFTER: u128 = u128::MAX;
 
 fn color_now() -> [u8; 3] {
-    // SAFETY: só a thread da janela acessa.
+    // SAFETY: only the window thread accesses it.
     let (start, period, stat) = unsafe { (START, PERIOD, STATIC_AFTER) };
     let ms = start
         .map(|s| s.elapsed().as_millis())
         .unwrap_or(0)
         .min(stat);
-    PALETA[((ms / period) % 6) as usize]
+    PALETTE[((ms / period) % 6) as usize]
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -58,7 +58,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_TIMER => {
-                // Depois de congelar, não repinta: a tela fica realmente estática (sem frames novos).
+                // After freezing, do not repaint: the screen stays truly static (no new frames).
                 let ms = START.map(|s| s.elapsed().as_millis()).unwrap_or(0);
                 if ms <= STATIC_AFTER.saturating_add(100) {
                     let _ = InvalidateRect(Some(hwnd), None, false);
@@ -118,7 +118,7 @@ fn main() {
         .unwrap();
         START = Some(Instant::now());
         SetTimer(Some(hwnd), 1, 16, None);
-        println!("fixture pronta");
+        println!("fixture ready");
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);

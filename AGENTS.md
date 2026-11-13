@@ -1,69 +1,69 @@
 # Grif
 
-Aplicativo desktop para Windows: um atalho global personalizável abre um seletor de região da tela; o usuário seleciona a área, grava suas interações e encerra para obter um GIF.
+Windows desktop application: a customizable global shortcut opens a screen-region selector; the user selects an area, records interactions, and stops to obtain a GIF.
 
-## Estado do projeto
+## Project status
 
-- MVP implementado (ver `README.md` e `PLANO.md`). Testes: `cargo test`; prova no Windows real: `examples/e2e.rs`.
-- Leia `DESCOBERTAS.md` antes de implementar. Ele distingue capacidades verificadas no código, propostas de arquitetura e validações pendentes.
-- Nome do aplicativo: `Grif` (GIF + Rust).
+- MVP implemented (see `README.md` and `PLANO.md`). Tests: `cargo test`; proof on real Windows: `examples/e2e.rs`.
+- Read `DESCOBERTAS.md` before implementing. It distinguishes capabilities verified in code, architecture proposals, and pending validations.
+- Application name: `Grif` (GIF + Rust).
 
-## Escopo e stack
+## Scope and stack
 
-- Plataforma inicial: Windows, com primeira validação em Windows 11 x64. Não prometer suporte a Windows 10 antes de testá-lo.
-- Linguagem: Rust.
-- Interface: Rune, da Anomaly (`https://github.com/anomalyco/rune`), com `rune-kit` quando necessário.
-- Candidatas para integração, ainda não testadas juntas: `windows-capture` para captura e `gif` para codificação.
-- Não introduzir Electron, Tauri, WebView, backend remoto ou FFmpeg sem uma necessidade discutida com o usuário.
-- O aplicativo deve funcionar localmente; não enviar capturas, GIFs ou telemetria para serviços externos sem autorização explícita.
+- Initial platform: Windows, first validated on Windows 11 x64. Do not promise Windows 10 support before testing it.
+- Language: Rust.
+- UI: Anomaly's Rune (`https://github.com/anomalyco/rune`), with `rune-kit` when needed.
+- Integration candidates, not yet tested together: `windows-capture` for capture and `gif` for encoding.
+- Do not introduce Electron, Tauri, WebView, a remote backend, or FFmpeg without discussing the need with the user.
+- The application must work locally; do not send captures, GIFs, or telemetry to external services without explicit authorization.
 
-## Dependência Rune
+## Rune dependency
 
-- O clone de referência está em `../rune`. Consultá-lo para entender APIs; não modificá-lo como parte implícita de uma mudança neste aplicativo.
-- Ao criar o manifesto, consumir Rune e os crates relacionados pela mesma revisão Git fixa de `dev`; não usar uma branch flutuante como dependência de produção.
-- O nome `rune` também existe no registro de crates para outro projeto: usar a origem Git correta.
-- Evitar fork ou alterações no framework inicialmente. Se uma limitação realmente bloquear o produto, apresentar evidências e opções antes de alterar o clone.
-- O clone consultado está em sparse checkout e seu workspace referencia `www/app`, ausente no checkout inicial. Não confundir esse problema local com um erro do aplicativo.
+- The reference clone is at `../rune`. Consult it to understand APIs; do not modify it implicitly as part of an application change.
+- When creating the manifest, use the same fixed Git revision of `dev` for Rune and related crates; do not use a floating branch as a production dependency.
+- The name `rune` also exists in the crate registry for another project: use the correct Git source.
+- Initially avoid a fork or framework changes. If a limitation really blocks the product, present evidence and options before changing the clone.
+- The consulted clone is a sparse checkout and its workspace references `www/app`, absent from the initial checkout. Do not confuse this local issue with an application error.
 
-## Arquitetura e comportamento
+## Architecture and behavior
 
-- Separar interface, controlador da sessão, captura Windows, codificação GIF e persistência de configurações.
-- Preferir módulos por capacidade; não criar abstrações multiplataforma especulativas.
-- Modelar as fases com um enum explícito: ocioso, selecionando, iniciando, gravando, finalizando, concluído e erro. Cada variante carrega somente seus dados válidos.
-- Impedir sessões simultâneas. Identificar a sessão nas respostas assíncronas para ignorar eventos atrasados de sessões anteriores.
-- Manter operações pesadas e codificação fora da thread da interface. Usar canais com limites de capacidade e orçamento de bytes.
-- A captura e sua parada não podem depender do redraw da interface nem da chegada do próximo frame.
-- No Windows, os overlays não ativáveis do Rune não recebem foco de teclado. Para o seletor, preferir janela normal sem bordas, topmost e com foco; reservar overlays não ativáveis para o indicador de gravação.
-- Esconder o seletor antes de persistir frames. Solicitar exclusão da captura para controles próprios e verificar o resultado real.
-- Limitar o MVP a uma região dentro de um monitor por sessão. Não implementar composição entre monitores sem ampliar explicitamente o escopo.
+- Separate UI, session controller, Windows capture, GIF encoding, and settings persistence.
+- Prefer capability-based modules; do not create speculative cross-platform abstractions.
+- Model phases with an explicit enum: idle, selecting, starting, recording, finishing, done, and error. Each variant carries only valid data.
+- Prevent simultaneous sessions. Identify sessions in asynchronous responses to ignore late events from previous sessions.
+- Keep heavy operations and encoding off the UI thread. Use channels with capacity limits and a byte budget.
+- Capture and stopping must not depend on UI redraws or the arrival of the next frame.
+- On Windows, Rune's non-activatable overlays do not receive keyboard focus. Prefer a focused, topmost, borderless normal window for the selector; reserve non-activatable overlays for the recording indicator.
+- Hide the selector before persisting frames. Request capture exclusion for the application's controls and verify the actual result.
+- Limit the MVP to one region within one monitor per session. Do not implement cross-monitor composition without explicitly expanding scope.
 
-## Coordenadas, frames e memória
+## Coordinates, frames, and memory
 
-- Distinguir pontos lógicos da interface, pixels físicos globais do desktop e pixels físicos locais ao monitor.
-- Aceitar origens negativas de monitores e escalas diferentes. Não aplicar escala à origem física global do monitor.
-- Normalizar o retângulo para qualquer direção de arraste, limitar aos bounds do monitor e rejeitar área vazia.
-- Associar o monitor à captura por identidade nativa (`HMONITOR`), não pela ordem da enumeração ou pelo nome.
-- Recortar antes de armazenar ou codificar; não persistir o monitor inteiro quando a seleção cobre apenas parte dele.
-- Não enviar frames emprestados da API de captura entre threads. Extrair pixels próprios e timestamp, respeitando formato de cor e stride.
-- Não acumular toda a gravação em RGBA na RAM. Definir limites de resolução, duração, fila e armazenamento temporário.
-- Preservar duração real: períodos estáticos, frames descartados e o intervalo até o comando de parar não podem acelerar o GIF.
-- Tratar a redução para paleta GIF, duração dos frames e descarte/composição de frames explicitamente.
+- Distinguish logical UI points, global physical desktop pixels, and monitor-local physical pixels.
+- Accept negative monitor origins and different scales. Do not scale the monitor's global physical origin.
+- Normalize rectangles for any drag direction, clamp to monitor bounds, and reject empty areas.
+- Associate the monitor with capture by native identity (`HMONITOR`), not enumeration order or name.
+- Crop before storing or encoding; do not persist the entire monitor when the selection covers only part of it.
+- Do not send borrowed capture API frames across threads. Extract owned pixels and timestamps, respecting color format and stride.
+- Do not accumulate the entire recording as RGBA in RAM. Set limits on resolution, duration, queues, and temporary storage.
+- Preserve real duration: static periods, dropped frames, and the interval until the stop command must not speed up the GIF.
+- Handle GIF palette reduction, frame duration, and frame disposal/composition explicitly.
 
-## Arquivos, privacidade e licenças
+## Files, privacy, and licenses
 
-- Escrever resultados em arquivo temporário e publicar o GIF final somente após finalização bem-sucedida. Definir limpeza e recuperação em erro/cancelamento.
-- Não sobrescrever gravações existentes sem autorização; gerar nomes únicos.
-- Não registrar conteúdo de tela ou frames em logs. Não versionar gravações pessoais, arquivos temporários ou dumps.
-- Para copiar o resultado, distinguir copiar o arquivo de copiar uma imagem estática. A aceitação de GIF animado depende do aplicativo de destino.
-- Verificar licenças antes de adicionar dependências. `gifski` foi identificado com licença AGPL e não é a escolha padrão.
+- Write results to a temporary file and publish the final GIF only after successful finalization. Define cleanup and recovery for errors and cancellation.
+- Do not overwrite existing recordings without authorization; generate unique names.
+- Do not log screen contents or frames. Do not version personal recordings, temporary files, or dumps.
+- For copying results, distinguish copying the file from copying a static image. Animated GIF acceptance depends on the destination application.
+- Check licenses before adding dependencies. `gifski` was identified as AGPL-licensed and is not the default choice.
 
-## Desenvolvimento e validação
+## Development and validation
 
-- Primeira implementação: prova de conceito vertical, do atalho ao GIF, antes de investir em editor ou acabamento de configurações.
-- Critérios principais: seleção correta, cancelamento com Esc, parada em tela estática, GIF com duração correta, controles fora da gravação e memória limitada.
-- Testar a máquina de estados, conversões de coordenadas, timestamps, limites de filas e falhas de arquivo sem depender de captura real.
-- Usar o runtime headless do Rune para testar a interface; isso não substitui testes nativos de foco, hotkeys, composição e captura no Windows.
-- Testar manualmente escalas 100%, 125%, 150% e 200%, monitor secundário com origem negativa, conflitos de atalho e repetidas sessões.
-- Quando houver projeto Cargo, executar `cargo fmt --check`, `cargo check` e `cargo test`; acrescentar Clippy conforme o projeto amadurecer.
-- Informar exatamente o que foi executado, o que passou e o que está bloqueado. Nunca apresentar análise estática ou metadados do Cargo como build ou teste gráfico bem-sucedido.
-- Manter mudanças pequenas e não alterar arquivos ou dependências fora do escopo autorizado.
+- First implementation: vertical proof of concept from shortcut to GIF before investing in an editor or settings polish.
+- Main criteria: correct selection, Esc cancellation, stopping on a static screen, correct GIF duration, controls outside the recording, and bounded memory.
+- Test the state machine, coordinate conversions, timestamps, queue limits, and file failures without relying on real capture.
+- Use Rune's headless runtime to test the UI; this does not replace native Windows tests for focus, hotkeys, composition, and capture.
+- Manually test 100%, 125%, 150%, and 200% scales, a secondary monitor with a negative origin, shortcut conflicts, and repeated sessions.
+- When a Cargo project exists, run `cargo fmt --check`, `cargo check`, and `cargo test`; add Clippy as the project matures.
+- Report exactly what ran, what passed, and what is blocked. Never present static analysis or Cargo metadata as a successful build or graphical test.
+- Keep changes small and do not change files or dependencies outside the authorized scope.

@@ -1,5 +1,5 @@
-//! Janela de configurações no estilo do Hex: seções com cards de linhas (título, descrição,
-//! controle), componentes do `rune-kit` e tema OpenCode. Cada mudança é aplicada e salva na hora.
+//! Hex-style settings window: sections with cards of rows (title, description,
+//! control), `rune-kit` components and the OpenCode theme. Changes are applied and saved immediately.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -20,9 +20,9 @@ pub const FPS: [u32; 4] = [10, 15, 20, 30];
 pub const MAX_SECS: [u32; 4] = [30, 60, 120, 300];
 const MAX_LABELS: [&str; 4] = ["30 s", "1 min", "2 min", "5 min"];
 
-/// Registra o novo atalho antes de liberar o anterior; erro mantém o anterior.
+/// Registers the new shortcut before releasing the previous one; on error, keeps the previous one.
 pub type Register = Rc<dyn Fn(Option<&Shortcut>) -> Result<(), ShortcutError>>;
-/// Persiste e aplica as configurações (no controlador).
+/// Persists and applies settings (in the controller).
 pub type Save = Arc<dyn Fn(Settings) + Send + Sync>;
 
 pub struct SettingsUi {
@@ -72,7 +72,7 @@ impl SettingsUi {
     }
 }
 
-/// Mantém o fim do caminho (a parte que identifica a pasta) e marca o corte com "…".
+/// Keeps the end of the path (which identifies the folder) and marks the cut with "…".
 pub fn shorten(path: &str, max: usize) -> String {
     let n = path.chars().count();
     if n <= max {
@@ -86,7 +86,7 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
     let k = kit::kit(cx.system_dark());
     let recorder =
         ShortcutRecorder::new("atalho", &s.recorder, |s: &mut SettingsUi| &mut s.recorder)
-            .label("Atalho para gravar")
+            .label("Recording shortcut")
             .on_change(|s: &mut SettingsUi, next: Option<&Shortcut>, _: &mut Tx| {
                 s.change_shortcut(next)
             })
@@ -94,7 +94,7 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
 
     let fps_labels = FPS.map(|v| v.to_string());
     let fps = SegmentedControl::new(&fps_labels, FPS.iter().position(|&v| v == s.settings.fps))
-        .label("Quadros por segundo")
+        .label("Frames per second")
         .width(Some(200.0))
         .on_pick(|s: &mut SettingsUi, i: usize, _: &mut Tx| s.set_fps(FPS[i]))
         .build(k);
@@ -102,16 +102,16 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
         &MAX_LABELS,
         MAX_SECS.iter().position(|&v| v == s.settings.duracao_max_s),
     )
-    .label("Duração máxima")
+    .label("Maximum duration")
     .width(Some(232.0))
     .on_pick(|s: &mut SettingsUi, i: usize, _: &mut Tx| s.set_max(MAX_SECS[i]))
     .build(k);
     let cursor = Switch::new(s.settings.cursor)
-        .label("Mostrar cursor")
+        .label("Show cursor")
         .hide_label()
         .on_toggle(|s: &mut SettingsUi| s.set_cursor(!s.settings.cursor))
         .build(k);
-    let open = Button::new("Abrir")
+    let open = Button::new("Open")
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .on_press(|s: &mut SettingsUi| {
@@ -121,38 +121,38 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
         .build(k);
     let folder = shorten(&s.settings.pasta.display().to_string(), 48);
 
-    page(k, "Configurações")
+    page(k, "Settings")
         .child(section(
             k,
             "gravacao",
-            "Gravação",
+            "Recording",
             vec![
                 setting_row(
                     k,
                     "row-atalho",
-                    "Atalho",
-                    Some("Abre a seleção e, gravando, finaliza o GIF"),
+                    "Shortcut",
+                    Some("Opens the selector; stops recording and saves the GIF"),
                     recorder,
                 ),
                 setting_row(
                     k,
                     "row-fps",
-                    "Quadros por segundo",
-                    Some("Mais quadros: movimento mais suave, arquivo maior"),
+                    "Frames per second",
+                    Some("More frames: smoother motion, larger file"),
                     el().key("fps").child(fps),
                 ),
                 setting_row(
                     k,
                     "row-cursor",
-                    "Mostrar cursor",
+                    "Show cursor",
                     None,
                     el().key("cursor").child(cursor),
                 ),
                 setting_row(
                     k,
                     "row-max",
-                    "Duração máxima",
-                    Some("A gravação para sozinha ao chegar no limite"),
+                    "Maximum duration",
+                    Some("Recording stops automatically at the limit"),
                     el().key("max").child(max),
                 ),
             ],
@@ -160,11 +160,11 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
         .child(section(
             k,
             "arquivos",
-            "Arquivos",
+            "Files",
             vec![setting_row(
                 k,
                 "row-pasta",
-                "Pasta dos GIFs",
+                "GIF folder",
                 Some(&folder),
                 el().key("abrir-pasta").child(open),
             )],
@@ -218,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn caminho_longo_e_encurtado_pelo_inicio() {
+    fn long_path_is_shortened_from_the_beginning() {
         assert_eq!(shorten(r"C:\a", 40), r"C:\a");
         let long = r"C:\Users\alguem\Projects\recorte-gif\proof\e2e\gifs";
         let s = shorten(long, 20);
@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn escolhas_sao_salvas_na_hora() {
+    fn choices_are_saved_immediately() {
         let (mut rt, saved, _) = setup(false);
         press(&mut rt, "fps/segment3");
         press(&mut rt, "cursor");
@@ -241,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn trocar_atalho_registra_e_salva() {
+    fn changing_shortcut_registers_and_saves() {
         let (mut rt, saved, registered) = setup(false);
         let next: Shortcut = "ctrl+shift+f9".parse().unwrap();
         rt.state.change_shortcut(Some(&next)).unwrap();
@@ -250,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn conflito_mantem_o_atalho_anterior() {
+    fn conflict_keeps_the_previous_shortcut() {
         let (mut rt, saved, _) = setup(true);
         let next: Shortcut = "ctrl+shift+f9".parse().unwrap();
         assert_eq!(
