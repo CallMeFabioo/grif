@@ -92,7 +92,7 @@ fn sink_for(me: &AppHandle<Ctl>) -> Sink {
 
 impl Ctl {
     pub fn dispatch(&mut self, event: Event) {
-        let trace = std::env::var_os("RECORTE_GIF_TRACE").is_some();
+        let trace = std::env::var_os("GRIF_TRACE").is_some();
         if trace {
             eprintln!("TRACE evento {event:?} em {:?}", self.session.phase);
         }
@@ -372,7 +372,7 @@ fn run_shell(action: ShellAction) {
 /// Inicia o aplicativo residente (bandeja + atalho).
 pub fn run() {
     crate::platform::enable_dpi_awareness();
-    if !rune::single_instance("recorte-gif") {
+    if !rune::single_instance("grif") {
         return;
     }
     let (settings, settings_error) = Settings::load_or_create(&config_path());
@@ -382,7 +382,7 @@ pub fn run() {
     }
 
     let mut app = App::new(AppSpec::new(
-        "Recorte GIF",
+        "Grif",
         (1.0, 1.0),
         || unreachable!("o estado vem de App::init"),
         |_: &Ctl, _| el(),
@@ -404,7 +404,7 @@ pub fn run() {
                 on_key: Some(selector::on_key),
                 min_size: Some((1.0, 1.0)),
                 ..AppSpec::new(
-                    "Recorte GIF — seleção",
+                    "Grif — seleção",
                     (800.0, 600.0),
                     || unreachable!(),
                     selector::view,
@@ -425,7 +425,7 @@ pub fn run() {
 
     let indicator = app.overlay(
         OverlaySpec {
-            name: "Recorte GIF — gravando",
+            name: "Grif — gravando",
             size: indicator::PILL,
             edge: ScreenEdge::Top,
             margin: 0.0,
@@ -477,7 +477,7 @@ pub fn run() {
                 min_size: Some(result::SIZE_FAILED),
                 fonts: kit::FONTS,
                 families: kit::FAMILIES,
-                ..AppSpec::new("Recorte GIF", result::SIZE, || unreachable!(), result::view)
+                ..AppSpec::new("Grif", result::SIZE, || unreachable!(), result::view)
             },
         )
         .state(result_state)
@@ -507,7 +507,7 @@ pub fn run() {
                 fonts: kit::FONTS,
                 families: kit::FAMILIES,
                 ..AppSpec::new(
-                    "Recorte GIF — Configurações",
+                    "Grif — Configurações",
                     settings_ui::SIZE,
                     || unreachable!(),
                     settings_ui::view,
@@ -528,8 +528,8 @@ pub fn run() {
     let tray_handle = me.clone();
     let folder = settings.pasta.clone();
     let tray = Tray::new(
-        TraySpec::new("recorte-gif", "Recorte GIF", tray_icon())
-            .tooltip(format!("Recorte GIF — {}", settings.atalho))
+        TraySpec::new("grif", "Grif", tray_icon())
+            .tooltip(format!("Grif — {}", settings.atalho))
             .menu(vec![
                 TrayItem::action("gravar", format!("Gravar região ({})", settings.atalho)),
                 TrayItem::action("pasta", "Abrir pasta dos GIFs"),

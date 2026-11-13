@@ -1,4 +1,4 @@
-//! Recorte GIF: seleciona uma região da tela, grava e gera um GIF.
+//! Grif: seleciona uma região da tela, grava e gera um GIF.
 
 #[cfg(windows)]
 pub mod app;

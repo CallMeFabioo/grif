@@ -1,4 +1,4 @@
-//! Prova ponta a ponta no Windows real: dirige o `recorte-gif.exe` como um usuário,
+//! Prova ponta a ponta no Windows real: dirige o `grif.exe` como um usuário,
 //! com teclado e mouse sintéticos (`SendInput`), sobre uma janela-fixture de cores conhecidas,
 //! e verifica os GIFs produzidos.
 //!
@@ -183,7 +183,7 @@ fn indicator_window() -> Option<NativeWindow> {
     };
     use windows::core::HSTRING;
     unsafe {
-        let hwnd: HWND = FindWindowW(None, &HSTRING::from("Recorte GIF — gravando")).ok()?;
+        let hwnd: HWND = FindWindowW(None, &HSTRING::from("Grif — gravando")).ok()?;
         let mut rc = RECT::default();
         let _ = GetWindowRect(hwnd, &mut rc);
         let mut affinity = 0u32;
@@ -204,7 +204,7 @@ fn settings_window() -> Option<(i32, i32, f64)> {
     use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
     use windows::core::HSTRING;
     unsafe {
-        let hwnd = FindWindowW(None, &HSTRING::from("Recorte GIF — Configurações")).ok()?;
+        let hwnd = FindWindowW(None, &HSTRING::from("Grif — Configurações")).ok()?;
         let mut p = POINT::default();
         let _ = ClientToScreen(hwnd, &mut p);
         Some((p.x, p.y, f64::from(GetDpiForWindow(hwnd)) / 96.0))
@@ -214,9 +214,9 @@ fn settings_window() -> Option<(i32, i32, f64)> {
 /// Posições (pontos lógicos) dos controles, calculadas pelo runtime headless do Rune
 /// com a mesma view usada pelo app.
 fn settings_positions() -> Vec<(String, f32, f32)> {
-    use recorte_gif::ui::settings_ui::{SIZE, SettingsUi, view};
+    use grif::ui::settings_ui::{SIZE, SettingsUi, view};
     let ui = SettingsUi::new(
-        recorte_gif::settings::Settings::default(),
+        grif::settings::Settings::default(),
         std::rc::Rc::new(|_: Option<&rune::Shortcut>| Ok(())),
         std::sync::Arc::new(|_| {}),
     );
@@ -337,12 +337,12 @@ impl AppProc {
     fn start(exe: &Path, config: &Path, args: &[&str]) -> Self {
         let mut child = Command::new(exe)
             .args(args)
-            .env("RECORTE_GIF_CONFIG", config)
-            .env("RECORTE_GIF_TRACE", "1")
+            .env("GRIF_CONFIG", config)
+            .env("GRIF_TRACE", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("iniciar recorte-gif");
+            .expect("iniciar grif");
         let (tx, rx) = mpsc::channel();
         for stream in [
             Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
@@ -491,13 +491,13 @@ fn main() {
     let app_exe = root
         .join("target")
         .join(if release { "release" } else { "debug" })
-        .join("recorte-gif.exe");
+        .join("grif.exe");
     let fixture_exe = bin.join("examples").join("fixture.exe");
     let mut log = Vec::new();
     println!("binário testado: {}", app_exe.display());
     let mut r = Report {
         lines: vec![
-            "# Prova ponta a ponta — Recorte GIF\n".into(),
+            "# Prova ponta a ponta — Grif\n".into(),
             "Executado por `examples/e2e.rs` no Windows real: o app é dirigido por teclado e mouse sintéticos (`SendInput`) sobre uma janela-fixture que pinta cores conhecidas (troca a cada 0,5 s). Os GIFs são decodificados e conferidos pixel a pixel.".into(),
         ],
         failures: 0,
@@ -861,8 +861,8 @@ fn main() {
                     oy + (f64::from(y) * scale) as i32,
                 )
             };
-            let w = (f64::from(recorte_gif::ui::settings_ui::SIZE.0) * scale) as i32;
-            let h = (f64::from(recorte_gif::ui::settings_ui::SIZE.1) * scale) as i32;
+            let w = (f64::from(grif::ui::settings_ui::SIZE.0) * scale) as i32;
+            let h = (f64::from(grif::ui::settings_ui::SIZE.1) * scale) as i32;
             screenshot(&out.join("7-configuracoes.png"), ox, oy, w, h);
             let (x, y) = at("fps/segment3");
             click(x, y);

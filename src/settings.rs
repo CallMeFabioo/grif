@@ -1,4 +1,4 @@
-//! Configurações do usuário, em JSON local (`%APPDATA%\Recorte GIF\config.json`).
+//! Configurações do usuário, em JSON local (`%APPDATA%\Grif\config.json`).
 
 use std::path::{Path, PathBuf};
 
@@ -92,23 +92,29 @@ impl Settings {
     }
 }
 
-/// `%USERPROFILE%\Videos\Recorte GIF`.
+/// `%USERPROFILE%\Videos\Grif`.
 pub fn default_output_dir() -> PathBuf {
     let home = std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    home.join("Videos").join("Recorte GIF")
+    home.join("Videos").join("Grif")
 }
 
-/// `%APPDATA%\Recorte GIF\config.json`, ou `RECORTE_GIF_CONFIG` (usado nos testes ponta a ponta).
+/// `%APPDATA%\Grif\config.json`, ou `GRIF_CONFIG` (usado nos testes ponta a ponta).
 pub fn config_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("RECORTE_GIF_CONFIG") {
+    if let Some(p) = std::env::var_os("GRIF_CONFIG") {
         return PathBuf::from(p);
     }
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("Recorte GIF").join("config.json")
+    let path = base.join("Grif").join("config.json");
+    // Preserva configurações e pasta de saída de instalações anteriores.
+    let legacy = base.join("Recorte GIF").join("config.json");
+    if !path.exists() && legacy.exists() {
+        return legacy;
+    }
+    path
 }
 
 #[cfg(test)]
@@ -116,7 +122,7 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("recorte-cfg-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("grif-cfg-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d.join("config.json")
     }

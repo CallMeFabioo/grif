@@ -1,4 +1,4 @@
-# Investigação técnica — Recorte GIF
+# Investigação técnica — Grif
 
 ## 1. Objetivo
 
@@ -10,7 +10,7 @@ Criar um aplicativo Windows, em Rust e com interface Rune, que permita:
 4. Encerrar pelo atalho ou por um controle visível.
 5. Receber um GIF pronto para salvar ou compartilhar.
 
-`Recorte GIF` é um nome provisório usado para organizar a pasta do projeto, não uma decisão de marca.
+O aplicativo se chama **Grif** (GIF + Rust), nome escolhido em 13 de novembro de 2026. A pasta do projeto continua como `recorte-gif`.
 
 ## 2. Base e limites da investigação
 
@@ -475,7 +475,7 @@ Não foram executados com sucesso `cargo check`, `cargo test`, exemplos nativos 
 
 ## 14. Decisões ainda pendentes
 
-- Nome definitivo do aplicativo.
+- Nome definido em 13 de novembro de 2026: **Grif** (GIF + Rust).
 - Revisão completa de Rune para a primeira implementação.
 - Valores máximos de duração, resolução e memória.
 - Pasta padrão e convenção dos nomes de saída.

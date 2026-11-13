@@ -144,7 +144,7 @@ mod tests {
     use std::fs;
 
     fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("recorte-pipe-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("grif-pipe-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
     }

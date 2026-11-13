@@ -96,15 +96,15 @@ fn main() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: inst.into(),
-            lpszClassName: w!("RecorteGifFixture"),
+            lpszClassName: w!("GrifFixture"),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            w!("RecorteGifFixture"),
-            w!("Recorte GIF fixture"),
+            w!("GrifFixture"),
+            w!("Grif fixture"),
             WS_POPUP | WS_VISIBLE,
             x as i32,
             y as i32,

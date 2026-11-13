@@ -1,4 +1,4 @@
-# Recorte GIF
+# Grif
 
 Aplicativo desktop para Windows: um atalho global personalizável abre um seletor de região da tela; o usuário seleciona a área, grava suas interações e encerra para obter um GIF.
 
@@ -6,7 +6,7 @@ Aplicativo desktop para Windows: um atalho global personalizável abre um seleto
 
 - MVP implementado (ver `README.md` e `PLANO.md`). Testes: `cargo test`; prova no Windows real: `examples/e2e.rs`.
 - Leia `DESCOBERTAS.md` antes de implementar. Ele distingue capacidades verificadas no código, propostas de arquitetura e validações pendentes.
-- O nome `Recorte GIF` é provisório.
+- Nome do aplicativo: `Grif` (GIF + Rust).
 
 ## Escopo e stack
 

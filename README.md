@@ -1,4 +1,4 @@
-# Recorte GIF
+# Grif
 
 Aplicativo residente para Windows 11: um atalho global abre um seletor de região; você arrasta,
 grava o que acontece ali e encerra para obter um GIF. Rust + [Rune](https://github.com/anomalyco/rune),
@@ -19,14 +19,16 @@ cargo run --release
 5. A janela de resultado toca a prévia do GIF e mostra dimensões, duração e tamanho, com
    **Copiar arquivo**, **Abrir** e **Mostrar na pasta**.
 
-GIFs vão para `%USERPROFILE%\Videos\Recorte GIF` com nomes `recorte-AAAAMMDD-HHMMSS.gif`
+GIFs vão para `%USERPROFILE%\Videos\Grif` com nomes `grif-AAAAMMDD-HHMMSS.gif`
 (sem sobrescrever). Configurações (atalho, FPS, cursor, duração máxima) pelo menu da bandeja
-→ **Configurações…**, salvas em `%APPDATA%\Recorte GIF\config.json`.
+→ **Configurações…**, salvas em `%APPDATA%\Grif\config.json`.
+Instalações anteriores continuam usando `%APPDATA%\Recorte GIF\config.json` quando
+esse arquivo existe e ainda não há configuração do Grif, preservando as preferências.
 
 Gravação sem interface, útil para diagnóstico:
 
 ```powershell
-recorte-gif --gravar-regiao X,Y,LARGURA,ALTURA --segundos 3 [--saida PASTA] [--fps 15] [--sem-cursor]
+grif --gravar-regiao X,Y,LARGURA,ALTURA --segundos 3 [--saida PASTA] [--fps 15] [--sem-cursor]
 ```
 
 ## Arquitetura
@@ -56,7 +58,7 @@ encoder (decodificando o GIF gerado) e as interações das janelas.
 Revisão visual com o renderer real do Rune (configurações, resultado, erro; `--theme light` também):
 
 ```powershell
-$env:RECORTE_SNAP="result"; cargo run --example snap -- --snap proof/ui/result.png
+$env:GRIF_SNAP="result"; cargo run --example snap -- --snap proof/ui/result.png
 ```
 
 ### Prova ponta a ponta no Windows real

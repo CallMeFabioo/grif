@@ -45,7 +45,7 @@ impl EncoderWorker {
     pub fn spawn(file: File, width: u32, height: u32, capacity: usize, speed: i32) -> Self {
         let (tx, rx) = mpsc::sync_channel(capacity);
         let handle = thread::Builder::new()
-            .name("recorte-gif-encoder".into())
+            .name("grif-encoder".into())
             .spawn(move || encode(rx, file, width, height, speed))
             .expect("criar thread do encoder");
         Self { tx, handle }
@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn gif_gerado_tem_cores_duracao_e_dimensoes_corretas() {
-        let path = std::env::temp_dir().join(format!("recorte-enc-{}.gif", std::process::id()));
+        let path = std::env::temp_dir().join(format!("grif-enc-{}.gif", std::process::id()));
         let file = File::create(&path).unwrap();
         let w = EncoderWorker::spawn(file, 40, 30, 2, 10);
         let colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn gravacao_sem_frames_e_erro() {
-        let path = std::env::temp_dir().join(format!("recorte-enc0-{}.gif", std::process::id()));
+        let path = std::env::temp_dir().join(format!("grif-enc0-{}.gif", std::process::id()));
         let w = EncoderWorker::spawn(File::create(&path).unwrap(), 10, 10, 1, 10);
         assert!(w.finish().is_err());
         std::fs::remove_file(&path).unwrap();
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn frame_de_tamanho_errado_e_rejeitado() {
-        let path = std::env::temp_dir().join(format!("recorte-enc1-{}.gif", std::process::id()));
+        let path = std::env::temp_dir().join(format!("grif-enc1-{}.gif", std::process::id()));
         let w = EncoderWorker::spawn(File::create(&path).unwrap(), 10, 10, 1, 10);
         let _ = w.tx.send(Timed {
             frame: solid(5, 5, [0, 0, 0]),

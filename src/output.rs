@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-const TEMP_PREFIX: &str = ".recorte-";
+const TEMP_PREFIX: &str = ".grif-";
 const TEMP_SUFFIX: &str = ".gif.part";
 
 /// Data/hora local usada no nome do arquivo.
@@ -22,7 +22,7 @@ pub struct Stamp {
 impl Stamp {
     pub fn base_name(&self) -> String {
         format!(
-            "recorte-{:04}{:02}{:02}-{:02}{:02}{:02}",
+            "grif-{:04}{:02}{:02}-{:02}{:02}{:02}",
             self.year, self.month, self.day, self.hour, self.minute, self.second
         )
     }
@@ -61,7 +61,7 @@ impl TempGif {
         &self.path
     }
 
-    /// Move o temporário para `recorte-<data>.gif` (ou `-2`, `-3`…) sem sobrescrever nada.
+    /// Move o temporário para `grif-<data>.gif` (ou `-2`, `-3`…) sem sobrescrever nada.
     /// O arquivo já deve estar fechado e completo.
     pub fn publish(mut self, stamp: Stamp) -> io::Result<PathBuf> {
         let base = stamp.base_name();
@@ -127,8 +127,7 @@ mod tests {
     use std::io::Write;
 
     fn tmpdir(name: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("recorte-gif-test-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("grif-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -146,15 +145,15 @@ mod tests {
     #[test]
     fn publica_com_nome_unico_sem_sobrescrever() {
         let d = tmpdir("unico");
-        fs::write(d.join("recorte-20261110-090503.gif"), b"antigo").unwrap();
+        fs::write(d.join("grif-20261110-090503.gif"), b"antigo").unwrap();
         let (t, mut f) = TempGif::create(&d, 1).unwrap();
         f.write_all(b"novo").unwrap();
         drop(f);
         let p = t.publish(STAMP).unwrap();
-        assert_eq!(p.file_name().unwrap(), "recorte-20261110-090503-2.gif");
+        assert_eq!(p.file_name().unwrap(), "grif-20261110-090503-2.gif");
         assert_eq!(fs::read(&p).unwrap(), b"novo");
         assert_eq!(
-            fs::read(d.join("recorte-20261110-090503.gif")).unwrap(),
+            fs::read(d.join("grif-20261110-090503.gif")).unwrap(),
             b"antigo"
         );
         assert_eq!(clean_orphans(&d), 0, "nenhum temporário sobra");
@@ -175,7 +174,7 @@ mod tests {
     #[test]
     fn orfaos_sao_limpos_e_outros_arquivos_preservados() {
         let d = tmpdir("orfaos");
-        fs::write(d.join(".recorte-1-2.gif.part"), b"x").unwrap();
+        fs::write(d.join(".grif-1-2.gif.part"), b"x").unwrap();
         fs::write(d.join("meu.gif"), b"y").unwrap();
         assert_eq!(clean_orphans(&d), 1);
         assert!(d.join("meu.gif").exists());

@@ -1,5 +1,5 @@
 //! Modo de linha de comando para testar a captura sem interface:
-//! `recorte-gif --gravar-regiao X,Y,W,H --segundos N [--saida PASTA] [--sem-cursor] [--fps N]`.
+//! `grif --gravar-regiao X,Y,W,H --segundos N [--saida PASTA] [--sem-cursor] [--fps N]`.
 //! X,Y,W,H em pixels físicos globais do desktop.
 
 use std::path::PathBuf;

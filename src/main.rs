@@ -3,8 +3,8 @@
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if let Some(code) = recorte_gif::cli::run(&args) {
+    if let Some(code) = grif::cli::run(&args) {
         std::process::exit(code);
     }
-    recorte_gif::app::run();
+    grif::app::run();
 }

@@ -299,7 +299,7 @@ mod tests {
             Arc::new(move |e| e2.lock().unwrap().push(e)),
             Arc::new(move |a| a2.lock().unwrap().push(a)),
         );
-        let p = PathBuf::from(r"C:\x\recorte.gif");
+        let p = PathBuf::from(r"C:\x\grif.gif");
         s.set(Outcome::Saved(p.clone()));
         let mut rt = Runtime::new(s, view, SIZE, env());
         rt.frame(0.0);
@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn previa_carregando_e_depois_fatos_do_arquivo() {
         let mut s = ResultUi::new(Arc::new(|_| {}), Arc::new(|_| {}));
-        s.set(Outcome::Saved(PathBuf::from(r"C:\x\recorte.gif")));
+        s.set(Outcome::Saved(PathBuf::from(r"C:\x\grif.gif")));
         let mut rt = Runtime::new(s, view, SIZE, env());
         rt.frame(0.0);
         assert!(rt.find("preview").is_some());

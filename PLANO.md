@@ -1,4 +1,4 @@
-# Plano de implementação — Recorte GIF
+# Plano de implementação — Grif
 
 Cada passo é um commit pequeno, que compila e passa nos testes (`cargo fmt --check`, `cargo check`, `cargo test`).
 Base: `AGENTS.md` e `DESCOBERTAS.md`.
@@ -10,11 +10,11 @@ Base: `AGENTS.md` e `DESCOBERTAS.md`.
 | Atalho | `ctrl+alt+g` (inicia seleção; durante a gravação, para) |
 | FPS | 15 |
 | Limites | 60 s de duração, região máx. 1920×1200 px físicos, fila de 8 frames / 64 MiB |
-| Pasta de saída | `%USERPROFILE%\Videos\Recorte GIF` |
-| Nome | `recorte-AAAAMMDD-HHMMSS.gif`, com sufixo `-2`, `-3`… se já existir |
+| Pasta de saída | `%USERPROFILE%\Videos\Grif` |
+| Nome | `grif-AAAAMMDD-HHMMSS.gif`, com sufixo `-2`, `-3`… se já existir |
 | Início | logo após soltar o mouse e esconder o seletor (sem contagem regressiva) |
 | Cursor | incluído por padrão |
-| Configuração | `%APPDATA%\Recorte GIF\config.json` |
+| Configuração | `%APPDATA%\Grif\config.json` |
 
 ## Passos
 
