@@ -1,5 +1,5 @@
 //! Command-line mode to test capture without UI:
-//! `grif --gravar-regiao X,Y,W,H --segundos SECONDS [--saida OUTPUT_FOLDER] [--sem-cursor] [--fps N]`.
+//! `grif --record-region X,Y,W,H --seconds SECONDS [--output-dir OUTPUT_FOLDER] [--no-cursor] [--fps N]`.
 //! X,Y,W,H in global physical desktop pixels.
 
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 
 /// Returns `Some(exit code)` if CLI mode was used.
 pub fn run(args: &[String]) -> Option<i32> {
-    let rect = arg(args, "--gravar-regiao")?;
+    let rect = arg(args, "--record-region")?;
     Some(match record(args, &rect) {
         Ok(()) => 0,
         Err(e) => {
@@ -41,13 +41,13 @@ pub fn run(args: &[String]) -> Option<i32> {
 fn record(args: &[String], rect: &str) -> Result<(), String> {
     crate::platform::enable_dpi_awareness();
     let (x, y, w, h) = parse_rect(rect).ok_or("invalid region; use X,Y,W,H")?;
-    let secs: f64 = arg(args, "--segundos")
+    let secs: f64 = arg(args, "--seconds")
         .and_then(|s| s.parse().ok())
         .unwrap_or(3.0);
     let fps: u32 = arg(args, "--fps")
         .and_then(|s| s.parse().ok())
         .unwrap_or(15);
-    let dir = arg(args, "--saida")
+    let dir = arg(args, "--output-dir")
         .map(PathBuf::from)
         .unwrap_or_else(crate::settings::default_output_dir);
     let hmonitor = monitor_at(x, y).ok_or("no monitor at this point")?;
@@ -63,7 +63,7 @@ fn record(args: &[String], rect: &str) -> Result<(), String> {
     };
     let opts = CaptureOptions {
         fps,
-        cursor: !args.iter().any(|a| a == "--sem-cursor"),
+        cursor: !args.iter().any(|a| a == "--no-cursor"),
     };
     let notify = std::sync::Arc::new(|msg: String| eprintln!("capture: {msg}"));
     let rec = Recording::start(target, opts, &dir, 1, notify)?;

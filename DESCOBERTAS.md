@@ -10,11 +10,11 @@ Build a Windows application in Rust with a Rune UI that allows users to:
 4. Stop using the shortcut or a visible control.
 5. Get a GIF ready to save or share.
 
-The application is named **Grif** (GIF + Rust), chosen on November 13, 2026. The project folder remains `recorte-gif`.
+The application is named **Grif** (GIF + Rust), chosen on November 13, 2026.
 
 ## 2. Investigation basis and limitations
 
-- Data: 10 de novembro de 2026.
+- Date: November 10, 2026.
 - Repository consulted: `https://github.com/anomalyco/rune`.
 - Local clone: `../rune`.
 - Branch: `dev`.
@@ -487,8 +487,8 @@ settled most of them; the remaining open ones are listed at the end.
   accepted in `config.json`), maximum region of 1920×1200 physical pixels, and a capture→encoder
   queue of 8 frames / 64 MiB.
 - **Output**: `%USERPROFILE%\Videos\Grif`, named `grif-YYYYMMDD-HHMMSS.gif`, with `-2`, `-3`… suffixes
-  when the name already exists. Settings live in `%APPDATA%\Grif\config.json`; the legacy
-  `%APPDATA%\Recorte GIF\config.json` is still read when no Grif configuration exists.
+  when the name already exists. Settings live in `%APPDATA%\Grif\config.json`, with English
+  property names and no legacy configuration fallback.
 - **Start behavior**: no countdown and no confirmation step — recording begins as soon as the mouse
   is released and the selector is hidden.
 - **Animated preview**: shipped in the MVP, in the result window.

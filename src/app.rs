@@ -111,7 +111,7 @@ impl Ctl {
                 self.recording = Some((id, rec));
                 // Duration limit: a late stop event from another session is ignored.
                 let me = self.me.clone();
-                let max = Duration::from_secs(u64::from(self.settings.duracao_max_s));
+                let max = Duration::from_secs(u64::from(self.settings.max_duration_secs));
                 std::thread::spawn(move || {
                     std::thread::sleep(max);
                     me.update(move |c: &mut Ctl, _| c.dispatch(Event::StopRequested { id }));
@@ -284,7 +284,7 @@ impl Ctl {
             self.dispatch(Event::SelectionCancelled { id });
             return;
         };
-        let max = (self.settings.largura_max, self.settings.altura_max);
+        let max = (self.settings.max_width, self.settings.max_height);
         self.selector
             .update(move |s: &mut Selector, _| s.reset(id, hmonitor, monitor, max));
         self.selector.place(
@@ -301,7 +301,7 @@ impl Ctl {
             fps: self.settings.fps,
             cursor: self.settings.cursor,
         };
-        let dir = self.settings.pasta.clone();
+        let dir = self.settings.output_dir.clone();
         let me = self.me.clone();
         let failed = self.me.clone();
         std::thread::spawn(move || {
@@ -316,16 +316,16 @@ impl Ctl {
     }
 
     fn register_initial_shortcut(&mut self) {
-        let atalho = self.settings.atalho.clone();
-        let result = atalho
+        let shortcut = self.settings.shortcut.clone();
+        let result = shortcut
             .parse::<Shortcut>()
             .map_err(|e| format!("{e:?}"))
             .and_then(|sc| self.hotkey.set(Some(&sc)).map_err(|e| format!("{e:?}")));
         match result {
-            Ok(()) => println!("READY shortcut={atalho}"),
+            Ok(()) => println!("READY shortcut={shortcut}"),
             Err(e) => {
                 let message = format!(
-                    "could not register shortcut {atalho} ({e}). Choose another in Settings (tray icon)."
+                    "could not register shortcut {shortcut} ({e}). Choose another in Settings (tray icon)."
                 );
                 eprintln!("ERROR {message}");
                 self.settings_window
@@ -376,7 +376,7 @@ pub fn run() {
         return;
     }
     let (settings, settings_error) = Settings::load_or_create(&config_path());
-    let removed = crate::output::clean_orphans(&settings.pasta);
+    let removed = crate::output::clean_orphans(&settings.output_dir);
     if removed > 0 {
         eprintln!("removed {removed} temporary files from previous runs");
     }
@@ -526,30 +526,30 @@ pub fn run() {
     let tray_settings = settings_window.clone();
 
     let tray_handle = me.clone();
-    let folder = settings.pasta.clone();
+    let folder = settings.output_dir.clone();
     let tray = Tray::new(
         TraySpec::new("grif", "Grif", tray_icon())
-            .tooltip(format!("Grif — {}", settings.atalho))
+            .tooltip(format!("Grif — {}", settings.shortcut))
             .menu(vec![
-                TrayItem::action("gravar", format!("Record region ({})", settings.atalho)),
-                TrayItem::action("pasta", "Open GIF folder"),
+                TrayItem::action("record", format!("Record region ({})", settings.shortcut)),
+                TrayItem::action("output-folder", "Open GIF folder"),
                 TrayItem::action("config", "Settings…"),
                 TrayItem::Separator,
-                TrayItem::action("sair", "Quit"),
+                TrayItem::action("quit", "Quit"),
             ]),
         move |event| match event {
             TrayEvent::Activate { .. } => {
                 tray_handle.update(|c: &mut Ctl, _| c.dispatch(Event::Hotkey))
             }
-            TrayEvent::Menu(id) if id == "gravar" => {
+            TrayEvent::Menu(id) if id == "record" => {
                 tray_handle.update(|c: &mut Ctl, _| c.dispatch(Event::Hotkey))
             }
-            TrayEvent::Menu(id) if id == "pasta" => {
+            TrayEvent::Menu(id) if id == "output-folder" => {
                 let _ = std::fs::create_dir_all(&folder);
                 crate::platform::open_path(&folder);
             }
             TrayEvent::Menu(id) if id == "config" => tray_settings.open(),
-            TrayEvent::Menu(id) if id == "sair" => tray_handle.quit(),
+            TrayEvent::Menu(id) if id == "quit" => tray_handle.quit(),
             _ => {}
         },
     )
@@ -574,7 +574,7 @@ pub fn run() {
         _tray: tray,
     });
 
-    let open_settings = std::env::args().any(|a| a == "--configuracoes");
+    let open_settings = std::env::args().any(|a| a == "--settings");
     // After the host exists: register the shortcut and report configuration errors.
     let checker = me.clone();
     std::thread::spawn(move || {

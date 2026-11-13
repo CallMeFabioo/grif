@@ -22,13 +22,15 @@ cargo run --release
 GIFs are saved to `%USERPROFILE%\Videos\Grif` as `grif-YYYYMMDD-HHMMSS.gif`
 without overwriting. Settings (shortcut, FPS, cursor, maximum duration) are available from the tray menu
 → **Settings…** and saved in `%APPDATA%\Grif\config.json`.
-Previous installations continue using `%APPDATA%\Recorte GIF\config.json` when
-that file exists and no Grif configuration exists yet, preserving preferences.
+
+Configuration keys are `shortcut`, `fps`, `cursor`, `output_dir`, `max_duration_secs`,
+`max_width`, and `max_height`. Only the current Grif names and paths are supported;
+there are no legacy configuration fallbacks or command-line aliases.
 
 Recording without the interface, useful for diagnostics:
 
 ```powershell
-grif --gravar-regiao X,Y,WIDTH,HEIGHT --segundos 3 [--saida FOLDER] [--fps 15] [--sem-cursor]
+grif --record-region X,Y,WIDTH,HEIGHT --seconds 3 [--output-dir FOLDER] [--fps 15] [--no-cursor]
 ```
 
 ## Architecture

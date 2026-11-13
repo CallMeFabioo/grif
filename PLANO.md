@@ -26,7 +26,7 @@ All completed and committed (see `git log`). Each has tests; the final proof is 
 4. ✅ **Timeline** — timestamps → centisecond durations without accumulated error, pending frame, duration until stop. Tests.
 5. ✅ **Output** — unique names, temporary file, publication without overwriting, cleanup. File failure tests.
 6. ✅ **GIF encoder** — worker with bounded queue (frames and bytes), quantization, temporary-file writing. Test decodes the generated GIF and checks size, colors, and duration.
-7. ✅ **Windows capture** — `windows-capture` by `HMONITOR`, cropping before leaving the callback, owned timestamped frames, external stop independent of new frames. `--gravar-regiao` CLI mode for testing without the UI.
+7. ✅ **Windows capture** — `windows-capture` by `HMONITOR`, cropping before leaving the callback, owned timestamped frames, external stop independent of new frames. `--record-region` CLI mode for testing without the UI.
 8. ✅ **Selector** — focused, borderless, topmost Rune window covering the monitor; drag, mask, dimensions, Esc. Headless tests.
 9. ✅ **Recording indicator** — non-activatable overlay excluded from capture, with elapsed time and Stop button.
 10. ✅ **Controller + shortcut + tray** — integrates everything: global shortcut, tray menu, one session at a time.

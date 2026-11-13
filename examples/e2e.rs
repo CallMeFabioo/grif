@@ -226,7 +226,7 @@ fn settings_positions() -> Vec<(String, f32, f32)> {
     };
     let mut rt = rune::Runtime::new(ui, view, SIZE, env);
     rt.frame(0.0);
-    ["fps/segment3", "atalho"]
+    ["fps/segment3", "shortcut"]
         .iter()
         .map(|k| {
             let (x, y) = rt.find(k).unwrap();
@@ -480,7 +480,7 @@ fn main() {
     fs::write(
         &config,
         format!(
-            "{{\"atalho\":\"ctrl+alt+g\",\"fps\":15,\"cursor\":true,\"pasta\":{:?},\"duracao_max_s\":60}}",
+            "{{\"shortcut\":\"ctrl+alt+g\",\"fps\":15,\"cursor\":true,\"output_dir\":{:?},\"max_duration_secs\":60}}",
             gif_dir.display().to_string()
         ),
     )
@@ -850,7 +850,7 @@ fn main() {
 
     // ---------- 7. settings through the UI ----------
     r.title("7. Settings: FPS and changing the shortcut through the UI");
-    let app = AppProc::start(&app_exe, &config, &["--configuracoes"]);
+    let app = AppProc::start(&app_exe, &config, &["--settings"]);
     let ready = app.wait_for("READY", Duration::from_secs(20), &mut log);
     r.check(
         ready.is_some(),
@@ -879,7 +879,7 @@ fn main() {
                 saved.contains("\"fps\": 30"),
                 "clicking 30 fps saved `\"fps\": 30` in config.json".into(),
             );
-            let (x, y) = at("atalho");
+            let (x, y) = at("shortcut");
             click(x, y);
             std::thread::sleep(Duration::from_millis(400));
             chord(&[VK_CONTROL, VK_SHIFT], VK_F9);
@@ -887,7 +887,7 @@ fn main() {
             screenshot(&out.join("7-new-shortcut.png"), ox, oy, w, h);
             let saved = fs::read_to_string(&config).unwrap_or_default();
             r.check(
-                saved.contains("\"atalho\": \"ctrl+shift+f9\""),
+                saved.contains("\"shortcut\": \"ctrl+shift+f9\""),
                 "recording Ctrl+Shift+F9 saved the new shortcut".into(),
             );
             app.drain(&mut log);

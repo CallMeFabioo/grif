@@ -35,7 +35,7 @@ pub struct SettingsUi {
 
 impl SettingsUi {
     pub fn new(settings: Settings, register: Register, save: Save) -> Self {
-        let recorder = ShortcutRecorderState::new(settings.atalho.parse().ok());
+        let recorder = ShortcutRecorderState::new(settings.shortcut.parse().ok());
         Self {
             settings,
             recorder,
@@ -60,13 +60,13 @@ impl SettingsUi {
     }
 
     pub fn set_max(&mut self, secs: u32) {
-        self.settings.duracao_max_s = secs;
+        self.settings.max_duration_secs = secs;
         self.commit();
     }
 
     pub fn change_shortcut(&mut self, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
         (self.register)(next)?;
-        self.settings.atalho = next.map(|s| s.to_string()).unwrap_or_default();
+        self.settings.shortcut = next.map(|s| s.to_string()).unwrap_or_default();
         self.commit();
         Ok(())
     }
@@ -84,13 +84,12 @@ pub fn shorten(path: &str, max: usize) -> String {
 
 pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
     let k = kit::kit(cx.system_dark());
-    let recorder =
-        ShortcutRecorder::new("atalho", &s.recorder, |s: &mut SettingsUi| &mut s.recorder)
-            .label("Recording shortcut")
-            .on_change(|s: &mut SettingsUi, next: Option<&Shortcut>, _: &mut Tx| {
-                s.change_shortcut(next)
-            })
-            .build(k);
+    let recorder = ShortcutRecorder::new("shortcut", &s.recorder, |s: &mut SettingsUi| {
+        &mut s.recorder
+    })
+    .label("Recording shortcut")
+    .on_change(|s: &mut SettingsUi, next: Option<&Shortcut>, _: &mut Tx| s.change_shortcut(next))
+    .build(k);
 
     let fps_labels = FPS.map(|v| v.to_string());
     let fps = SegmentedControl::new(&fps_labels, FPS.iter().position(|&v| v == s.settings.fps))
@@ -100,7 +99,9 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
         .build(k);
     let max = SegmentedControl::new(
         &MAX_LABELS,
-        MAX_SECS.iter().position(|&v| v == s.settings.duracao_max_s),
+        MAX_SECS
+            .iter()
+            .position(|&v| v == s.settings.max_duration_secs),
     )
     .label("Maximum duration")
     .width(Some(232.0))
@@ -115,21 +116,21 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
         .on_press(|s: &mut SettingsUi| {
-            let _ = std::fs::create_dir_all(&s.settings.pasta);
-            (s.open_folder)(&s.settings.pasta)
+            let _ = std::fs::create_dir_all(&s.settings.output_dir);
+            (s.open_folder)(&s.settings.output_dir)
         })
         .build(k);
-    let folder = shorten(&s.settings.pasta.display().to_string(), 48);
+    let folder = shorten(&s.settings.output_dir.display().to_string(), 48);
 
     page(k, "Settings")
         .child(section(
             k,
-            "gravacao",
+            "recording",
             "Recording",
             vec![
                 setting_row(
                     k,
-                    "row-atalho",
+                    "row-shortcut",
                     "Shortcut",
                     Some("Opens the selector; stops recording and saves the GIF"),
                     recorder,
@@ -159,14 +160,14 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
         ))
         .child(section(
             k,
-            "arquivos",
+            "files",
             "Files",
             vec![setting_row(
                 k,
-                "row-pasta",
+                "row-output-folder",
                 "GIF folder",
                 Some(&folder),
-                el().key("abrir-pasta").child(open),
+                el().key("open-output-folder").child(open),
             )],
         ))
 }
@@ -220,7 +221,7 @@ mod tests {
     #[test]
     fn long_path_is_shortened_from_the_beginning() {
         assert_eq!(shorten(r"C:\a", 40), r"C:\a");
-        let long = r"C:\Users\alguem\Projects\recorte-gif\proof\e2e\gifs";
+        let long = r"C:\Users\someone\Projects\grif\proof\e2e\gifs";
         let s = shorten(long, 20);
         assert_eq!(s.chars().count(), 20);
         assert!(s.starts_with('…') && s.ends_with(r"e2e\gifs"));
@@ -234,7 +235,7 @@ mod tests {
         press(&mut rt, "max/segment2");
         let last = saved.lock().unwrap().last().cloned().unwrap();
         assert_eq!(
-            (last.fps, last.cursor, last.duracao_max_s),
+            (last.fps, last.cursor, last.max_duration_secs),
             (30, false, 120)
         );
         assert_eq!(saved.lock().unwrap().len(), 3);
@@ -246,7 +247,7 @@ mod tests {
         let next: Shortcut = "ctrl+shift+f9".parse().unwrap();
         rt.state.change_shortcut(Some(&next)).unwrap();
         assert_eq!(*registered.borrow(), vec!["ctrl+shift+f9".to_string()]);
-        assert_eq!(saved.lock().unwrap()[0].atalho, "ctrl+shift+f9");
+        assert_eq!(saved.lock().unwrap()[0].shortcut, "ctrl+shift+f9");
     }
 
     #[test]
@@ -257,7 +258,7 @@ mod tests {
             rt.state.change_shortcut(Some(&next)),
             Err(ShortcutError::Conflict)
         );
-        assert_eq!(rt.state.settings.atalho, "ctrl+alt+g");
+        assert_eq!(rt.state.settings.shortcut, "ctrl+alt+g");
         assert!(saved.lock().unwrap().is_empty());
     }
 }

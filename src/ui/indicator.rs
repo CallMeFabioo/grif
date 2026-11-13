@@ -237,7 +237,7 @@ mod tests {
     fn frame_and_pill_are_drawn_at_the_layout_positions() {
         let rt = runtime(Arc::new(Mutex::new(Vec::new())));
         let (fx, fy) = rt.find("frame").expect("frame");
-        assert_eq!((fx, fy), (202.0, 152.0), "centro da moldura");
+        assert_eq!((fx, fy), (202.0, 152.0), "frame center");
         let (_, sy) = rt.find("stop").expect("button");
         assert!(sy > 310.0, "button in the pill below the area: {sy}");
     }

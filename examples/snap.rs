@@ -1,5 +1,5 @@
 //! Renders the settings and result windows for visual review with the real Rune
-//! renderer (`--snap ARQ.png`). Select the window with `GRIF_SNAP=settings|result|failed`.
+//! renderer (`--snap FILE.png`). Select the window with `GRIF_SNAP=settings|result|failed`.
 //!
 //! ```powershell
 //! $env:GRIF_SNAP="result"; cargo run --example snap -- --snap proof/ui/result.png
@@ -17,7 +17,7 @@ use rune::AppSpec;
 
 fn settings_state() -> SettingsUi {
     let s = Settings {
-        pasta: PathBuf::from(r"C:\Users\you\Videos\Grif"),
+        output_dir: PathBuf::from(r"C:\Users\you\Videos\Grif"),
         ..Default::default()
     };
     SettingsUi::new(s, std::rc::Rc::new(|_| Ok(())), Arc::new(|_| {}))

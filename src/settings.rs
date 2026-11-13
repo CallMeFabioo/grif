@@ -8,25 +8,25 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Settings {
     /// Global shortcut in Rune format, for example `ctrl+alt+g`.
-    pub atalho: String,
+    pub shortcut: String,
     pub fps: u32,
     pub cursor: bool,
-    pub pasta: PathBuf,
-    pub duracao_max_s: u32,
-    pub largura_max: u32,
-    pub altura_max: u32,
+    pub output_dir: PathBuf,
+    pub max_duration_secs: u32,
+    pub max_width: u32,
+    pub max_height: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            atalho: "ctrl+alt+g".into(),
+            shortcut: "ctrl+alt+g".into(),
             fps: 15,
             cursor: true,
-            pasta: default_output_dir(),
-            duracao_max_s: 60,
-            largura_max: 1920,
-            altura_max: 1200,
+            output_dir: default_output_dir(),
+            max_duration_secs: 60,
+            max_width: 1920,
+            max_height: 1200,
         }
     }
 }
@@ -38,20 +38,20 @@ impl Settings {
         if !(1..=50).contains(&self.fps) {
             self.fps = d.fps;
         }
-        if !(1..=600).contains(&self.duracao_max_s) {
-            self.duracao_max_s = d.duracao_max_s;
+        if !(1..=600).contains(&self.max_duration_secs) {
+            self.max_duration_secs = d.max_duration_secs;
         }
-        if !(16..=7680).contains(&self.largura_max) {
-            self.largura_max = d.largura_max;
+        if !(16..=7680).contains(&self.max_width) {
+            self.max_width = d.max_width;
         }
-        if !(16..=4320).contains(&self.altura_max) {
-            self.altura_max = d.altura_max;
+        if !(16..=4320).contains(&self.max_height) {
+            self.max_height = d.max_height;
         }
-        if self.atalho.trim().is_empty() {
-            self.atalho = d.atalho;
+        if self.shortcut.trim().is_empty() {
+            self.shortcut = d.shortcut;
         }
-        if self.pasta.as_os_str().is_empty() {
-            self.pasta = d.pasta;
+        if self.output_dir.as_os_str().is_empty() {
+            self.output_dir = d.output_dir;
         }
         self
     }
@@ -107,13 +107,7 @@ pub fn config_path() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let path = base.join("Grif").join("config.json");
-    // Preserve settings and output folder from previous installations.
-    let legacy = base.join("Recorte GIF").join("config.json");
-    if !path.exists() && legacy.exists() {
-        return legacy;
-    }
-    path
+    base.join("Grif").join("config.json")
 }
 
 #[cfg(test)]
@@ -128,27 +122,45 @@ mod tests {
 
     #[test]
     fn creates_defaults_and_reads_them_back() {
-        let p = tmp("ida-volta");
+        let p = tmp("round-trip");
         let (s, err) = Settings::load_or_create(&p);
         assert!(err.is_none());
         assert!(p.exists());
         let mut changed = s.clone();
         changed.fps = 10;
-        changed.atalho = "ctrl+shift+f9".into();
+        changed.shortcut = "ctrl+shift+f9".into();
+        changed.output_dir = p.parent().unwrap().join("gifs");
+        changed.max_duration_secs = 120;
+        changed.max_width = 1280;
+        changed.max_height = 720;
         changed.save(&p).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "shortcut": "ctrl+shift+f9",
+                "fps": 10,
+                "cursor": true,
+                "output_dir": changed.output_dir,
+                "max_duration_secs": 120,
+                "max_width": 1280,
+                "max_height": 720
+            })
+        );
         assert_eq!(Settings::load_or_create(&p).0, changed);
     }
 
     #[test]
     fn missing_or_invalid_fields_use_defaults() {
-        let p = tmp("parcial");
+        let p = tmp("partial");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, r#"{"fps": 999, "cursor": false}"#).unwrap();
         let (s, err) = Settings::load_or_create(&p);
         assert!(err.is_none());
         assert_eq!(s.fps, 15);
         assert!(!s.cursor);
-        assert_eq!(s.atalho, "ctrl+alt+g");
+        assert_eq!(s.shortcut, "ctrl+alt+g");
     }
 
     #[test]
