@@ -4,8 +4,8 @@ Windows desktop application: a customizable global shortcut opens a screen-regio
 
 ## Project status
 
-- MVP implemented (see `README.md` and `PLANO.md`). Tests: `cargo test`; proof on real Windows: `examples/e2e.rs`.
-- Read `DESCOBERTAS.md` before implementing. It distinguishes capabilities verified in code, architecture proposals, and pending validations.
+- MVP implemented (see `README.md` and `PLAN.md`). Tests: `cargo test`; proof on real Windows: `examples/e2e.rs`.
+- Read `FINDINGS.md` before implementing. It distinguishes capabilities verified in code, architecture proposals, and pending validations.
 - Application name: `Grif` (GIF + Rust).
 
 ## Scope and stack

@@ -1,7 +1,7 @@
 # Implementation plan — Grif
 
 Each step is a small commit that builds and passes the tests (`cargo fmt --check`, `cargo check`, `cargo test`).
-Based on `AGENTS.md` and `DESCOBERTAS.md`.
+Based on `AGENTS.md` and `FINDINGS.md`.
 
 ## Adopted defaults (may change later)
 
