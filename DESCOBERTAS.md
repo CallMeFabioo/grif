@@ -473,15 +473,38 @@ Rune's `rust-toolchain.toml` pins **1.99.1**, with Clippy and rustfmt. An initia
 - The reviewed Rune license is MIT; preserve notices and verify all dependencies included in the build.
 - Do not adopt `gifski` without a specific license review.
 
-## 14. Decisions still pending
+## 14. Decision status
 
-- Name chosen on November 13, 2026: **Grif** (GIF + Rust).
-- Full Rune revision for the first implementation.
-- Maximum duration, resolution, and memory values.
-- Default folder and output naming convention.
-- Exact countdown behavior and whether to confirm before recording.
-- Animated preview in the MVP or a later stage.
-- Policy for reaching limits or losing the monitor.
-- Application license, installer, and distribution signing.
+The items below were open when this investigation was written. The first implementation has since
+settled most of them; the remaining open ones are listed at the end.
 
-**Recommended next milestone:** validate the shortcut → selection → capture → stop → GIF flow on real Windows before expanding functionality.
+### 14.1 Settled by the first implementation
+
+- **Name**: **Grif** (GIF + Rust), chosen on November 13, 2026.
+- **Rune revision**: pinned to `29aacb688883a9712bc27175bdafd99fc6edb421` for `rune`, `rune-kit`
+  and `rune-theme-opencode` (`Cargo.toml`).
+- **Limits**: 60 s maximum duration by default (30/60/120/300 s selectable in Settings, 1–600 s
+  accepted in `config.json`), maximum region of 1920×1200 physical pixels, and a capture→encoder
+  queue of 8 frames / 64 MiB.
+- **Output**: `%USERPROFILE%\Videos\Grif`, named `grif-YYYYMMDD-HHMMSS.gif`, with `-2`, `-3`… suffixes
+  when the name already exists. Settings live in `%APPDATA%\Grif\config.json`; the legacy
+  `%APPDATA%\Recorte GIF\config.json` is still read when no Grif configuration exists.
+- **Start behavior**: no countdown and no confirmation step — recording begins as soon as the mouse
+  is released and the selector is hidden.
+- **Animated preview**: shipped in the MVP, in the result window.
+- **Policy at the limits**: reaching the duration limit stops the recording and publishes the GIF
+  normally, so nothing recorded is lost. Losing the monitor during capture fails the session and
+  shows the error window with the capture error message.
+
+### 14.2 Still pending
+
+- Application license, installer, executable icon, and distribution signing.
+- Selector on all monitors at once (it currently opens on the cursor's monitor).
+- Choosing the output folder through the UI (currently only via `config.json`).
+- Global palette/dithering and changed-region optimization for smaller GIFs.
+- Manual validation at 125%/150%/200% scale, on a secondary monitor with a negative origin, and on
+  Windows 10 (only Windows 11 x64 with two 1920×1080 monitors at 100% has been exercised).
+- Animation quality in the presence of gradients and antialiased text, and the resulting file size.
+
+**Recommended next milestone:** validate the shortcut → selection → capture → stop → GIF flow on
+real Windows before expanding functionality.
