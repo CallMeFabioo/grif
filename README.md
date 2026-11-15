@@ -1,8 +1,56 @@
 # Grif
 
-A resident Windows 11 application: a global shortcut opens a region selector; drag to select,
-record what happens there, and stop to obtain a GIF. Built with Rust and [Rune](https://github.com/anomalyco/rune),
-Windows Graphics Capture (`windows-capture`), and the `gif` encoder. Everything runs locally.
+**Record a screen region and turn it into a GIF, directly on Windows.**
+
+Grif (GIF + Rust) stays in the system tray until you need it. Press a global shortcut,
+drag over the area you want to capture, interact with your application, and stop.
+The GIF is saved locally and opens in an animated preview, ready to copy or share.
+Use it for short bug reports, UI demonstrations, and quick how-to recordings.
+
+Built with Rust and [Rune](https://github.com/anomalyco/rune), Windows Graphics Capture
+(`windows-capture`), and the `gif` encoder. No account, upload service, or FFmpeg is required.
+
+## Features
+
+- **Select and record:** Ctrl+Alt+G opens the selector on the cursor's monitor.
+- **Keep interacting:** the recording outline does not block clicks inside the selected area.
+- **Stop or discard:** use the shortcut or Stop button to save; press Esc to cancel.
+- **Preview and share:** play the saved GIF, copy its file, open it, or show it in its folder.
+- **Configure locally:** change the shortcut, FPS, cursor capture, and duration limit from the tray.
+- **Preserve timing:** static pauses remain in the GIF, including the time before you stop.
+
+The MVP targets **Windows 11 x64**. Capture is limited to one region on one monitor per session.
+
+## Example recording
+
+![GIF recorded by Grif: a test window cycles through solid colors](docs/demo.gif)
+
+This is an actual GIF produced by Grif during a native Windows end-to-end test,
+not a mockup. The selected 480 × 320 pixel area contains a test window that changes
+color, then stays still. The 5.77-second recording preserves that final pause.
+Only the selected content appears in the GIF, without the selector or recording controls.
+The fixture source is in [`examples/fixture.rs`](examples/fixture.rs); the full
+shortcut → selection → recording → stop flow is exercised by
+[`examples/e2e.rs`](examples/e2e.rs).
+
+For a typical recording: start Grif, press **Ctrl+Alt+G**, drag around an application's
+UI, demonstrate an interaction, then press **Ctrl+Alt+G** again. Grif saves the GIF and
+opens the result window.
+
+## Build and run
+
+Install [Rust through rustup](https://rustup.rs/) and the Visual Studio Build Tools
+with **Desktop development with C++** and a Windows SDK. The repository pins its
+Rust toolchain in `rust-toolchain.toml`; Cargo downloads the pinned Rune dependencies.
+
+```powershell
+git clone https://github.com/CallMeFabioo/grif.git
+cd grif
+cargo run --release
+```
+
+The repository is private, so cloning requires access. After building, you can also
+launch `target\release\grif.exe` directly. An installer is not provided yet.
 
 ## Usage
 
@@ -51,7 +99,10 @@ grif --record-region X,Y,WIDTH,HEIGHT --seconds 3 [--output-dir FOLDER] [--fps 1
 ## Tests
 
 ```powershell
-cargo fmt --check; cargo clippy --all-targets; cargo test
+cargo fmt --check
+cargo check
+cargo clippy --all-targets
+cargo test
 ```
 
 Unit and headless (Rune) tests cover states, coordinates, timeline, queue, files,
