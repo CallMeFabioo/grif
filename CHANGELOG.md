@@ -7,6 +7,8 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-29
+
 ### Added
 
 - Application icon shared by the tray, the About window, and `grif.exe`, with version details
