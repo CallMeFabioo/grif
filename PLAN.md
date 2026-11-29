@@ -39,4 +39,20 @@ All completed and committed (see `git log`). Each has tests; the final proof is 
 - Selector on all monitors simultaneously (currently opens on the cursor's monitor).
 - Choose the output folder through the UI (currently via `config.json`).
 - Global palette/dithering and changed-region optimization for smaller GIFs.
-- Installer, executable icon, and code signing.
+- Code signing and an HTTPS update feed.
+
+## Distribution and updates
+
+Planned with Runeshot as a reference. The feed starts as a local folder; the source is isolated so
+an HTTPS feed can replace it later.
+
+14. ✅ **App identity** — code-drawn icon with a committed multi-size `assets/grif.ico`, icon and
+    version details in `grif.exe`, **About Grif** window, MIT license, third-party notices, and
+    changelog.
+15. ✅ **Windows installer** — Inno Setup per user, Start Menu/desktop/autostart options, clean
+    stop and relaunch through `grif://quit`.
+16. ✅ **Update feed** — `latest.json`, strict SemVer, SHA-256, tray/About offer, silent install,
+    and an outcome note for the relaunched build.
+17. ✅ **Release tooling** — `scripts/bump-version.ps1` (Cargo.toml, Cargo.lock, changelog, commit
+    and tag) and `scripts/package-windows.ps1` (build, installer, feed, checksums). Signing is
+    deferred and documented.

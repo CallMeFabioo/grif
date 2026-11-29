@@ -18,6 +18,8 @@ Built with Rust and [Rune](https://github.com/anomalyco/rune), Windows Graphics 
 - **Preview and share:** play the saved GIF, copy its file, open it, or show it in its folder.
 - **Configure locally:** change the shortcut, FPS, cursor capture, and duration limit from the tray.
 - **Preserve timing:** static pauses remain in the GIF, including the time before you stop.
+- **Identify the build:** **About Grif…** in the tray shows the version, shortcut, configuration
+  file, and GIF folder, with a copyable summary for bug reports.
 
 The MVP targets **Windows 11 x64**. Capture is limited to one region on one monitor per session.
 
@@ -50,7 +52,30 @@ cargo run --release
 ```
 
 The repository is private, so cloning requires access. After building, you can also
-launch `target\release\grif.exe` directly. An installer is not provided yet.
+launch `target\release\grif.exe` directly.
+
+## Installing on Windows
+
+Packaging produces a per-user installer in `dist\`:
+
+- **Installer (`Grif-<version>-windows-x64-setup.exe`):** installs to
+  `%LOCALAPPDATA%\Programs\Grif` without administrator rights. It creates a Start Menu shortcut;
+  desktop and autostart shortcuts are optional tasks. Settings stay in `%APPDATA%\Grif` and GIFs in
+  `%USERPROFILE%\Videos\Grif`; uninstalling keeps both.
+- The executables are not digitally signed. On first launch, Windows SmartScreen may ask you to
+  confirm with **More info > Run anyway**.
+
+Build the installer (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php),
+`winget install JRSoftware.InnoSetup`):
+
+```powershell
+.\scripts\bump-version.ps1 patch -Commit -Tag   # optional: next release and git tag
+.\scripts\package-windows.ps1 -Notes "What changed in this release"
+```
+
+The script builds the release, verifies the version embedded in `grif.exe`, runs Inno Setup, and
+writes `dist\Grif-<version>-windows-x64-setup.exe` with `SHA256SUMS.txt`. Unless `-NoPublish` is
+given, it also publishes the setup and `latest.json` to `dist\updates`, the feed the updater reads.
 
 ## Usage
 
@@ -58,7 +83,7 @@ launch `target\release\grif.exe` directly. An installer is not provided yet.
 cargo run --release
 ```
 
-1. The app stays in the system tray (red icon). Default shortcut: **Ctrl+Alt+G**.
+1. The app stays in the system tray (Grif icon). Default shortcut: **Ctrl+Alt+G**.
 2. Press the shortcut with the cursor on the desired monitor: the screen dims slightly while live content remains visible.
 3. Drag to select the area (Esc cancels). Recording starts when you release.
 4. While recording, the red area outline and **■ Stop** button remain on screen but outside the GIF;
@@ -72,8 +97,33 @@ without overwriting. Settings (shortcut, FPS, cursor, maximum duration) are avai
 → **Settings…** and saved in `%APPDATA%\Grif\config.json`.
 
 Configuration keys are `shortcut`, `fps`, `cursor`, `output_dir`, `max_duration_secs`,
-`max_width`, and `max_height`. Only the current Grif names and paths are supported;
-there are no legacy configuration fallbacks or command-line aliases.
+`max_width`, `max_height`, `check_for_updates`, and `update_source`. Only the current Grif names
+and paths are supported; there are no legacy configuration fallbacks or command-line aliases.
+
+## Updates
+
+An installed release copy checks its update feed five seconds after starting and then every
+minute. When the feed offers a strictly newer version, the tray gains **Update to `<version>`…**
+and **About Grif…** shows the version, the release notes, and an **Install** button. Installing
+copies the setup out of the feed, verifies its size and SHA-256, runs it silently, and Grif closes
+and reopens on the new version. A failed install leaves the current copy running and opens About
+with the installer log path.
+
+The feed is a folder with `latest.json` and the installer. `scripts/package-windows.ps1` builds it
+in `dist\updates`; the packaging script bakes that folder into the executable. To use another
+folder (or a synced folder on another machine), set `update_source` in `config.json`:
+
+```json
+{
+  "check_for_updates": true,
+  "update_source": "C:\\Users\\you\\Grif-updates"
+}
+```
+
+Development builds (`cargo build`) and copies without the Inno uninstaller (`unins000.exe`) never
+check for updates. Set `check_for_updates` to `false` to turn off automatic checks in an installed
+copy; **Check now** in About still works. The update feed is trusted by location: SHA-256 detects a
+corrupt or truncated installer, not a feed that was tampered with.
 
 Recording without the interface, useful for diagnostics:
 
@@ -92,9 +142,12 @@ grif --record-region X,Y,WIDTH,HEIGHT --seconds 3 [--output-dir FOLDER] [--fps 1
 | `encoder` | GIF worker (NeuQuant per frame) |
 | `output` | Temporary `.part` file, unique name without overwriting, orphan cleanup |
 | `capture` | WGC by `HMONITOR`, cropping in the callback, stop by clock (QPC) rather than a new frame |
-| `ui/*` | Selector, indicator (overlay excluded from capture), result with animated preview, and settings |
+| `ui/*` | Selector, indicator (overlay excluded from capture), result with animated preview, settings, and About |
 | `ui/kit` | [Hex](https://github.com/anomalyco/hex)-style components using `rune-kit` and the OpenCode theme |
-| `app` | Controller: executes session effects, shortcut, tray, and windows |
+| `icon` | App icon drawn in code; multi-size `.ico` for the executable and installer |
+| `version` | Build version, packaged/development label, and Rune revision |
+| `update` | Update feed manifest, strict SemVer, SHA-256, silent install, and outcome note |
+| `app` | Controller: executes session effects, shortcut, tray, windows, and update checks |
 
 ## Tests
 
@@ -108,10 +161,18 @@ cargo test
 Unit and headless (Rune) tests cover states, coordinates, timeline, queue, files,
 encoder (by decoding the generated GIF), and window interactions.
 
-Visual review using Rune's real renderer (settings, result, error; also supports `--theme light`):
+Visual review using Rune's real renderer (settings, About, result, error; also supports `--theme light`):
 
 ```powershell
-$env:GRIF_SNAP="result"; cargo run --example snap -- --snap proof/ui/result.png
+$env:GRIF_SNAP="about"; cargo run --example snap -- --snap proof/ui/about.png
+```
+
+The tray and About icons are drawn in `src/icon.rs`; the same drawing generates the committed
+`assets/grif.ico`, which `build.rs` embeds in the executable with the version details. After
+changing the drawing, regenerate the `.ico` and rerun the tests:
+
+```powershell
+$env:GRIF_WRITE_ICO="1"; cargo test icon
 ```
 
 ### End-to-end test on real Windows
@@ -133,3 +194,12 @@ absence of unexpected pixels. The report is written to `proof/e2e/REPORT.md` (no
 - Indicator exclusion depends on `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004+), which is not a
   security boundary.
 - "Copy file" copies the file; pasting it as an animated GIF depends on the destination app.
+- The update feed is a folder; another machine needs `update_source` to point at a folder it can
+  reach. An HTTPS feed and manifest signing are not implemented.
+- The installer is not digitally signed, so SmartScreen may ask for confirmation on first launch.
+
+## License
+
+Grif is distributed under the MIT License (see [LICENSE](LICENSE)). Third-party components are
+listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+

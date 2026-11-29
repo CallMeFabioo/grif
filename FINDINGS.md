@@ -492,13 +492,21 @@ settled most of them; the remaining open ones are listed at the end.
 - **Start behavior**: no countdown and no confirmation step — recording begins as soon as the mouse
   is released and the selector is hidden.
 - **Animated preview**: shipped in the MVP, in the result window.
+- **Application identity**: the icon is drawn in code (`src/icon.rs`) and generated as a multi-size
+  `assets/grif.ico`, embedded with version details in `grif.exe`; the tray's **About Grif…** window
+  shows the version, shortcut, configuration file, and GIF folder.
+- **Installer**: a per-user Inno Setup package installs to `%LOCALAPPDATA%\Programs\Grif` without
+  administrator rights; `grif://quit` closes a running copy before its files are replaced.
+- **Updates**: installed release copies read `latest.json` from the feed baked in at build time
+  (or `update_source`), verify the installer's size and SHA-256, and run it silently; the new copy
+  reads `update-pending` and reports the outcome in About Grif.
 - **Policy at the limits**: reaching the duration limit stops the recording and publishes the GIF
   normally, so nothing recorded is lost. Losing the monitor during capture fails the session and
   shows the error window with the capture error message.
 
 ### 14.2 Still pending
 
-- Application license, installer, executable icon, and distribution signing.
+- Application distribution to other machines, an HTTPS feed, and signing.
 - Selector on all monitors at once (it currently opens on the cursor's monitor).
 - Choosing the output folder through the UI (currently only via `config.json`).
 - Global palette/dithering and changed-region optimization for smaller GIFs.
@@ -506,5 +514,5 @@ settled most of them; the remaining open ones are listed at the end.
   Windows 10 (only Windows 11 x64 with two 1920×1080 monitors at 100% has been exercised).
 - Animation quality in the presence of gradients and antialiased text, and the resulting file size.
 
-**Recommended next milestone:** validate the shortcut → selection → capture → stop → GIF flow on
-real Windows before expanding functionality.
+**Recommended next milestone:** code signing and an HTTPS update feed, followed by manual
+validation at other display scales and on Windows 10.
