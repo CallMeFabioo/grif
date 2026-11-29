@@ -1,5 +1,6 @@
-//! Renders the settings and result windows for visual review with the real Rune
-//! renderer (`--snap FILE.png`). Select the window with `GRIF_SNAP=settings|result|failed`.
+//! Renders the settings, About, and result windows for visual review with the real Rune
+//! renderer (`--snap FILE.png`). Select the window with
+//! `GRIF_SNAP=settings|about|about-update|result|failed`.
 //!
 //! ```powershell
 //! $env:GRIF_SNAP="result"; cargo run --example snap -- --snap proof/ui/result.png
@@ -9,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use grif::settings::Settings;
+use grif::ui::about::{self, About};
 use grif::ui::kit;
 use grif::ui::preview::GifInfo;
 use grif::ui::result::{self, Outcome, PreviewState, ResultUi};
@@ -66,9 +68,42 @@ fn result_state(failed: bool) -> ResultUi {
     s
 }
 
+fn about_state() -> About {
+    About::new(
+        &Settings {
+            output_dir: PathBuf::from(r"C:\Users\you\Videos\Grif"),
+            ..Default::default()
+        },
+        PathBuf::from(r"C:\Users\you\AppData\Roaming\Grif\config.json"),
+    )
+}
+
+/// An About window with a release on offer, for the update layout.
+fn about_update_state() -> About {
+    let mut about = about_state();
+    about.set_update(grif::update::Release {
+        version: "0.1.1".parse().expect("sample version"),
+        installer: "Grif-0.1.1-windows-x64-setup.exe".into(),
+        size: 11_375_294,
+        sha256: "0".repeat(64),
+        notes: "Faster startup and a new icon".into(),
+    });
+    about
+}
+
 fn main() {
     let which = std::env::var("GRIF_SNAP").unwrap_or_else(|_| "settings".into());
     match which.as_str() {
+        "about" => rune::run(AppSpec {
+            fonts: kit::FONTS,
+            families: kit::FAMILIES,
+            ..AppSpec::new("Grif — About", about::SIZE, about_state, about::view)
+        }),
+        "about-update" => rune::run(AppSpec {
+            fonts: kit::FONTS,
+            families: kit::FAMILIES,
+            ..AppSpec::new("Grif — About", about::SIZE, about_update_state, about::view)
+        }),
         "result" | "failed" => {
             let failed = which == "failed";
             let size = if failed {

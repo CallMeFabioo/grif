@@ -4,6 +4,7 @@
 //! Runs on the UI thread; anything blocking (start/stop capture, finalize the GIF)
 //! goes to dedicated threads, which respond via `AppHandle::update` carrying the `SessionId`.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,17 +16,23 @@ use rune::{
 };
 
 use crate::capture::{CaptureOptions, Recording, local_stamp, monitor_at, monitor_geometry};
-use crate::session::{Effect, Event, Session, SessionId, Target};
+use crate::session::{Effect, Event, Phase, Session, SessionId, Target};
 use crate::settings::{Settings, config_path};
+use crate::ui::about::{self, About, Status};
 use crate::ui::indicator::{self, Indicator};
 use crate::ui::kit;
 use crate::ui::preview;
 use crate::ui::result::{self, Outcome, PreviewState, ResultUi, ShellAction};
 use crate::ui::selector::{self, Selector, Sink};
 use crate::ui::settings_ui::{self, SettingsUi};
+use crate::update::{self, Release};
 
 /// Waits after hiding the selector before capturing, so the compositor removes it from the screen.
 const HIDE_GRACE: Duration = Duration::from_millis(150);
+
+/// The link the installer opens with `grif.exe` before replacing the files: the resident copy
+/// closes as if from the tray, dropping any recording and its temporary file.
+pub const QUIT_LINK: &str = "grif://quit";
 
 pub struct Ctl {
     session: Session,
@@ -41,10 +48,20 @@ pub struct Ctl {
     /// Stops the current preview thread.
     preview_stop: Option<Arc<AtomicBool>>,
     settings_window: AppHandle<SettingsUi>,
+    about_window: AppHandle<About>,
     hotkey: Hotkey,
     /// Global Esc, registered only while the indicator is on screen.
     escape: Option<ShortcutId>,
-    _tray: Option<Tray>,
+    /// The newer build the feed offers, with the folder it came from.
+    update: Option<AvailableUpdate>,
+    installing_update: bool,
+    tray: Option<Tray>,
+}
+
+#[derive(Clone)]
+struct AvailableUpdate {
+    source: PathBuf,
+    release: Release,
 }
 
 /// Runtime registration of the global shortcut, shared with the settings window.
@@ -340,26 +357,258 @@ impl Ctl {
             eprintln!("ERROR {e}");
         }
         self.settings = settings;
+        let current = self.settings.clone();
+        self.about_window
+            .update(move |a: &mut About, _| a.set_settings(&current));
+        self.refresh_tray();
+    }
+
+    fn open_about(&mut self) {
+        self.about_window
+            .update(|a: &mut About, _| a.copied = false);
+        self.about_window.open();
+    }
+
+    /// The tray's menu and tooltip as the shortcut and the update now are.
+    fn refresh_tray(&self) {
+        let Some(tray) = &self.tray else { return };
+        let release = self.update.as_ref().map(|update| &update.release);
+        tray.set_menu(tray_menu(&self.settings.shortcut, release));
+        tray.set_tooltip(tray_tooltip(&self.settings.shortcut, release));
+    }
+
+    /// The feed has a newer build: kept, offered in the tray and About, and logged once.
+    fn offer_update(&mut self, source: PathBuf, release: Release) {
+        if self.installing_update {
+            return;
+        }
+        if self
+            .update
+            .as_ref()
+            .is_some_and(|current| current.release == release)
+        {
+            return;
+        }
+        eprintln!("update: {} is available", release.label());
+        let shown = release.clone();
+        self.about_window
+            .update(move |a: &mut About, _| a.set_update(shown));
+        self.update = Some(AvailableUpdate { source, release });
+        self.refresh_tray();
+    }
+
+    fn note_up_to_date(&mut self) {
+        if self.installing_update {
+            return;
+        }
+        if self.update.take().is_some() {
+            self.refresh_tray();
+        }
+        self.about_window
+            .update(|a: &mut About, _| a.set_status(Status::UpToDate));
+    }
+
+    fn update_check_failed(&mut self, message: String) {
+        eprintln!("update: {message}");
+        self.about_window
+            .update(move |a: &mut About, _| a.set_status(Status::Failed(message)));
+    }
+
+    /// The About window's "Check now", off the UI thread.
+    fn check_updates(&mut self) {
+        if self.installing_update {
+            return;
+        }
+        let Some(source) = update::source(&self.settings) else {
+            self.about_window.update(|a: &mut About, _| {
+                a.set_status(Status::Unavailable(
+                    "No update source is configured.".into(),
+                ))
+            });
+            return;
+        };
+        self.about_window
+            .update(|a: &mut About, _| a.set_status(Status::Checking));
+        let me = self.me.clone();
+        std::thread::spawn(move || match update::check(&source) {
+            Ok(Some(release)) => {
+                let shown = release.clone();
+                let source_for = source.clone();
+                me.update(move |c: &mut Ctl, _| {
+                    // A manual check with the same release already offered must still leave the
+                    // About line on "available", not on "checking".
+                    c.about_window
+                        .update(move |a: &mut About, _| a.set_update(shown));
+                    c.offer_update(source_for, release);
+                });
+            }
+            Ok(None) => me.update(|c: &mut Ctl, _| c.note_up_to_date()),
+            Err(e) => me.update(move |c: &mut Ctl, _| c.update_check_failed(e)),
+        });
+    }
+
+    /// The About window's "Install": copy, verify and run the setup. It asks this process to
+    /// close through `grif://quit`; the new copy reads the note this one leaves.
+    fn install_update(&mut self) {
+        if self.installing_update {
+            return;
+        }
+        let Some(AvailableUpdate { source, release }) = self.update.clone() else {
+            return;
+        };
+        if !matches!(
+            self.session.phase,
+            Phase::Idle | Phase::Done { .. } | Phase::Error { .. }
+        ) {
+            self.about_window.update(|a: &mut About, _| {
+                a.set_status(Status::Failed(
+                    "Finish the current recording before updating.".into(),
+                ))
+            });
+            return;
+        }
+        self.installing_update = true;
+        let total = release.size;
+        self.about_window.update(move |a: &mut About, _| {
+            a.set_stage(update::Stage::Downloading { done: 0, total })
+        });
+        let me = self.me.clone();
+        let about = self.about_window.clone();
+        let label = release.label();
+        std::thread::spawn(move || {
+            let progress = about.clone();
+            let result = update::install_with(&source, &release, move |stage| {
+                let stage = stage.clone();
+                progress.update(move |a: &mut About, _| a.set_stage(stage.clone()));
+            });
+            match result {
+                Ok(()) => {
+                    // Waiting for the installer. Should it never ask, say so and stay.
+                    std::thread::sleep(Duration::from_secs(90));
+                    let log = update::work_dir().join("setup.log");
+                    me.update(move |c: &mut Ctl, _| {
+                        c.update_failed(
+                            label,
+                            format!("The installer did not finish; see {}", log.display()),
+                        )
+                    });
+                }
+                Err(e) => me.update(move |c: &mut Ctl, _| c.update_failed(label, e)),
+            }
+        });
+    }
+
+    fn update_failed(&mut self, label: String, message: String) {
+        eprintln!("update {label}: {message}");
+        self.installing_update = false;
+        self.about_window
+            .update(move |a: &mut About, _| a.set_status(Status::Failed(message)));
+    }
+
+    /// What the update that started this process left to say.
+    fn show_update_outcome(&mut self) {
+        let Some(outcome) = update::take_outcome() else {
+            return;
+        };
+        let failed = matches!(outcome, update::Outcome::Failed { .. });
+        match &outcome {
+            update::Outcome::Done { label, .. } => eprintln!("update: now {label}"),
+            update::Outcome::Failed { label, log } => {
+                eprintln!("update {label} failed; see {log}")
+            }
+        }
+        self.about_window
+            .update(move |a: &mut About, _| a.set_outcome(outcome));
+        if failed {
+            self.about_window.open();
+        }
     }
 }
 
 fn tray_icon() -> TrayIcon {
-    let n = 32u32;
-    let mut px = vec![0u8; (n * n * 4) as usize];
-    for y in 0..n {
-        for x in 0..n {
-            let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
-            let d = (dx * dx + dy * dy).sqrt();
-            let i = ((y * n + x) * 4) as usize;
-            if d < 14.0 {
-                px[i..i + 4].copy_from_slice(&[235, 50, 50, 255]);
-            }
-            if d < 6.0 {
-                px[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
-            }
-        }
-    }
+    let (n, px) = crate::icon::app_icon(32);
     TrayIcon::rgba(n, n, px)
+}
+
+/// A link handed over by a later launch (`rune::single_instance`). The installer's
+/// `grif://quit` closes this copy before replacing the files; an active recording is dropped,
+/// which stops capture and removes its temporary file.
+fn on_link(_: &mut Ctl, url: &str, tx: &mut rune::Tx) {
+    if url.trim_end_matches('/') == QUIT_LINK {
+        eprintln!("closing for the installer");
+        tx.quit();
+    }
+}
+
+/// The tray menu, with the update item when the feed offers one.
+fn tray_menu(shortcut: &str, release: Option<&Release>) -> Vec<TrayItem> {
+    let mut items = vec![TrayItem::action(
+        "record",
+        format!("Record region ({shortcut})"),
+    )];
+    if let Some(release) = release {
+        items.push(TrayItem::action(
+            "update",
+            format!("Update to {}…", release.label()),
+        ));
+    }
+    items.extend([
+        TrayItem::action("output-folder", "Open GIF folder"),
+        TrayItem::action("config", "Settings…"),
+        TrayItem::action("about", "About Grif…"),
+        TrayItem::Separator,
+        TrayItem::action("quit", "Quit"),
+    ]);
+    items
+}
+
+fn tray_tooltip(shortcut: &str, release: Option<&Release>) -> String {
+    match release {
+        Some(release) => format!("Grif — {shortcut} · update {} available", release.label()),
+        None => format!("Grif — {shortcut}"),
+    }
+}
+
+/// How often the update feed is read. It is a folder on this computer, so reading is cheap.
+const UPDATE_EVERY: Duration = Duration::from_secs(60);
+
+/// Reads the update feed a few seconds after the start, then every [`UPDATE_EVERY`], while
+/// `check_for_updates` is on. Development builds and copies without the installer don't look.
+fn watch_updates(me: AppHandle<Ctl>) {
+    if let Some(why) = update::unavailable() {
+        eprintln!("update: off ({why})");
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        let mut last_error = String::new();
+        loop {
+            let (settings, _) = Settings::load_or_create(&config_path());
+            if settings.check_for_updates
+                && let Some(source) = update::source(&settings)
+            {
+                match update::check(&source) {
+                    Ok(Some(release)) => {
+                        last_error.clear();
+                        let source_for = source.clone();
+                        me.update(move |c: &mut Ctl, _| c.offer_update(source_for, release));
+                    }
+                    Ok(None) => {
+                        last_error.clear();
+                        me.update(|c: &mut Ctl, _| c.note_up_to_date());
+                    }
+                    // Said once, not every minute (the feed's folder may be gone for a while).
+                    Err(e) => {
+                        if e != last_error {
+                            eprintln!("update: {e}");
+                            last_error = e;
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(UPDATE_EVERY);
+        }
+    });
 }
 
 fn run_shell(action: ShellAction) {
@@ -373,6 +622,12 @@ fn run_shell(action: ShellAction) {
 pub fn run() {
     crate::platform::enable_dpi_awareness();
     if !rune::single_instance("grif") {
+        return;
+    }
+    // A launch that only asks the running copy to quit has nothing to do here: the link above
+    // already reached it, or no Grif was running. Without this, the installer would start a new
+    // tray process just to close it.
+    if std::env::args().any(|arg| arg == QUIT_LINK) {
         return;
     }
     let (settings, settings_error) = Settings::load_or_create(&config_path());
@@ -389,7 +644,8 @@ pub fn run() {
     ))
     .windowless()
     // Required for unmodified Esc during recording.
-    .allow_unmodified_shortcuts();
+    .allow_unmodified_shortcuts()
+    .on_open_url(on_link);
     let me = app.handle();
     let hotkey = Hotkey {
         me: me.clone(),
@@ -525,18 +781,38 @@ pub fn run() {
     );
     let tray_settings = settings_window.clone();
 
+    let check_handle = me.clone();
+    let install_handle = me.clone();
+    let about_state = About::new(&settings, config_path()).with_actions(
+        Arc::new(move || check_handle.update(|c: &mut Ctl, _| c.check_updates())),
+        Arc::new(move || install_handle.update(|c: &mut Ctl, _| c.install_update())),
+    );
+    let (about_window, _) = app.window(
+        WindowSpec::new(
+            "about",
+            AppSpec {
+                on_key: Some(about::on_key),
+                min_size: Some(about::SIZE),
+                fonts: kit::FONTS,
+                families: kit::FAMILIES,
+                ..AppSpec::new("Grif — About", about::SIZE, || unreachable!(), about::view)
+            },
+        )
+        .state(about_state)
+        .options(WindowOptions {
+            visible: false,
+            resizable: false,
+            min_size: Some(about::SIZE),
+            max_size: Some(about::SIZE),
+            ..Default::default()
+        }),
+    );
     let tray_handle = me.clone();
     let folder = settings.output_dir.clone();
     let tray = Tray::new(
         TraySpec::new("grif", "Grif", tray_icon())
-            .tooltip(format!("Grif — {}", settings.shortcut))
-            .menu(vec![
-                TrayItem::action("record", format!("Record region ({})", settings.shortcut)),
-                TrayItem::action("output-folder", "Open GIF folder"),
-                TrayItem::action("config", "Settings…"),
-                TrayItem::Separator,
-                TrayItem::action("quit", "Quit"),
-            ]),
+            .tooltip(tray_tooltip(&settings.shortcut, None))
+            .menu(tray_menu(&settings.shortcut, None)),
         move |event| match event {
             TrayEvent::Activate { .. } => {
                 tray_handle.update(|c: &mut Ctl, _| c.dispatch(Event::Hotkey))
@@ -549,6 +825,12 @@ pub fn run() {
                 crate::platform::open_path(&folder);
             }
             TrayEvent::Menu(id) if id == "config" => tray_settings.open(),
+            TrayEvent::Menu(id) if id == "update" => {
+                tray_handle.update(|c: &mut Ctl, _| c.open_about())
+            }
+            TrayEvent::Menu(id) if id == "about" => {
+                tray_handle.update(|c: &mut Ctl, _| c.open_about())
+            }
             TrayEvent::Menu(id) if id == "quit" => tray_handle.quit(),
             _ => {}
         },
@@ -569,12 +851,16 @@ pub fn run() {
         preview: preview_pixels,
         preview_stop: None,
         settings_window,
+        about_window,
         hotkey,
         escape: None,
-        _tray: tray,
+        update: None,
+        installing_update: false,
+        tray,
     });
 
     let open_settings = std::env::args().any(|a| a == "--settings");
+    let open_about = std::env::args().any(|a| a == "--about");
     // After the host exists: register the shortcut and report configuration errors.
     let checker = me.clone();
     std::thread::spawn(move || {
@@ -587,7 +873,12 @@ pub fn run() {
             if open_settings {
                 c.settings_window.open();
             }
+            if open_about {
+                c.open_about();
+            }
+            c.show_update_outcome();
         });
     });
+    watch_updates(me.clone());
     app.run();
 }

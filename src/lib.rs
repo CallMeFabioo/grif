@@ -8,6 +8,7 @@ pub mod capture;
 pub mod cli;
 pub mod encoder;
 pub mod geometry;
+pub mod icon;
 pub mod output;
 pub mod pipeline;
 #[cfg(windows)]
@@ -16,3 +17,5 @@ pub mod session;
 pub mod settings;
 pub mod timeline;
 pub mod ui;
+pub mod update;
+pub mod version;

@@ -15,6 +15,10 @@ pub struct Settings {
     pub max_duration_secs: u32,
     pub max_width: u32,
     pub max_height: u32,
+    /// Check the update feed while the installed app runs.
+    pub check_for_updates: bool,
+    /// Folder holding `latest.json`; empty uses the feed baked in at build time.
+    pub update_source: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -27,6 +31,8 @@ impl Default for Settings {
             max_duration_secs: 60,
             max_width: 1920,
             max_height: 1200,
+            check_for_updates: true,
+            update_source: None,
         }
     }
 }
@@ -52,6 +58,13 @@ impl Settings {
         }
         if self.output_dir.as_os_str().is_empty() {
             self.output_dir = d.output_dir;
+        }
+        if self
+            .update_source
+            .as_ref()
+            .is_some_and(|source| source.as_os_str().is_empty())
+        {
+            self.update_source = None;
         }
         self
     }
@@ -145,7 +158,9 @@ mod tests {
                 "output_dir": changed.output_dir,
                 "max_duration_secs": 120,
                 "max_width": 1280,
-                "max_height": 720
+                "max_height": 720,
+                "check_for_updates": true,
+                "update_source": null
             })
         );
         assert_eq!(Settings::load_or_create(&p).0, changed);
