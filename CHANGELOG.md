@@ -7,6 +7,10 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- About Grif: the license text now aligns with the application card's text column.
+
 ## [0.1.1] - 2026-11-29
 
 ### Added

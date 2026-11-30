@@ -326,15 +326,19 @@ pub fn view(s: &About, cx: &mut Cx<About>) -> El {
         ))
         .child(el().grow(1.0))
         .child(
-            text(
-                "Grif is MIT-licensed. It uses Rune (MIT) and the Inter and IBM Plex Mono fonts (OFL).",
-            )
-            .key("license")
-            .wrap()
-            .w_full()
-            .mx(ROW_PX)
-            .font(DESCRIPTION)
-            .color(k.c.text_muted),
+            el()
+                .w_full()
+                .px(ROW_PX)
+                .child(
+                    text(
+                        "Grif is MIT-licensed. It uses Rune (MIT) and the Inter and IBM Plex Mono fonts (OFL).",
+                    )
+                    .key("license")
+                    .wrap()
+                    .w_full()
+                    .font(DESCRIPTION)
+                    .color(k.c.text_muted),
+                ),
         )
         .child(actions)
 }
@@ -394,6 +398,17 @@ mod tests {
             );
         }
         let (card, license, copy) = (rect("application"), rect("license"), rect("copy"));
+        let shortcut = rect("shortcut");
+        assert_eq!(
+            license[0],
+            shortcut[0] + ROW_PX,
+            "the license starts at the card's text column"
+        );
+        assert_eq!(
+            license[0] + license[2],
+            shortcut[0] + shortcut[2] - ROW_PX,
+            "the license ends at the card's text column"
+        );
         assert!(
             card[1] + card[3] <= license[1],
             "the card runs into the license"
