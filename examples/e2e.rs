@@ -101,10 +101,34 @@ fn move_to(x: i32, y: i32) {
     mouse(MOUSEEVENTF_MOVE);
 }
 
+// Pin each button event to the center of the requested physical pixel. Unlike
+// SetCursorPos followed by a separate button event this is a single input.
+fn drag_button((x, y): (i32, i32), button: MOUSE_EVENT_FLAGS) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+    let normalized = |point, origin, extent| unsafe {
+        let offset = point - GetSystemMetrics(origin);
+        ((f64::from(offset) + 0.5) * 65536.0 / f64::from(GetSystemMetrics(extent))) as i32
+    };
+    send(&[INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: normalized(x, SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN),
+                dy: normalized(y, SM_YVIRTUALSCREEN, SM_CYVIRTUALSCREEN),
+                dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | button,
+                ..Default::default()
+            },
+        },
+    }]);
+}
+
 fn drag(from: (i32, i32), to: (i32, i32)) {
     move_to(from.0, from.1);
     std::thread::sleep(Duration::from_millis(120));
-    mouse(MOUSEEVENTF_LEFTDOWN);
+    drag_button(from, MOUSEEVENTF_LEFTDOWN);
     std::thread::sleep(Duration::from_millis(60));
     let steps = 20;
     for i in 1..=steps {
@@ -114,7 +138,8 @@ fn drag(from: (i32, i32), to: (i32, i32)) {
         std::thread::sleep(Duration::from_millis(15));
     }
     std::thread::sleep(Duration::from_millis(60));
-    mouse(MOUSEEVENTF_LEFTUP);
+    drag_button(to, MOUSEEVENTF_LEFTUP);
+    std::thread::sleep(Duration::from_millis(60));
 }
 
 fn click(x: i32, y: i32) {
