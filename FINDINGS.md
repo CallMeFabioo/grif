@@ -524,10 +524,21 @@ settled most of them; the remaining open ones are listed at the end.
   normally, so nothing recorded is lost. Losing the monitor during capture fails the session and
   shows the error window with the capture error message.
 
+- **Updates from GitHub, signed** (implemented; publication pending): installed copies read
+  `latest.json` and `latest.json.sig` from the project's GitHub releases over HTTPS through WinHTTP
+  (system TLS and proxy, `https` only, 30 s timeouts, byte caps), at start and every six hours,
+  with a **Check for updates** switch. A manifest is read only with a valid Ed25519 signature from
+  the release key built into the app (`ed25519-compact`, MIT, no dependencies), so a feed anyone
+  else can write to cannot make Grif install something else; the manifest's size and SHA-256 then
+  bind the installer. Verified: unit tests and a tear-pbt property (any changed byte is refused,
+  seen to fail with the check disabled), and a network test that follows a GitHub asset redirect.
+  Not yet verified: an installed copy updating end to end from a published release.
+
 ### 14.2 Still pending
 
-- An HTTPS feed and signing. (Installers for other machines no longer carry a build-machine feed
-  path; see 14.1.)
+- Code signing (Authenticode) for the installer and `grif.exe`: without it SmartScreen asks on
+  the first install. The signed manifest covers updates, not the first download.
+- An end-to-end update from a published GitHub release on a clean machine.
 - Selector on all monitors at once (it currently opens on the cursor's monitor).
 - Global palette/dithering and changed-region optimization for smaller GIFs.
 - Manual validation at 125%/150%/200% scale, on a secondary monitor with a negative origin, and on
@@ -535,5 +546,6 @@ settled most of them; the remaining open ones are listed at the end.
   monitors at 100% has been exercised).
 - Animation quality in the presence of gradients and antialiased text, and the resulting file size.
 
-**Recommended next milestone:** code signing and an HTTPS update feed, followed by manual
-validation at other display scales and on Windows 10.
+**Recommended next milestone:** publish the first GitHub release and verify an installed copy
+updating from it, then code signing, followed by manual validation at other display scales and on
+Windows 10.

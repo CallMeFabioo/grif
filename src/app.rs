@@ -26,7 +26,7 @@ use crate::ui::preview;
 use crate::ui::result::{self, Outcome, PreviewState, ResultUi, ShellAction};
 use crate::ui::selector::{self, Selector, Sink};
 use crate::ui::settings_ui::{self, SettingsUi};
-use crate::update::{self, Release};
+use crate::update::{self, Feed, Release};
 
 /// Waits after hiding the selector before capturing, so the compositor removes it from the screen.
 const HIDE_GRACE: Duration = Duration::from_millis(150);
@@ -67,7 +67,7 @@ struct Shell {
 
 #[derive(Clone)]
 struct AvailableUpdate {
-    source: PathBuf,
+    source: Feed,
     release: Release,
 }
 
@@ -366,7 +366,7 @@ impl Ctl {
     }
 
     /// The feed has a newer build: kept, offered in the tray and About, and logged once.
-    fn offer_update(&mut self, source: PathBuf, release: Release) {
+    fn offer_update(&mut self, source: Feed, release: Release) {
         if self.installing_update {
             return;
         }
@@ -555,13 +555,16 @@ fn tray_tooltip(shortcut: &str, release: Option<&Release>) -> String {
     }
 }
 
-/// How often the update feed is read. It is a folder on this computer, so reading is cheap.
+/// How often the settings are reread, and a folder feed with them: reading a folder is cheap.
 const UPDATE_EVERY: Duration = Duration::from_secs(60);
 
-/// Reads the update feed a few seconds after the start, then every [`UPDATE_EVERY`], while
-/// `check_for_updates` is on. Development builds, copies without the installer and copies with
-/// no feed (none built in, no `update_source`) don't look: no thread, nothing polled. A feed set
-/// in `config.json` later is read from the next start.
+/// How often a feed on the network (GitHub by default) is read: one small request per copy.
+const WEB_UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Reads the update feed a few seconds after the start, then every [`UPDATE_EVERY`] for a folder
+/// and every [`WEB_UPDATE_EVERY`] for a URL, while `check_for_updates` is on (switching it on, or
+/// changing the feed, checks at once). Development builds and copies without the installer don't
+/// look: no thread, nothing polled.
 fn watch_updates(me: AppHandle<Ctl>, settings: &Settings) {
     if let Some(why) = update::unavailable() {
         eprintln!("update: off ({why})");
@@ -574,11 +577,27 @@ fn watch_updates(me: AppHandle<Ctl>, settings: &Settings) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(5));
         let mut last_error = String::new();
+        // The feed last read and when; None after the switch is turned off.
+        let mut last: Option<(Feed, std::time::Instant)> = None;
         loop {
             let (settings, _) = Settings::load_or_create(&config_path());
-            if settings.check_for_updates
-                && let Some(source) = update::source(&settings)
-            {
+            let feed = update::source(&settings).filter(|_| settings.check_for_updates);
+            let due = feed.as_ref().is_some_and(|feed| match &last {
+                Some((read, at)) if read == feed => {
+                    let every = if feed.is_web() {
+                        WEB_UPDATE_EVERY
+                    } else {
+                        UPDATE_EVERY
+                    };
+                    at.elapsed() >= every
+                }
+                _ => true,
+            });
+            if feed.is_none() {
+                last = None;
+            }
+            if due && let Some(source) = feed {
+                last = Some((source.clone(), std::time::Instant::now()));
                 match update::check(&source) {
                     Ok(Some(release)) => {
                         last_error.clear();
@@ -589,7 +608,7 @@ fn watch_updates(me: AppHandle<Ctl>, settings: &Settings) {
                         last_error.clear();
                         me.update(|c: &mut Ctl, _| c.note_up_to_date());
                     }
-                    // Said once, not every minute (the feed's folder may be gone for a while).
+                    // Said once, not at every check (the feed may be out of reach for a while).
                     Err(e) => {
                         if e != last_error {
                             eprintln!("update: {e}");

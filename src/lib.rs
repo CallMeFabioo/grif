@@ -10,6 +10,7 @@ pub mod controller;
 pub mod encoder;
 pub mod geometry;
 pub mod icon;
+pub mod net;
 pub mod output;
 pub mod pipeline;
 #[cfg(windows)]

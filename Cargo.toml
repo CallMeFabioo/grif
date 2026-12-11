@@ -15,8 +15,10 @@ rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "29aacb
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
+# Verifies the Ed25519 signature on the update manifest (latest.json.sig).
+ed25519-compact = { version = "2.6.1", default-features = false, features = ["std"] }
 sha2 = "0.10"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Registry"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_Networking_WinHttp"] }
 windows-capture = "2.0.1"
 
 [profile.dev]
@@ -37,6 +39,8 @@ embed-resource = "3.0.12"
 
 [dev-dependencies]
 png = "0.18"
+# Key generation for examples/release_sign.rs (the app itself only verifies).
+ed25519-compact = { version = "2.6.1", default-features = false, features = ["std", "random"] }
 # Model-based test of the session controller (examples/tear_controller.rs); tag v0.3.1.
 tear-host = { git = "https://github.com/anomalyco/tear", rev = "0ec1fd441f5b0ab795ccaf195c20804da3d31a1a" }
 # Property-based tests (geometry, update manifest); same tear revision.

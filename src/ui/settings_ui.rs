@@ -19,7 +19,7 @@ use super::kit::{self, page, section, setting_row};
 
 use crate::settings::Settings;
 
-pub const SIZE: (f32, f32) = (620.0, 560.0);
+pub const SIZE: (f32, f32) = (620.0, 640.0);
 
 pub const FPS: [u32; 4] = [10, 15, 20, 30];
 pub const MAX_SECS: [u32; 4] = [30, 60, 120, 300];
@@ -146,6 +146,11 @@ impl SettingsUi {
         self.commit();
     }
 
+    pub fn set_check_for_updates(&mut self, on: bool) {
+        self.settings.check_for_updates = on;
+        self.commit();
+    }
+
     pub fn set_max(&mut self, secs: u32) {
         self.settings.max_duration_secs = secs;
         self.commit();
@@ -221,6 +226,11 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
         .hide_label()
         .on_toggle(|s: &mut SettingsUi| s.set_start_with_windows(!s.start_with_windows))
         .build(k);
+    let updates = Switch::new(s.settings.check_for_updates)
+        .label("Check for updates")
+        .hide_label()
+        .on_toggle(|s: &mut SettingsUi| s.set_check_for_updates(!s.settings.check_for_updates))
+        .build(k);
     let autostart_note = s
         .autostart_error
         .as_deref()
@@ -282,13 +292,22 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
             k,
             "system",
             "System",
-            vec![setting_row(
-                k,
-                "row-autostart",
-                "Start with Windows",
-                Some(autostart_note),
-                el().key("autostart").child(autostart),
-            )],
+            vec![
+                setting_row(
+                    k,
+                    "row-autostart",
+                    "Start with Windows",
+                    Some(autostart_note),
+                    el().key("autostart").child(autostart),
+                ),
+                setting_row(
+                    k,
+                    "row-updates",
+                    "Check for updates",
+                    Some("Asks GitHub for a newer release every few hours"),
+                    el().key("updates").child(updates),
+                ),
+            ],
         ))
 }
 
@@ -381,6 +400,8 @@ mod tests {
             "open-output-folder",
             "row-autostart",
             "autostart",
+            "row-updates",
+            "updates",
         ] {
             let ([x, y, w, h], _) = rt.presented(key).unwrap_or_else(|| panic!("no {key}"));
             assert!(
@@ -487,6 +508,17 @@ mod tests {
             (30, false, 120)
         );
         assert_eq!(saved.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn checking_for_updates_can_be_turned_off_and_on() {
+        let (mut rt, saved, _) = setup(false);
+        assert!(rt.state.settings.check_for_updates, "on by default");
+        press(&mut rt, "updates");
+        assert!(!saved.lock().unwrap().last().unwrap().check_for_updates);
+        press(&mut rt, "updates");
+        assert!(saved.lock().unwrap().last().unwrap().check_for_updates);
+        assert_eq!(saved.lock().unwrap().len(), 2);
     }
 
     #[test]
