@@ -1,5 +1,9 @@
 # Technical investigation — Grif
 
+> **Reading guide** — Sections 1–13 preserve the original investigation, including proposals and
+> limitations at the time. For current behavior, start with [decision status](#14-decision-status),
+> [architecture](docs/architecture.md) and [test coverage](docs/testing.md).
+
 ## 1. Objective
 
 Build a Windows application in Rust with a Rune UI that allows users to:
@@ -479,10 +483,11 @@ Rune's `rust-toolchain.toml` pins **1.99.1**, with Clippy and rustfmt. An initia
 
 ## 14. Decision status
 
-The items below were open when this investigation was written. The first implementation has since
-settled most of them; the remaining open ones are listed at the end.
+### 14.1 Implemented and verified
 
-### 14.1 Settled by the first implementation
+Grif integrates Rune, Windows Graphics Capture through `windows-capture` and the `gif` encoder.
+The [native test](docs/testing.md#native-windows-end-to-end-test) exercises the complete path.
+The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) is public.
 
 - **Name**: **Grif** (GIF + Rust), chosen on November 13, 2026.
 - **Rune revision**: pinned to `29aacb688883a9712bc27175bdafd99fc6edb421` for `rune`, `rune-kit`
@@ -512,40 +517,29 @@ settled most of them; the remaining open ones are listed at the end.
   not been done.**
 - **C runtime**: `.cargo/config.toml` links the MSVC C runtime statically (`+crt-static`), so
   `grif.exe` does not import `VCRUNTIME140.dll` and needs no Visual C++ Redistributable.
-- **Updates**: installed release copies read `latest.json` from `update_source` or from a feed
-  baked in at build time, verify the installer's size and SHA-256, and run it silently; the new copy
-  reads `update-pending` and reports the outcome in About Grif. A feed is baked in only when the
-  packaging script gets `-UpdateFeed`; a default package carries no build-machine path and a copy
-  without any feed does not poll.
 - **Settings for a new user**: the first launch (no `config.json` yet) opens Settings; the GIF
   folder can be changed with Rune's native folder dialog (`native-file-dialog`, rfd on Windows);
   **Start with Windows** writes the same `HKCU\...\Run\Grif` value as the installer task.
 - **Policy at the limits**: reaching the duration limit stops the recording and publishes the GIF
   normally, so nothing recorded is lost. Losing the monitor during capture fails the session and
   shows the error window with the capture error message.
-
-- **Updates from GitHub, signed** (implemented; publication pending): installed copies read
-  `latest.json` and `latest.json.sig` from the project's GitHub releases over HTTPS through WinHTTP
-  (system TLS and proxy, `https` only, 30 s timeouts, byte caps), at start and every six hours,
-  with a **Check for updates** switch. A manifest is read only with a valid Ed25519 signature from
-  the release key built into the app (`ed25519-compact`, MIT, no dependencies), so a feed anyone
-  else can write to cannot make Grif install something else; the manifest's size and SHA-256 then
-  bind the installer. Verified: unit tests and a tear-pbt property (any changed byte is refused,
-  seen to fail with the check disabled), and a network test that follows a GitHub asset redirect.
-  Not yet verified: an installed copy updating end to end from a published release.
+- **Signed updates** ship through GitHub Releases. Installed copies check after five seconds and
+  every six hours by default. Grif verifies the Ed25519 signature before parsing the manifest,
+  then checks the downloaded installer's size and SHA-256 before launching it. The update tests
+  include a Tear property that rejects altered manifest bytes. See [configuration](docs/configuration.md)
+  for the switch, custom feed precedence and local polling interval.
+- **Upgrade evidence** covers two separate checks. Version 0.1.4 installed 0.1.5 from a local
+  folder containing the downloaded public assets. The installed 0.1.5 then queried GitHub and
+  reported that it was up to date. A direct upgrade from the public feed needs a newer release.
 
 ### 14.2 Still pending
 
-- Code signing (Authenticode) for the installer and `grif.exe`: without it SmartScreen asks on
-  the first install. The signed manifest covers updates, not the first download.
-- An end-to-end update from a published GitHub release on a clean machine.
-- Selector on all monitors at once (it currently opens on the cursor's monitor).
-- Global palette/dithering and changed-region optimization for smaller GIFs.
-- Manual validation at 125%/150%/200% scale, on a secondary monitor with a negative origin, and on
-  Windows 10 2004+, which the installer now accepts (only Windows 11 x64 with two 1920×1080
-  monitors at 100% has been exercised).
-- Animation quality in the presence of gradients and antialiased text, and the resulting file size.
+- Authenticode signing for setup and `grif.exe`. SmartScreen may warn on the first download.
+- A complete upgrade from GitHub on a clean machine, including relaunch and preserved settings.
+- Manual validation at 125%, 150% and 200%, with a secondary display at a negative origin, and on
+  Windows 10 x64 version 2004 or later. Native evidence so far covers Windows 11 x64 with two
+  1920 × 1080 displays at 100%. A primary-only diagnostic ran with both displays connected.
+- Comparing GIF quality and file size on gradients and antialiased text.
 
-**Recommended next milestone:** publish the first GitHub release and verify an installed copy
-updating from it, then code signing, followed by manual validation at other display scales and on
-Windows 10.
+See the [roadmap](PLAN.md) for possible improvements and [release procedure](docs/releasing.md)
+for the checks to repeat on each candidate.

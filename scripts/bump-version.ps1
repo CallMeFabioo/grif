@@ -7,7 +7,7 @@
   explicit MAJOR.MINOR.PATCH version. Syncs Cargo.lock and moves the [Unreleased] section in
   CHANGELOG.md under the new version heading with today's date.
 
-  The end-to-end test on real Windows is the release gate (README, "Which test a change needs"):
+  The end-to-end test on real Windows is the release gate (docs/testing.md, "Test matrix").
   run `target\debug\examples\e2e.exe --release` before tagging or packaging. This script does not
   run it, since it takes over the mouse and keyboard, but it warns when proof\e2e\REPORT.md is
   missing, failed, or came from a debug build.

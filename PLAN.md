@@ -1,58 +1,38 @@
-# Implementation plan — Grif
+# Grif roadmap
 
-Each step is a small commit that builds and passes the tests (`cargo fmt --check`, `cargo check`, `cargo test`).
-Based on `AGENTS.md` and `FINDINGS.md`.
+Grif records one region on one Windows monitor and saves a GIF locally. The first recording
+workflow and Windows distribution are complete. See the [changelog](CHANGELOG.md) for individual
+releases and [technical findings](FINDINGS.md#14-decision-status) for evidence and open questions.
 
-## Adopted defaults (may change later)
+## Shipped
 
-| Topic | Default |
+| Milestone | What works |
 | --- | --- |
-| Shortcut | `ctrl+alt+g` (starts selection; stops while recording) |
-| FPS | 15 |
-| Limits | 60 s duration, maximum region 1920×1200 physical pixels, queue of 8 frames / 64 MiB |
-| Output folder | `%USERPROFILE%\Videos\Grif` |
-| Name | `grif-YYYYMMDD-HHMMSS.gif`, with `-2`, `-3`… suffix if it already exists |
-| Start | immediately after releasing the mouse and hiding the selector (no countdown) |
-| Cursor | included by default |
-| Configuration | `%APPDATA%\Grif\config.json` |
+| Selection | A global shortcut opens the selector on the pointer's monitor. Drag to start or press Esc to cancel. |
+| Recording | Windows Graphics Capture supplies cropped frames. A click-through outline and timer show the recording area and let you stop. |
+| GIF output | The encoder preserves pauses, limits queued memory and publishes a unique file after finalization. |
+| Preview and sharing | The result window plays the GIF, shows its dimensions, duration and size, and lets you copy, open or locate the file. |
+| Settings | Users can change the shortcut, frame rate, cursor capture, duration and folder, start Grif at sign-in and control update checks. |
+| Distribution | Per-user x64 setup, About window and public GitHub Releases with Ed25519-signed update manifests. |
+| Validation | Windows CI runs Rust checks, Tear models and a release build. The local native suite exercises the desktop from shortcut to decoded GIF. |
 
-## Steps
+## Validation still needed
 
-All completed and committed (see `git log`). Each has tests; the final proof is step 13.
+- On the next release, upgrade a previous GitHub-enabled installation directly from the public
+  feed. Confirm the offer, download, installation, relaunch and preserved settings.
+- Exercise display scales of 125%, 150% and 200%, mixed DPI and a secondary display with a negative
+  origin. Record results separately from simulated geometry tests.
+- Test Windows 10 x64 starting at version 2004 before claiming support. Check the system capture
+  border as well as Grif's own controls.
 
-1. ✅ **Skeleton** — `git init`, `Cargo.toml` with Rune pinned to revision `29aacb6…`, toolchain 1.99.1, minimal window.
-2. ✅ **Geometry** — typed coordinate spaces (logical, physical desktop, physical monitor), drag normalization, bounds clipping, empty-area rejection. Tests.
-3. ✅ **Session state machine** — `Phase` enum (idle, selecting, starting, recording, finishing, done, error), `step(event) -> effects`, session identity. Transition and late-event tests.
-4. ✅ **Timeline** — timestamps → centisecond durations without accumulated error, pending frame, duration until stop. Tests.
-5. ✅ **Output** — unique names, temporary file, publication without overwriting, cleanup. File failure tests.
-6. ✅ **GIF encoder** — worker with bounded queue (frames and bytes), quantization, temporary-file writing. Test decodes the generated GIF and checks size, colors, and duration.
-7. ✅ **Windows capture** — `windows-capture` by `HMONITOR`, cropping before leaving the callback, owned timestamped frames, external stop independent of new frames. `--record-region` CLI mode for testing without the UI.
-8. ✅ **Selector** — focused, borderless, topmost Rune window covering the monitor; drag, mask, dimensions, Esc. Headless tests.
-9. ✅ **Recording indicator** — non-activatable overlay excluded from capture, with elapsed time and Stop button.
-10. ✅ **Controller + shortcut + tray** — integrates everything: global shortcut, tray menu, one session at a time.
-11. ✅ **Result** — window with Open, Open folder, Copy file.
-12. ✅ **Persistent settings** — JSON; shortcut, FPS, cursor, folder.
-13. ✅ **End-to-end proof** — harness opens a fixture window with a known pattern, sends shortcut and drag via `SendInput`, stops recording, and verifies the GIF (dimensions, colors, duration, absence of controls).
+## Possible improvements
 
-## Outside the MVP / next steps
+These are open proposals with no assigned release.
 
-- Selector on all monitors simultaneously (currently opens on the cursor's monitor).
-- ✅ Choose the output folder through the UI (Settings → GIF folder → **Change…**).
-- Global palette/dithering and changed-region optimization for smaller GIFs.
-- Code signing and an HTTPS update feed.
+- Sign the installer and executable with Authenticode.
+- Compare file size and visual quality on gradients and antialiased text before changing palette
+  selection, dithering or changed-region encoding.
+- Explore showing a selector on each display while still recording one region on one monitor.
 
-## Distribution and updates
-
-Planned with Runeshot as a reference. The feed starts as a local folder; the source is isolated so
-an HTTPS feed can replace it later.
-
-14. ✅ **App identity** — code-drawn icon with a committed multi-size `assets/grif.ico`, icon and
-    version details in `grif.exe`, **About Grif** window, MIT license, third-party notices, and
-    changelog.
-15. ✅ **Windows installer** — Inno Setup per user, Start Menu/desktop/autostart options, clean
-    stop and relaunch through `grif://quit`.
-16. ✅ **Update feed** — `latest.json`, strict SemVer, SHA-256, tray/About offer, silent install,
-    and an outcome note for the relaunched build.
-17. ✅ **Release tooling** — `scripts/bump-version.ps1` (Cargo.toml, Cargo.lock, changelog, commit
-    and tag) and `scripts/package-windows.ps1` (build, installer, feed, checksums). Signing is
-    deferred and documented.
+See [Testing](docs/testing.md) for acceptance criteria and [Releasing](docs/releasing.md)
+for the steps to publish a candidate.

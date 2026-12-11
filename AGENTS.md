@@ -1,19 +1,32 @@
 # Grif
 
-Windows desktop application: a customizable global shortcut opens a screen-region selector; the user selects an area, records interactions, and stops to obtain a GIF.
+Grif (GIF + Rust) records one region on one Windows monitor and saves a local animated GIF.
+The app ships as a per-user installer through [GitHub Releases](https://github.com/CallMeFabioo/grif/releases).
 
-## Project status
+## Before editing
 
-- MVP implemented (see `README.md` and `PLAN.md`). Tests: `cargo test`; proof on real Windows: `examples/e2e.rs`.
-- Read `FINDINGS.md` before implementing. It distinguishes capabilities verified in code, architecture proposals, and pending validations.
-- Application name: `Grif` (GIF + Rust).
+Read [FINDINGS.md](FINDINGS.md) before implementing. Sections 1–13 record the original investigation.
+Section 14 tracks decisions and gaps in validation. Check current behavior in the source.
+See [README.md](README.md) for the user workflow and [PLAN.md](PLAN.md) for scope.
+
+| Task | Start with | Where to check the change |
+| --- | --- | --- |
+| Capture on Windows | `src/capture.rs`, `src/platform.rs` | [Architecture](docs/architecture.md), `examples/e2e.rs` |
+| Selection, DPI and overlays | `src/geometry.rs`, `src/ui/selector.rs`, `src/ui/indicator.rs` | Module tests and native tests on both displays |
+| Recording lifecycle | `src/session.rs`, `src/controller.rs`, `src/app.rs` | `examples/tear_controller.rs` |
+| Timing, GIF output and cleanup | `src/pipeline.rs`, `src/timeline.rs`, `src/encoder.rs`, `src/output.rs` | `examples/tear_pipeline.rs` and native capture |
+| Tray, windows and preview | `src/app.rs`, `src/ui/` | Rune headless tests, `examples/snap.rs`, native input |
+| Settings and CLI | `src/settings.rs`, `src/ui/settings_ui.rs`, `src/cli.rs` | [Configuration](docs/configuration.md) and module tests |
+| Update checks and installation | `src/update.rs`, `src/net.rs`, `src/ui/about.rs` | Signature tests and `examples/update_check.rs` |
+| CI and test selection | `.github/workflows/ci.yml`, `examples/` | [Test matrix](docs/testing.md#test-matrix) |
+| Distribution | `scripts/`, `packaging/windows/grif.iss` | [Release procedure](docs/releasing.md) |
 
 ## Scope and stack
 
 - Initial platform: Windows, first validated on Windows 11 x64. Do not promise Windows 10 support before testing it.
 - Language: Rust.
 - UI: Anomaly's Rune (`https://github.com/anomalyco/rune`), with `rune-kit` when needed.
-- Integration candidates, not yet tested together: `windows-capture` for capture and `gif` for encoding.
+- The recording pipeline uses `windows-capture` for Windows Graphics Capture and `gif` for encoding.
 - Do not introduce Electron, Tauri, WebView, a remote backend, or FFmpeg without discussing the need with the user.
 - The application must work locally; do not send captures, GIFs, or telemetry to external services without explicit authorization.
 - Authorized network use (decided with the user, 2026-12-11): the update check reads the project's GitHub releases over HTTPS (`latest.json`, `latest.json.sig`, the installer), with a switch to turn it off. Do not add other network calls, or send anything in these, without discussing it.
@@ -22,7 +35,7 @@ Windows desktop application: a customizable global shortcut opens a screen-regio
 ## Rune dependency
 
 - The reference clone is at `../rune`. Consult it to understand APIs; do not modify it implicitly as part of an application change.
-- When creating the manifest, use the same fixed Git revision of `dev` for Rune and related crates; do not use a floating branch as a production dependency.
+- Keep Rune and related crates on the same fixed Git revision in `Cargo.toml`. Never track a floating branch in production.
 - The name `rune` also exists in the crate registry for another project: use the correct Git source.
 - Initially avoid a fork or framework changes. If a limitation really blocks the product, present evidence and options before changing the clone.
 - The consulted clone is a sparse checkout and its workspace references `www/app`, absent from the initial checkout. Do not confuse this local issue with an application error.
@@ -61,7 +74,7 @@ Windows desktop application: a customizable global shortcut opens a screen-regio
 
 ## Development and validation
 
-- First implementation: vertical proof of concept from shortcut to GIF before investing in an editor or settings polish.
+- Keep the complete shortcut-to-GIF workflow working as features change. Follow [Contributing](CONTRIBUTING.md) for setup and [Testing](docs/testing.md) for validation.
 - Main criteria: correct selection, Esc cancellation, stopping on a static screen, correct GIF duration, controls outside the recording, and bounded memory.
 - Test the state machine, coordinate conversions, timestamps, queue limits, and file failures without relying on real capture.
 - Use Rune's headless runtime to test the UI; this does not replace native Windows tests for focus, hotkeys, composition, and capture.
