@@ -7,6 +7,8 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-11
+
 ### Added
 
 - Updates from GitHub: installed copies read the project's GitHub releases over HTTPS (WinHTTP,
