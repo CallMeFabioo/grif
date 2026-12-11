@@ -233,6 +233,21 @@ raced. Invariants, checked by decoding each GIF:
   Stop, cancel, or a failure;
 - `push` never blocks, and no more frames are queued than the byte budget and frame limit allow.
 
+**Property-based tests.** `cargo test` also runs [tear-pbt](https://github.com/anomalyco/tear)
+properties where a rule must hold over a whole input range, not just at the examples the unit
+tests pin:
+
+- `geometry`: any monitor (negative origins, 16 px to 8K, scale 100%–200%) and any drag, a little
+  past the window on every side: the same rectangle in every drag direction, inside the monitor,
+  each edge within half a pixel of the drag, the global origin added unscaled; a rectangle drawn
+  in logical points (`to_logical`) and dragged again selects the same pixels.
+- `update::Release::parse`: an accepted installer is always a plain `.exe` file directly in the
+  feed folder (names built from every character with a meaning in a Windows path); an accepted
+  hash is always 64 lowercase hex digits.
+
+A failure prints a replay token; tear-pbt keeps failures in `.tear-failures/` (not tracked) and
+replays them first. `PBT_SEED`, `PBT_MAX_RUNS` and `PBT_REPLAY` control a run.
+
 ### End-to-end test on real Windows
 
 ```powershell

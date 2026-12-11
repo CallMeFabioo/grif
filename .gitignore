@@ -4,3 +4,5 @@
 !/docs/**/*.gif
 /proof/
 *.tmp
+# Failures saved by tear-pbt (local replay database)
+/.tear-failures/

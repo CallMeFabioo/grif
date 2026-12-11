@@ -241,3 +241,128 @@ mod tests {
         ));
     }
 }
+
+/// Properties over every monitor placement, scale from 100% to 200% and drag (tear-pbt): the
+/// unit tests above pin a few examples, these check the coordinate rules across the whole range.
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use tear_pbt::prelude::*;
+
+    /// A monitor anywhere on the desktop (negative origins included), 16 px to 8K, 100%-200%.
+    fn monitor() -> Gen<MonitorGeometry> {
+        r#gen::tuple((
+            r#gen::i32_range(-16_000..=16_000),
+            r#gen::i32_range(-9_000..=9_000),
+            r#gen::u32_range(16..=7680),
+            r#gen::u32_range(16..=4320),
+            r#gen::f64_range(1.0..=2.0),
+        ))
+        .map(|(x, y, w, h, scale)| MonitorGeometry {
+            origin: (x, y),
+            size: (w, h),
+            scale,
+        })
+    }
+
+    /// A drag endpoint as a fraction of the window, a little past its edges on every side.
+    fn fraction() -> Gen<(f64, f64)> {
+        r#gen::tuple((r#gen::f64_range(-0.2..=1.2), r#gen::f64_range(-0.2..=1.2)))
+    }
+
+    fn point(m: &MonitorGeometry, (fx, fy): (f64, f64)) -> LogicalPoint {
+        LogicalPoint {
+            x: (fx * f64::from(m.size.0) / m.scale) as f32,
+            y: (fy * f64::from(m.size.1) / m.scale) as f32,
+        }
+    }
+
+    /// The drag's extent on one axis in physical pixels, clamped to the monitor (unrounded).
+    fn extent(a: f32, b: f32, scale: f64, size: u32) -> (f64, f64) {
+        let px = |v: f32| (f64::from(v) * scale).clamp(0.0, f64::from(size));
+        (px(a.min(b)), px(a.max(b)))
+    }
+
+    #[tear_pbt::test(runs = 2000)]
+    fn any_drag_gives_one_rectangle_inside_the_monitor() {
+        let max = r#gen::tuple((r#gen::u32_range(8..=8000), r#gen::u32_range(8..=8000)));
+        property(
+            (monitor(), fraction(), fraction(), max),
+            |_cx, (m, fa, fb, max)| {
+                let (a, b) = (point(&m, fa), point(&m, fb));
+                let r = m.selection(a, b, max);
+                // Every drag direction gives the same result.
+                let c = LogicalPoint { x: a.x, y: b.y };
+                let d = LogicalPoint { x: b.x, y: a.y };
+                prop_assert_eq!(m.selection(b, a, max), r);
+                prop_assert_eq!(m.selection(c, d, max), r);
+                prop_assert_eq!(m.selection(d, c, max), r);
+
+                let (x0, x1) = extent(a.x, b.x, m.scale, m.size.0);
+                let (y0, y1) = extent(a.y, b.y, m.scale, m.size.1);
+                match r {
+                    Ok(r) => {
+                        // Inside the monitor, at least the minimum, within the limit.
+                        prop_assert!(r.right() <= m.size.0 && r.bottom() <= m.size.1, "{r:?}");
+                        prop_assert!(r.w >= MIN_SIDE && r.h >= MIN_SIDE, "{r:?}");
+                        prop_assert!(r.w <= max.0 && r.h <= max.1, "{r:?}");
+                        // The drag rounded to whole pixels: each edge within half a pixel.
+                        let near = |px: u32, want: f64| (f64::from(px) - want).abs() <= 0.5 + 1e-6;
+                        prop_assert!(near(r.x, x0) && near(r.right(), x1), "{r:?} vs {x0}..{x1}");
+                        prop_assert!(near(r.y, y0) && near(r.bottom(), y1), "{r:?} vs {y0}..{y1}");
+                        // The global origin is added as is, never scaled.
+                        let g = m.to_desktop(r);
+                        prop_assert_eq!(
+                            (i64::from(g.x), i64::from(g.y), g.w, g.h),
+                            (
+                                i64::from(m.origin.0) + i64::from(r.x),
+                                i64::from(m.origin.1) + i64::from(r.y),
+                                r.w,
+                                r.h
+                            )
+                        );
+                    }
+                    // Empty only when the clamped drag is under the minimum (give or take rounding).
+                    Err(SelectionError::Empty) => {
+                        prop_assert!(
+                            x1 - x0 < f64::from(MIN_SIDE) + 1.0
+                                || y1 - y0 < f64::from(MIN_SIDE) + 1.0
+                        )
+                    }
+                    Err(SelectionError::TooLarge { w, h, .. }) => {
+                        prop_assert!(w > max.0 || h > max.1);
+                        prop_assert!(w >= MIN_SIDE && h >= MIN_SIDE);
+                    }
+                }
+            },
+        )
+        .check();
+    }
+
+    #[tear_pbt::test(runs = 2000)]
+    fn a_rectangle_drawn_in_logical_points_selects_the_same_pixels() {
+        let rect = r#gen::tuple((
+            r#gen::f64_range(0.0..=1.0),
+            r#gen::f64_range(0.0..=1.0),
+            r#gen::f64_range(0.0..=1.0),
+            r#gen::f64_range(0.0..=1.0),
+        ));
+        property((monitor(), rect), |_cx, (m, (fx, fy, fw, fh))| {
+            let (mw, mh) = m.size;
+            let w = MIN_SIDE + ((f64::from(mw - MIN_SIDE)) * fw) as u32;
+            let h = MIN_SIDE + ((f64::from(mh - MIN_SIDE)) * fh) as u32;
+            let x = ((f64::from(mw - w)) * fx) as u32;
+            let y = ((f64::from(mh - h)) * fy) as u32;
+            let r = MonitorRect { x, y, w, h };
+            // What the selector draws for r, dragged again, is r.
+            let [lx, ly, lw, lh] = m.to_logical(r);
+            let a = LogicalPoint { x: lx, y: ly };
+            let b = LogicalPoint {
+                x: lx + lw,
+                y: ly + lh,
+            };
+            prop_assert_eq!(m.selection(a, b, (u32::MAX, u32::MAX)), Ok(r));
+        })
+        .check();
+    }
+}

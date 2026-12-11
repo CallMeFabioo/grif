@@ -16,7 +16,7 @@ components, whose licenses are reproduced in their source distributions:
 | semver | MIT OR Apache-2.0 | https://github.com/dtolnay/semver |
 | sha2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | png (tests) | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
-| tear-host, tear-protocol (tests) | MIT | https://github.com/anomalyco/tear |
+| tear-host, tear-protocol, tear-pbt, tear-pbt-core, tear-pbt-macros (tests) | MIT | https://github.com/anomalyco/tear |
 
 The complete transitive dependency set is pinned in `Cargo.lock`. Their license texts are in
 the crate sources in the Cargo registry. Before a public binary release, generate a complete

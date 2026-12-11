@@ -545,3 +545,80 @@ mod tests {
         assert_eq!(current_version().to_string(), crate::version::current());
     }
 }
+
+/// Properties of what a feed may name (tear-pbt): the unit tests above try a few bad manifests,
+/// these try names and hashes built from the characters that matter.
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use std::path::Path;
+    use tear_pbt::prelude::*;
+
+    const FEED: &str = r"\\server\feed";
+
+    fn from(chars: &'static str, len: std::ops::RangeInclusive<usize>) -> Gen<String> {
+        let one = r#gen::one_of(chars.chars().map(r#gen::constant));
+        r#gen::string_of(one, len)
+    }
+
+    fn manifest(installer: &str, sha256: &str) -> String {
+        serde_json::json!({
+            "version": "1.2.3",
+            "installer": installer,
+            "size": 1,
+            "sha256": sha256,
+        })
+        .to_string()
+    }
+
+    const SHA: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+    #[tear_pbt::test(runs = 2000)]
+    fn an_accepted_installer_is_a_file_in_the_feed_folder() {
+        // Letters, dots, spaces and every character with a meaning in a Windows path.
+        let stem = from(r"aZ. :/\?*", 0..=6);
+        let ext = r#gen::one_of([".exe", ".EXE", ".ExE", "", ".exe "].map(r#gen::constant));
+        property((stem, ext), |_cx, (stem, ext)| {
+            let name = format!("{stem}{ext}");
+            if let Ok(release) = Release::parse(&manifest(&name, SHA)) {
+                let path = Path::new(FEED).join(&release.installer);
+                prop_assert_eq!(path.parent(), Some(Path::new(FEED)), "{name:?}");
+                prop_assert_eq!(
+                    path.file_name().and_then(|n| n.to_str()),
+                    Some(release.installer.as_str())
+                );
+                prop_assert!(release.installer.to_ascii_lowercase().ends_with(".exe"));
+            }
+        })
+        .check();
+    }
+
+    #[tear_pbt::test(runs = 2000)]
+    fn an_accepted_hash_is_64_lowercase_hex_digits() {
+        // Mostly hex digits of either case around the right length, sometimes with a stray
+        // character (non-hex, a space, a two-byte letter).
+        let sha = r#gen::frequency([
+            (4, from("0123456789abcdefABCDEF", 62..=66)),
+            (1, from("0123456789abcdefABCDEFgx é", 62..=66)),
+        ]);
+        property(sha, |_cx, sha| {
+            match Release::parse(&manifest("Grif-setup.exe", &sha)) {
+                Ok(release) => {
+                    prop_assert_eq!(release.sha256.len(), 64);
+                    prop_assert!(
+                        release
+                            .sha256
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    );
+                    prop_assert_eq!(release.sha256, sha.to_ascii_lowercase());
+                }
+                Err(_) => prop_assert!(
+                    sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "a valid hash was refused: {sha:?}"
+                ),
+            }
+        })
+        .check();
+    }
+}
