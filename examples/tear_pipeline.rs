@@ -30,8 +30,10 @@ use tear_host::{
 };
 
 const HOST: &str = "grif";
-const W: u32 = 48;
-const H: u32 = 32;
+/// Big enough that every encoded frame overflows the encoder's 8 KiB write buffer, so a locked
+/// `.part` makes the very drain that encodes a frame fail.
+const W: u32 = 224;
+const H: u32 = 160;
 const FRAME_BYTES: usize = (W * H * 4) as usize;
 /// Longest recording the settings allow (`max_duration_secs` is at most 600).
 const MAX_MS: u64 = 600_000;
@@ -143,9 +145,12 @@ impl Drop for Rig {
     }
 }
 
+/// A fixed noise of palette indices (splitmix64), which LZW can't shrink much.
 fn pattern(x: u32, y: u32) -> usize {
-    let h = x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663);
-    (h >> 7) as usize % PALETTE.len()
+    let mut z = (u64::from(y) << 32 | u64::from(x)).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((z ^ (z >> 31)) % PALETTE.len() as u64) as usize
 }
 
 fn frame(content: u8) -> RgbaFrame {
@@ -331,9 +336,12 @@ impl Rig {
                 let reply = match &result {
                     Ok(f) => {
                         let name = f.path.file_name().unwrap().to_string_lossy().into_owned();
-                        // From now on it is a file the folder must keep as it is.
+                        // From now on it is a file the folder must keep as it is. A user entry
+                        // already under that name stays expected, so overwriting it is caught.
                         if let Ok(bytes) = fs::read(&f.path) {
-                            self.expected.insert(name.clone(), Entry::File(bytes));
+                            self.expected
+                                .entry(name.clone())
+                                .or_insert(Entry::File(bytes));
                         }
                         format!("saved {name}")
                     }
@@ -714,16 +722,6 @@ fn check_outcome(o: &Outcome) -> Result<(), Failure> {
             None => return fail("content", format!("frame {i} shows no pushed content")),
         }
     }
-    if shown.last() != o.contents.last() {
-        return fail(
-            "final-content",
-            format!(
-                "the GIF ends on {:?}, the last frame pushed was {:?}",
-                shown.last(),
-                o.contents.last()
-            ),
-        );
-    }
     let mut pushed = o.contents.iter();
     if !shown.iter().all(|c| pushed.any(|p| p == c)) {
         return fail(
@@ -731,6 +729,16 @@ fn check_outcome(o: &Outcome) -> Result<(), Failure> {
             format!(
                 "shown {shown:?} is not in the order pushed {:?}",
                 o.contents
+            ),
+        );
+    }
+    if shown.last() != o.contents.last() {
+        return fail(
+            "final-content",
+            format!(
+                "the GIF ends on {:?}, the last frame pushed was {:?}",
+                shown.last(),
+                o.contents.last()
             ),
         );
     }
