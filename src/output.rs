@@ -80,6 +80,8 @@ impl TempGif {
             {
                 Ok(reserved) => drop(reserved),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                // Windows reports an existing directory as "access denied": the name is taken.
+                Err(_) if fs::symlink_metadata(&target).is_ok() => continue,
                 Err(e) => return Err(e),
             }
             // Replace only the empty reservation just created.
@@ -156,6 +158,23 @@ mod tests {
             fs::read(d.join("grif-20261110-090503.gif")).unwrap(),
             b"old"
         );
+        assert_eq!(clean_orphans(&d), 0, "no temporary files remain");
+    }
+
+    /// Found by the tear model-based test (examples/tear_pipeline.rs): on Windows, creating a
+    /// file over an existing directory fails with "access denied", not "already exists", so a
+    /// folder named like the GIF made publishing fail and the recording was lost.
+    #[test]
+    fn a_directory_with_the_gif_name_is_skipped_like_a_file() {
+        let d = tmpdir("dirname");
+        fs::create_dir(d.join("grif-20261110-090503.gif")).unwrap();
+        let (t, mut f) = TempGif::create(&d, 1).unwrap();
+        f.write_all(b"new").unwrap();
+        drop(f);
+        let p = t.publish(STAMP).unwrap();
+        assert_eq!(p.file_name().unwrap(), "grif-20261110-090503-2.gif");
+        assert_eq!(fs::read(&p).unwrap(), b"new");
+        assert!(d.join("grif-20261110-090503.gif").is_dir());
         assert_eq!(clean_orphans(&d), 0, "no temporary files remain");
     }
 
