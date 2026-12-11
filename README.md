@@ -197,20 +197,41 @@ changing the drawing, regenerate the `.ico` and rerun the tests:
 $env:GRIF_WRITE_ICO="1"; cargo test icon
 ```
 
-### Model-based test of the session controller
+### Model-based tests (tear)
 
-[`examples/tear_controller.rs`](examples/tear_controller.rs) serves the real `Controller` to
-[tear](https://github.com/anomalyco/tear) with a fake backend whose captures, finalizations, and
-duration limits stay pending until the test delivers them. tear tries the user's actions and those
-responses in thousands of orders, checks the invariants (no capture dropped on the UI thread or
-left running, indicator/selector/result window consistent with the phase) after every step, and
-shrinks any failure to the shortest sequence, with a `tpbt1_` token to replay it.
+Two hosts serve real Grif code to [tear](https://github.com/anomalyco/tear). tear tries actions in
+thousands of orders, checks the invariants after every step, and shrinks any failure to the
+shortest sequence, with a `tpbt1_` token to replay it (`--replay <token>`).
 
 ```powershell
 # tear CLI 0.3.1: release asset tear-0.3.1-x86_64-pc-windows-msvc.tar.gz
-cargo build --example tear_controller
+cargo build --example tear_controller --example tear_pipeline
 tear test --host target/debug/examples/tear_controller.exe --runs 2000
+tear test --host target/debug/examples/tear_pipeline.exe --runs 2000
 ```
+
+**Session controller.** [`examples/tear_controller.rs`](examples/tear_controller.rs) drives the
+real `Controller` with a fake backend whose captures, finalizations, and duration limits stay
+pending until the test delivers them. Invariants: no capture dropped on the UI thread or left
+running; indicator, selector, and result window consistent with the phase.
+
+**File path.** [`examples/tear_pipeline.rs`](examples/tear_pipeline.rs) drives the real `Pipeline`
+(timeline, bounded queue, encoder, temporary file, publishing) with synthetic frames into a real
+temporary folder. The actions are: start a recording (FPS and queue budget vary), frames arriving
+(new or repeated content, from 0 ms apart to long static stretches), the encoder taking one frame,
+Stop, cancel, an exclusive lock on the `.part` file (real write failures), deleting the folder,
+and the user already having a file or folder with the GIF's name. The encoder's progress is the
+only thing made explicit: through `encoder::Gate`, a test hook that production pipelines don't
+have, the encoder takes frames only when the test says so, so a full queue is chosen rather than
+raced. Invariants, checked by decoding each GIF:
+
+- the GIF lasts until the Stop instant (to the centisecond), every frame lasts at least 2 cs, and
+  the stats match the file;
+- it ends on the last content pushed and shows contents in the order they arrived;
+- it is published only when nothing failed, under the first free `grif-<date>[-n].gif` name;
+- nothing in the folder is overwritten or lost, and no `.part` or empty reservation is left after
+  Stop, cancel, or a failure;
+- `push` never blocks, and no more frames are queued than the byte budget and frame limit allow.
 
 ### End-to-end test on real Windows
 

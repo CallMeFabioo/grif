@@ -5,7 +5,8 @@
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use crate::timeline::Timed;
@@ -38,25 +39,160 @@ pub struct EncodeStats {
 pub struct EncoderWorker {
     pub tx: SyncSender<Timed<RgbaFrame>>,
     handle: JoinHandle<Result<EncodeStats, String>>,
+    gate: Option<Arc<Gate>>,
 }
 
 impl EncoderWorker {
     /// Starts the worker writing to `file`. `speed` ranges from 1 (best) to 30 (fastest).
     pub fn spawn(file: File, width: u32, height: u32, capacity: usize, speed: i32) -> Self {
+        Self::spawn_gated(file, width, height, capacity, speed, None)
+    }
+
+    /// Like [`EncoderWorker::spawn`]; with a gate, the worker takes frames only when the gate
+    /// lets it (see [`Gate`]).
+    pub fn spawn_gated(
+        file: File,
+        width: u32,
+        height: u32,
+        capacity: usize,
+        speed: i32,
+        gate: Option<Arc<Gate>>,
+    ) -> Self {
         let (tx, rx) = mpsc::sync_channel(capacity);
+        let worker_gate = gate.clone();
         let handle = thread::Builder::new()
             .name("grif-encoder".into())
-            .spawn(move || encode(rx, file, width, height, speed))
+            .spawn(move || {
+                let _exit = worker_gate.as_deref().map(GateExit);
+                encode(rx, file, width, height, speed, worker_gate.as_deref())
+            })
             .expect("create encoder thread");
-        Self { tx, handle }
+        Self { tx, handle, gate }
+    }
+
+    /// Lets the worker drain the queue freely from now on (no-op without a gate).
+    pub fn open_gate(&self) {
+        if let Some(g) = &self.gate {
+            g.open();
+        }
     }
 
     /// Closes the queue and waits for the file to be complete (trailer written and data on disk).
     pub fn finish(self) -> Result<EncodeStats, String> {
+        self.open_gate();
         drop(self.tx);
         self.handle
             .join()
             .map_err(|_| "the GIF encoder panicked".to_string())?
+    }
+}
+
+/// Test hook that makes the encoder's progress an explicit input. With a gate, the worker takes
+/// a frame from the queue only inside [`Gate::step`], so a full queue is something a test
+/// chooses instead of a race with the encoder thread. Production pipelines have no gate.
+#[derive(Debug, Default)]
+pub struct Gate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct GateState {
+    /// The worker may take one frame.
+    go: bool,
+    /// Ungated: the worker drains the queue on its own.
+    open: bool,
+    /// What the worker did with the last `go`.
+    report: Option<Step>,
+    /// The worker has ended (queue closed or an error).
+    stopped: bool,
+}
+
+/// What one [`Gate::step`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A frame was taken from the queue and encoded.
+    Encoded,
+    /// The queue was empty.
+    Empty,
+    /// The worker has ended, usually because writing the file failed.
+    Stopped,
+}
+
+impl Gate {
+    pub fn new() -> Arc<Self> {
+        Arc::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets the worker take one frame and waits until it has encoded it, found the queue empty,
+    /// or ended.
+    pub fn step(&self) -> Step {
+        let mut s = self.lock();
+        if s.stopped || s.open {
+            return Step::Stopped;
+        }
+        s.go = true;
+        s.report = None;
+        self.changed.notify_all();
+        loop {
+            if let Some(report) = s.report.take() {
+                return report;
+            }
+            s = self.changed.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Stops gating: the worker drains the queue on its own (finish and cancel need it).
+    pub fn open(&self) {
+        self.lock().open = true;
+        self.changed.notify_all();
+    }
+
+    /// True once the worker has ended.
+    pub fn stopped(&self) -> bool {
+        self.lock().stopped
+    }
+
+    /// Worker side: the next frame, taken only when the gate allows it.
+    fn next(&self, rx: &Receiver<Timed<RgbaFrame>>) -> Option<Timed<RgbaFrame>> {
+        loop {
+            let mut s = self.lock();
+            while !s.go && !s.open {
+                s = self.changed.wait(s).unwrap_or_else(PoisonError::into_inner);
+            }
+            if s.open {
+                drop(s);
+                return rx.recv().ok();
+            }
+            s.go = false;
+            drop(s);
+            match rx.try_recv() {
+                Ok(frame) => return Some(frame),
+                Err(TryRecvError::Empty) => self.report(Step::Empty),
+                Err(TryRecvError::Disconnected) => return None,
+            }
+        }
+    }
+
+    fn report(&self, step: Step) {
+        self.lock().report = Some(step);
+        self.changed.notify_all();
+    }
+}
+
+/// Marks the gate stopped when the worker ends, however it ends.
+struct GateExit<'a>(&'a Gate);
+
+impl Drop for GateExit<'_> {
+    fn drop(&mut self) {
+        let mut s = self.0.lock();
+        s.stopped = true;
+        s.report = Some(Step::Stopped);
+        self.0.changed.notify_all();
     }
 }
 
@@ -66,6 +202,7 @@ fn encode(
     width: u32,
     height: u32,
     speed: i32,
+    gate: Option<&Gate>,
 ) -> Result<EncodeStats, String> {
     let (w, h) = (
         u16::try_from(width).map_err(|_| "width exceeds the GIF limit")?,
@@ -75,11 +212,15 @@ fn encode(
     let mut enc = gif::Encoder::new(BufWriter::new(file), w, h, &[]).map_err(err)?;
     enc.set_repeat(gif::Repeat::Infinite).map_err(err)?;
     let mut stats = EncodeStats::default();
-    for Timed {
+    let next = || match gate {
+        None => rx.recv().ok(),
+        Some(g) => g.next(&rx),
+    };
+    while let Some(Timed {
         mut frame,
         delay_cs,
         ..
-    } in rx
+    }) = next()
     {
         if frame.width != width || frame.height != height {
             return Err(format!(
@@ -93,6 +234,9 @@ fn encode(
         enc.write_frame(&f).map_err(err)?;
         stats.frames += 1;
         stats.total_cs += u64::from(delay_cs);
+        if let Some(g) = gate {
+            g.report(Step::Encoded);
+        }
     }
     if stats.frames == 0 {
         return Err("no frames were captured".into());

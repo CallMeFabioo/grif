@@ -4,10 +4,11 @@
 //! `push` never blocks: when the queue is full the frame is coalesced (reduces FPS, preserves duration).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::TrySendError;
 use std::time::Duration;
 
-use crate::encoder::{EncodeStats, EncoderWorker, RgbaFrame, queue_capacity};
+use crate::encoder::{EncodeStats, EncoderWorker, Gate, RgbaFrame, queue_capacity};
 use crate::output::{Stamp, TempGif};
 use crate::timeline::Timeline;
 
@@ -54,12 +55,28 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub fn new(dir: &Path, unique: u64, cfg: PipelineConfig) -> Result<Self, String> {
+        Self::with_gate(dir, unique, cfg, None)
+    }
+
+    /// Like [`Pipeline::new`]; a gate lets a test decide when the encoder takes each frame.
+    pub fn with_gate(
+        dir: &Path,
+        unique: u64,
+        cfg: PipelineConfig,
+        gate: Option<Arc<Gate>>,
+    ) -> Result<Self, String> {
         let (temp, file) = TempGif::create(dir, unique)
             .map_err(|e| format!("could not create file in {}: {e}", dir.display()))?;
         let frame_bytes = cfg.width as usize * cfg.height as usize * 4;
         let capacity = queue_capacity(frame_bytes, cfg.queue_budget, cfg.queue_max_frames);
-        let encoder =
-            EncoderWorker::spawn(file, cfg.width, cfg.height, capacity, cfg.quantizer_speed);
+        let encoder = EncoderWorker::spawn_gated(
+            file,
+            cfg.width,
+            cfg.height,
+            capacity,
+            cfg.quantizer_speed,
+            gate,
+        );
         Ok(Self {
             timeline: Timeline::new(cfg.fps),
             encoder: Some(encoder),
@@ -105,6 +122,7 @@ impl Pipeline {
         let temp = self.temp.take().ok_or("pipeline closed")?;
         let timeline = std::mem::replace(&mut self.timeline, Timeline::new(1));
         let coalesced = timeline.coalesced + self.duplicates;
+        encoder.open_gate();
         if let Some(last) = timeline.finish(stop) {
             // Blocks: we are outside capture and the UI.
             let _ = encoder.tx.send(last);
