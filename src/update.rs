@@ -67,9 +67,10 @@ impl Release {
         let version = Version::parse(&raw.version)
             .map_err(|_| format!("{MANIFEST}: '{}' is not a SemVer version", raw.version))?;
         let installer = raw.installer.trim();
-        // A name, never a path: the installer must come from the feed's own folder.
+        // A name, never a path: the installer must come from the feed's own folder. A colon
+        // would make it drive-relative (`C:x.exe`) or name an alternate data stream.
         if installer.is_empty()
-            || installer.contains(['/', '\\'])
+            || installer.contains(['/', '\\', ':'])
             || installer.contains("..")
             || !installer.to_ascii_lowercase().ends_with(".exe")
         {
@@ -397,6 +398,22 @@ mod tests {
             Release::parse(&manifest("0.1.1").replace(r#""size":4"#, r#""size":0"#)).is_err(),
             "an empty installer is refused"
         );
+    }
+
+    /// Found by the tear-pbt property `an_accepted_installer_is_a_file_in_the_feed_folder`: on
+    /// Windows, `C:evil.exe` is drive-relative, so joining it to the feed (or to the work folder
+    /// it is copied into) leaves that folder.
+    #[test]
+    fn an_installer_name_with_a_drive_or_stream_is_refused() {
+        for name in ["C:evil.exe", "a:.exe", "Grif.exe:hidden.exe"] {
+            assert!(
+                Release::parse(
+                    &manifest("0.1.1").replace("Grif-0.1.1-windows-x64-setup.exe", name)
+                )
+                .is_err(),
+                "{name} must be refused"
+            );
+        }
     }
 
     #[test]
