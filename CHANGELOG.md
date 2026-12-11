@@ -7,6 +7,21 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Starting a new recording right after abandoning one no longer loses it: when the abandoned
+  session's capture finished starting late, it replaced the active capture, and Stop then failed
+  with "recording was not active".
+- A folder with the name the GIF was about to take no longer loses the recording: the name counts
+  as taken and the next one (`-2`, `-3`, …) is used.
+- The update manifest refuses an installer name with a colon (such as `C:setup.exe`), which could
+  point outside the update feed.
+
+### Changed
+
+- The end-to-end test refuses to run while another Grif is open, names a missing second monitor,
+  and is the release gate; `bump-version.ps1` warns when its report does not clear a release.
+
 ## [0.1.3] - 2026-12-11
 
 ### Added
