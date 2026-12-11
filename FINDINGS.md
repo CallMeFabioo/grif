@@ -350,6 +350,10 @@ Copying an RGBA image to the clipboard does not preserve GIF animation. The firs
 
 First validation platform: **Windows 11 x64**. Evaluate Windows 10 separately before announcing it as supported.
 
+> Update: the installer now accepts Windows 10 version 2004 (build 19041) or later, x64, in
+> addition to Windows 11 x64 (see 14.1). That is permission to install, not validation: Grif has
+> still only been run on Windows 11 x64.
+
 Included:
 
 - App resident in the system tray.
@@ -497,21 +501,38 @@ settled most of them; the remaining open ones are listed at the end.
   shows the version, shortcut, configuration file, and GIF folder.
 - **Installer**: a per-user Inno Setup package installs to `%LOCALAPPDATA%\Programs\Grif` without
   administrator rights; `grif://quit` closes a running copy before its files are replaced.
-- **Updates**: installed release copies read `latest.json` from the feed baked in at build time
-  (or `update_source`), verify the installer's size and SHA-256, and run it silently; the new copy
-  reads `update-pending` and reports the outcome in About Grif.
+- **Minimum Windows version**: the installer accepts Windows 11 x64 and Windows 10 version 2004
+  (build 19041) or later, x64 (`MinVersion=10.0.19041`). 2004 is where `WDA_EXCLUDEFROMCAPTURE`
+  (section 8.7) and Windows Graphics Capture's `IsCursorCaptureEnabled` arrived. Code audit for
+  earlier assumptions: capture asks for `DrawBorderSettings::WithoutBorder` and, where
+  `IsBorderRequired` is missing or refused (Windows 10 before build 20348), falls back to
+  `Default`, so Windows draws its yellow capture border instead of the capture failing; DPI
+  awareness uses `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` (Windows 10 1703+) and
+  Rune's frame code checks for builds before 22000 itself. **Runtime validation on Windows 10 has
+  not been done.**
+- **C runtime**: `.cargo/config.toml` links the MSVC C runtime statically (`+crt-static`), so
+  `grif.exe` does not import `VCRUNTIME140.dll` and needs no Visual C++ Redistributable.
+- **Updates**: installed release copies read `latest.json` from `update_source` or from a feed
+  baked in at build time, verify the installer's size and SHA-256, and run it silently; the new copy
+  reads `update-pending` and reports the outcome in About Grif. A feed is baked in only when the
+  packaging script gets `-UpdateFeed`; a default package carries no build-machine path and a copy
+  without any feed does not poll.
+- **Settings for a new user**: the first launch (no `config.json` yet) opens Settings; the GIF
+  folder can be changed with Rune's native folder dialog (`native-file-dialog`, rfd on Windows);
+  **Start with Windows** writes the same `HKCU\...\Run\Grif` value as the installer task.
 - **Policy at the limits**: reaching the duration limit stops the recording and publishes the GIF
   normally, so nothing recorded is lost. Losing the monitor during capture fails the session and
   shows the error window with the capture error message.
 
 ### 14.2 Still pending
 
-- Application distribution to other machines, an HTTPS feed, and signing.
+- An HTTPS feed and signing. (Installers for other machines no longer carry a build-machine feed
+  path; see 14.1.)
 - Selector on all monitors at once (it currently opens on the cursor's monitor).
-- Choosing the output folder through the UI (currently only via `config.json`).
 - Global palette/dithering and changed-region optimization for smaller GIFs.
 - Manual validation at 125%/150%/200% scale, on a secondary monitor with a negative origin, and on
-  Windows 10 (only Windows 11 x64 with two 1920×1080 monitors at 100% has been exercised).
+  Windows 10 2004+, which the installer now accepts (only Windows 11 x64 with two 1920×1080
+  monitors at 100% has been exercised).
 - Animation quality in the presence of gradients and antialiased text, and the resulting file size.
 
 **Recommended next milestone:** code signing and an HTTPS update feed, followed by manual

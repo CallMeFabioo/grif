@@ -52,7 +52,7 @@ impl About {
         let status = if let Some(reason) = update::unavailable() {
             Status::Unavailable(reason.into())
         } else if update::source(settings).is_none() {
-            Status::Unavailable("No update source is configured.".into())
+            Status::Unavailable(update::NO_SOURCE.into())
         } else {
             Status::Idle
         };

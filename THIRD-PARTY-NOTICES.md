@@ -10,6 +10,7 @@ components, whose licenses are reproduced in their source distributions:
 | IBM Plex Mono | SIL Open Font License 1.1 | https://github.com/IBM/plex |
 | gif | MIT OR Apache-2.0 | https://github.com/image-rs/image-gif |
 | windows-capture | MIT | https://github.com/NiiightmareXD/windows-capture |
+| rfd (folder dialog, through Rune) | MIT | https://github.com/PolyMeilex/rfd |
 | windows | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | serde, serde_json | MIT OR Apache-2.0 | https://serde.rs |
 | semver | MIT OR Apache-2.0 | https://github.com/dtolnay/semver |

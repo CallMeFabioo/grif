@@ -72,20 +72,30 @@ impl Settings {
     /// Reads the file; if it does not exist, creates it with defaults. A read error returns
     /// defaults and the message, without overwriting the user's file.
     pub fn load_or_create(path: &Path) -> (Self, Option<String>) {
+        let loaded = Self::load(path);
+        (loaded.settings, loaded.error)
+    }
+
+    /// [`Settings::load_or_create`], also saying whether the file was missing: a first run.
+    pub fn load(path: &Path) -> Loaded {
         match std::fs::read_to_string(path) {
             Ok(text) => match serde_json::from_str::<Self>(&text) {
-                Ok(s) => (s.sanitized(), None),
-                Err(e) => (
+                Ok(s) => Loaded::existing(s.sanitized(), None),
+                Err(e) => Loaded::existing(
                     Self::default(),
                     Some(format!("invalid configuration in {}: {e}", path.display())),
                 ),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let s = Self::default();
-                let err = s.save(path).err();
-                (s, err)
+                let settings = Self::default();
+                let error = settings.save(path).err();
+                Loaded {
+                    settings,
+                    error,
+                    created: true,
+                }
             }
-            Err(e) => (
+            Err(e) => Loaded::existing(
                 Self::default(),
                 Some(format!("could not read {}: {e}", path.display())),
             ),
@@ -101,6 +111,26 @@ impl Settings {
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, text).map_err(|e| err(&e))?;
         std::fs::rename(&tmp, path).map_err(|e| err(&e))
+    }
+}
+
+/// What [`Settings::load`] found.
+#[derive(Debug)]
+pub struct Loaded {
+    pub settings: Settings,
+    /// Why the file could not be read or written; the settings are then the defaults.
+    pub error: Option<String>,
+    /// The file did not exist: this is the first run with this configuration.
+    pub created: bool,
+}
+
+impl Loaded {
+    fn existing(settings: Settings, error: Option<String>) -> Self {
+        Self {
+            settings,
+            error,
+            created: false,
+        }
     }
 }
 
@@ -164,6 +194,18 @@ mod tests {
             })
         );
         assert_eq!(Settings::load_or_create(&p).0, changed);
+    }
+
+    #[test]
+    fn only_a_missing_file_is_a_first_run() {
+        let p = tmp("first-run");
+        let first = Settings::load(&p);
+        assert!(first.created && first.error.is_none());
+        let again = Settings::load(&p);
+        assert!(!again.created && again.error.is_none());
+        std::fs::write(&p, "{ this is not json").unwrap();
+        let broken = Settings::load(&p);
+        assert!(!broken.created && broken.error.is_some());
     }
 
     #[test]

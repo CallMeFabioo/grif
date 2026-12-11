@@ -37,7 +37,7 @@ All completed and committed (see `git log`). Each has tests; the final proof is 
 ## Outside the MVP / next steps
 
 - Selector on all monitors simultaneously (currently opens on the cursor's monitor).
-- Choose the output folder through the UI (currently via `config.json`).
+- ✅ Choose the output folder through the UI (Settings → GIF folder → **Change…**).
 - Global palette/dithering and changed-region optimization for smaller GIFs.
 - Code signing and an HTTPS update feed.
 

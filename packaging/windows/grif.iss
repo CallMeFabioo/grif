@@ -41,10 +41,12 @@ DefaultDirName={autopf}\Grif
 DefaultGroupName=Grif
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-; Grif is validated on Windows 11 x64; relax this after testing Windows 10 and ARM64.
+; x64 only (ARM64 is untested). Windows 10 version 2004 (build 19041) is the floor: Windows
+; Graphics Capture's cursor setting and WDA_EXCLUDEFROMCAPTURE, which keeps the recording
+; controls out of the GIF, need it. Runtime validation so far covers Windows 11 x64 only.
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
-MinVersion=10.0.22000
+MinVersion=10.0.19041
 OutputDir={#OutputDir}
 OutputBaseFilename=Grif-{#AppVersion}-windows-x64-setup
 SetupIconFile={#IconFile}
@@ -80,7 +82,7 @@ Name: "{autoprograms}\Grif"; Filename: "{app}\grif.exe"; WorkingDir: "{app}"; Co
 Name: "{autodesktop}\Grif"; Filename: "{app}\grif.exe"; WorkingDir: "{app}"; Comment: "{cm:ShortcutComment}"; Tasks: desktopicon
 
 [Registry]
-; Start with Windows, as a future Settings switch will also write it.
+; Start with Windows; Settings' "Start with Windows" switch writes the same value.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Grif"; ValueData: """{app}\grif.exe"""; Tasks: autostart; Flags: uninsdeletevalue
 ; Removed on uninstall even when set later from the app.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Grif"; Flags: dontcreatekey uninsdeletevalue

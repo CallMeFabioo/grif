@@ -16,12 +16,16 @@ Built with Rust and [Rune](https://github.com/anomalyco/rune), Windows Graphics 
 - **Keep interacting:** the recording outline does not block clicks inside the selected area.
 - **Stop or discard:** use the shortcut or Stop button to save; press Esc to cancel.
 - **Preview and share:** play the saved GIF, copy its file, open it, or show it in its folder.
-- **Configure locally:** change the shortcut, FPS, cursor capture, and duration limit from the tray.
+- **Configure locally:** change the shortcut, FPS, cursor capture, duration limit, GIF folder, and
+  Start with Windows from the tray's **Settings…**. The first launch opens Settings on its own.
 - **Preserve timing:** static pauses remain in the GIF, including the time before you stop.
 - **Identify the build:** **About Grif…** in the tray shows the version, shortcut, configuration
   file, and GIF folder, with a copyable summary for bug reports.
 
-The MVP targets **Windows 11 x64**. Capture is limited to one region on one monitor per session.
+Grif runs on **Windows 11 x64**, where it has been validated. The installer also accepts
+**Windows 10 version 2004 (build 19041) or later, x64**, the first release with the capture APIs
+Grif uses, but Grif has not been tested on Windows 10 yet. Capture is limited to one region on one
+monitor per session.
 
 ## Example recording
 
@@ -59,23 +63,36 @@ launch `target\release\grif.exe` directly.
 Packaging produces a per-user installer in `dist\`:
 
 - **Installer (`Grif-<version>-windows-x64-setup.exe`):** installs to
-  `%LOCALAPPDATA%\Programs\Grif` without administrator rights. It creates a Start Menu shortcut;
-  desktop and autostart shortcuts are optional tasks. Settings stay in `%APPDATA%\Grif` and GIFs in
-  `%USERPROFILE%\Videos\Grif`; uninstalling keeps both.
+  `%LOCALAPPDATA%\Programs\Grif` without administrator rights, on Windows 11 x64 or Windows 10
+  2004+ x64. It creates a Start Menu shortcut; desktop and autostart shortcuts are optional tasks.
+  Settings stay in `%APPDATA%\Grif` and GIFs in `%USERPROFILE%\Videos\Grif`; uninstalling keeps
+  both (and removes the Start with Windows entry).
+- `grif.exe` links the C runtime statically (`.cargo/config.toml`), so it needs no Visual C++
+  Redistributable on a clean machine.
 - The executables are not digitally signed. On first launch, Windows SmartScreen may ask you to
   confirm with **More info > Run anyway**.
+- On first launch Grif opens its Settings window, so a new user sees that it is running (the tray
+  icon may be hidden in the taskbar's overflow) and which shortcut records.
 
 Build the installer (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php),
 `winget install JRSoftware.InnoSetup`):
 
 ```powershell
 .\scripts\bump-version.ps1 patch -Commit -Tag   # optional: next release and git tag
-.\scripts\package-windows.ps1 -Notes "What changed in this release"
+.\scripts\package-windows.ps1                   # an installer to share: no update feed
+.\scripts\package-windows.ps1 -UpdateFeed dist\updates -Notes "What changed in this release"
 ```
 
 The script builds the release, verifies the version embedded in `grif.exe`, runs Inno Setup, and
-writes `dist\Grif-<version>-windows-x64-setup.exe` with `SHA256SUMS.txt`. Unless `-NoPublish` is
-given, it also publishes the setup and `latest.json` to `dist\updates`, the feed the updater reads.
+writes `dist\Grif-<version>-windows-x64-setup.exe` with `SHA256SUMS.txt`.
+
+By default no update feed is built into `grif.exe`: the installer is safe to give to someone else,
+it contains no path from the build machine, and the installed copy polls nothing (About shows
+"No update feed is configured."). Only `-UpdateFeed FOLDER` builds that folder's full path into
+the executable and, unless `-NoPublish` is also given, publishes the setup and `latest.json` there.
+Use it only for copies that can reach that folder. The release build also remaps the local source
+paths that panic messages carry (your profile, Cargo and rustup folders, the checkout), and a
+feedless package fails if `grif.exe` still contains your profile or checkout path.
 
 ## Usage
 
@@ -93,8 +110,12 @@ cargo run --release
    **Copy file**, **Open**, and **Show in folder** actions.
 
 GIFs are saved to `%USERPROFILE%\Videos\Grif` as `grif-YYYYMMDD-HHMMSS.gif`
-without overwriting. Settings (shortcut, FPS, cursor, maximum duration) are available from the tray menu
-→ **Settings…** and saved in `%APPDATA%\Grif\config.json`.
+without overwriting. Settings (shortcut, FPS, cursor, maximum duration, GIF folder) are available
+from the tray menu → **Settings…** and saved in `%APPDATA%\Grif\config.json`; **Change…** next to
+the GIF folder opens the Windows folder picker, and the tray's **Open GIF folder** follows the change
+without a restart. **Start with Windows** in Settings writes the per-user
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `Grif` (the same one the installer's
+task writes) with the running `grif.exe`'s path; it is not stored in `config.json`.
 
 Configuration keys are `shortcut`, `fps`, `cursor`, `output_dir`, `max_duration_secs`,
 `max_width`, `max_height`, `check_for_updates`, and `update_source`. Only the current Grif names
@@ -109,9 +130,10 @@ copies the setup out of the feed, verifies its size and SHA-256, runs it silentl
 and reopens on the new version. A failed install leaves the current copy running and opens About
 with the installer log path.
 
-The feed is a folder with `latest.json` and the installer. `scripts/package-windows.ps1` builds it
-in `dist\updates`; the packaging script bakes that folder into the executable. To use another
-folder (or a synced folder on another machine), set `update_source` in `config.json`:
+The feed is a folder with `latest.json` and the installer. `scripts/package-windows.ps1
+-UpdateFeed FOLDER` publishes to that folder and bakes its path into the executable; a default
+package has no feed and never checks. To use another folder (or a synced folder on another
+machine), set `update_source` in `config.json` and restart Grif:
 
 ```json
 {
@@ -120,8 +142,8 @@ folder (or a synced folder on another machine), set `update_source` in `config.j
 }
 ```
 
-Development builds (`cargo build`) and copies without the Inno uninstaller (`unins000.exe`) never
-check for updates. Set `check_for_updates` to `false` to turn off automatic checks in an installed
+Development builds (`cargo build`), copies without the Inno uninstaller (`unins000.exe`), and copies
+with no feed (none built in, no `update_source`) never check for updates. Set `check_for_updates` to `false` to turn off automatic checks in an installed
 copy; **Check now** in About still works. The update feed is trusted by location: SHA-256 detects a
 corrupt or truncated installer, not a feed that was tampered with.
 
@@ -190,7 +212,10 @@ absence of unexpected pixels. The report is written to `proof/e2e/REPORT.md` (no
 ## Known limitations
 
 - One region within a single monitor per session; the selector opens on the cursor's monitor.
-- Tested on Windows 11 x64 with two 1920×1080 monitors at 100%. Other scales need manual testing.
+- Tested on Windows 11 x64 with two 1920×1080 monitors at 100%. Other scales, and Windows 10
+  2004+ (which the installer accepts), need manual testing. On Windows 10 builds without
+  `IsBorderRequired`, Windows draws its yellow capture border around the monitor while recording;
+  Grif falls back to that instead of failing.
 - Indicator exclusion depends on `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004+), which is not a
   security boundary.
 - "Copy file" copies the file; pasting it as an animated GIF depends on the destination app.

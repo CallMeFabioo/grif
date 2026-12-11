@@ -6,9 +6,9 @@
 //! window. Installing copies the setup out of the feed, checks its size and SHA-256, leaves a
 //! note for the copy that starts next, and runs the setup silently.
 //!
-//! The feed starts as a folder on this computer (`dist\updates` of the checkout that made the
-//! package, or `update_source` in the settings). A URL can take its place later: `latest.json`
-//! reads the same from anywhere.
+//! The feed is a folder: `update_source` in the settings, or the one the packaging script was
+//! given with `-UpdateFeed` and built in. A default package has no feed, and such a copy never
+//! looks. A URL can take its place later: `latest.json` reads the same from anywhere.
 //!
 //! Only installed release copies update: a development build (`cargo build`, without
 //! `GRIF_RELEASE`) and a copy without the Inno uninstaller (`unins000.exe`) never look.
@@ -25,8 +25,12 @@ use crate::settings::Settings;
 /// The file in the feed that names the newest release.
 pub const MANIFEST: &str = "latest.json";
 
-/// The feed the packaging script baked in: its own `dist\updates`.
+/// The feed the packaging script baked in, only when it was given `-UpdateFeed`. A default
+/// package has none, so no developer path ends up in a copy given to someone else.
 const BUILT_IN_SOURCE: Option<&str> = option_env!("GRIF_UPDATE_SOURCE");
+
+/// What About says, and the log, when there is no feed to read.
+pub const NO_SOURCE: &str = "No update feed is configured.";
 
 /// This binary's SemVer version, from `Cargo.toml`.
 pub fn current_version() -> Version {
@@ -504,6 +508,19 @@ mod tests {
             })
         );
         assert_eq!(outcome("notes=x\n", &v("0.1.1")), None);
+    }
+
+    #[test]
+    fn the_feed_is_the_settings_one_else_only_one_built_in_on_request() {
+        let mut settings = Settings::default();
+        match option_env!("GRIF_UPDATE_SOURCE").filter(|s| !s.trim().is_empty()) {
+            // A plain build (and a default package) knows no feed: nothing to poll.
+            None => assert_eq!(source(&settings), None),
+            Some(built_in) => assert_eq!(source(&settings), Some(PathBuf::from(built_in))),
+        }
+        let chosen = PathBuf::from(r"\\nas\grif-updates");
+        settings.update_source = Some(chosen.clone());
+        assert_eq!(source(&settings), Some(chosen));
     }
 
     #[test]

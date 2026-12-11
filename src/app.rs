@@ -421,9 +421,7 @@ impl Ctl {
         }
         let Some(source) = update::source(&self.settings) else {
             self.about_window.update(|a: &mut About, _| {
-                a.set_status(Status::Unavailable(
-                    "No update source is configured.".into(),
-                ))
+                a.set_status(Status::Unavailable(update::NO_SOURCE.into()))
             });
             return;
         };
@@ -573,10 +571,16 @@ fn tray_tooltip(shortcut: &str, release: Option<&Release>) -> String {
 const UPDATE_EVERY: Duration = Duration::from_secs(60);
 
 /// Reads the update feed a few seconds after the start, then every [`UPDATE_EVERY`], while
-/// `check_for_updates` is on. Development builds and copies without the installer don't look.
-fn watch_updates(me: AppHandle<Ctl>) {
+/// `check_for_updates` is on. Development builds, copies without the installer and copies with
+/// no feed (none built in, no `update_source`) don't look: no thread, nothing polled. A feed set
+/// in `config.json` later is read from the next start.
+fn watch_updates(me: AppHandle<Ctl>, settings: &Settings) {
     if let Some(why) = update::unavailable() {
         eprintln!("update: off ({why})");
+        return;
+    }
+    if update::source(settings).is_none() {
+        eprintln!("update: off ({})", update::NO_SOURCE);
         return;
     }
     std::thread::spawn(move || {
@@ -630,7 +634,11 @@ pub fn run() {
     if std::env::args().any(|arg| arg == QUIT_LINK) {
         return;
     }
-    let (settings, settings_error) = Settings::load_or_create(&config_path());
+    let loaded = Settings::load(&config_path());
+    let (settings, settings_error) = (loaded.settings, loaded.error);
+    // A first run shows Settings, so a new user sees that Grif is running (its tray icon may sit
+    // in the overflow) and which shortcut records. The end-to-end test writes its config first.
+    let first_run = loaded.created;
     let removed = crate::output::clean_orphans(&settings.output_dir);
     if removed > 0 {
         eprintln!("removed {removed} temporary files from previous runs");
@@ -755,6 +763,8 @@ pub fn run() {
         Arc::new(move |s: Settings| save_handle.update(move |c: &mut Ctl, _| c.apply_settings(s))),
     );
     settings_state.open_folder = Arc::new(crate::platform::open_path);
+    let settings_state =
+        settings_state.with_autostart(std::rc::Rc::new(crate::platform::RunAtSignIn));
     let (settings_window, _) = app.window(
         WindowSpec::new(
             "settings",
@@ -808,7 +818,6 @@ pub fn run() {
         }),
     );
     let tray_handle = me.clone();
-    let folder = settings.output_dir.clone();
     let tray = Tray::new(
         TraySpec::new("grif", "Grif", tray_icon())
             .tooltip(tray_tooltip(&settings.shortcut, None))
@@ -820,10 +829,12 @@ pub fn run() {
             TrayEvent::Menu(id) if id == "record" => {
                 tray_handle.update(|c: &mut Ctl, _| c.dispatch(Event::Hotkey))
             }
-            TrayEvent::Menu(id) if id == "output-folder" => {
-                let _ = std::fs::create_dir_all(&folder);
-                crate::platform::open_path(&folder);
-            }
+            // The folder as the settings are now, not as they were at startup.
+            TrayEvent::Menu(id) if id == "output-folder" => tray_handle.update(|c: &mut Ctl, _| {
+                let folder = &c.settings.output_dir;
+                let _ = std::fs::create_dir_all(folder);
+                crate::platform::open_path(folder);
+            }),
             TrayEvent::Menu(id) if id == "config" => tray_settings.open(),
             TrayEvent::Menu(id) if id == "update" => {
                 tray_handle.update(|c: &mut Ctl, _| c.open_about())
@@ -838,6 +849,7 @@ pub fn run() {
     .map_err(|e| eprintln!("tray unavailable: {e:?}"))
     .ok();
 
+    let settings_for_updates = settings.clone();
     let me2 = me.clone();
     let app = app.init(move || Ctl {
         session: Session::default(),
@@ -859,7 +871,7 @@ pub fn run() {
         tray,
     });
 
-    let open_settings = std::env::args().any(|a| a == "--settings");
+    let open_settings = first_run || std::env::args().any(|a| a == "--settings");
     let open_about = std::env::args().any(|a| a == "--about");
     // After the host exists: register the shortcut and report configuration errors.
     let checker = me.clone();
@@ -879,6 +891,6 @@ pub fn run() {
             c.show_update_outcome();
         });
     });
-    watch_updates(me.clone());
+    watch_updates(me.clone(), &settings_for_updates);
     app.run();
 }

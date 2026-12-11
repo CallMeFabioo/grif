@@ -7,6 +7,24 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Settings: **Change…** picks the GIF folder with the Windows folder dialog.
+- Settings: **Start with Windows** switch (the per-user `Run` value the installer also writes).
+- The first launch opens Settings, so a new user sees Grif is running and its shortcut.
+
+### Changed
+
+- The installer accepts Windows 10 version 2004 (build 19041) or later, x64. Grif is still
+  validated only on Windows 11 x64.
+- `grif.exe` links the C runtime statically and needs no Visual C++ Redistributable.
+- Packaging builds no update feed into `grif.exe` unless `-UpdateFeed` is given, so a shared
+  installer carries no path from the build machine; a copy without a feed does not poll.
+
+### Fixed
+
+- Tray **Open GIF folder** opens the current folder after it changes, without a restart.
+
 ## [0.1.2] - 2026-11-30
 
 ### Fixed
