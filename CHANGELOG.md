@@ -7,6 +7,8 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-11
+
 ### Added
 
 - Settings: **Change…** picks the GIF folder with the Windows folder dialog.
