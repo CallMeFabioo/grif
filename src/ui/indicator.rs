@@ -262,3 +262,131 @@ mod tests {
         );
     }
 }
+
+/// Properties over monitor placement, DPI scale, resolution, and selections at each edge.
+/// These stay in logical monitor coordinates, so they also catch accidentally scaling a
+/// monitor's global origin into the overlay layout.
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use crate::geometry::{MIN_SIDE, MonitorRect};
+    use tear_pbt::prelude::*;
+
+    const GAP: f32 = 8.0;
+    const EPS: f32 = 0.001;
+
+    /// Resolutions are large enough for the pill at every generated scale, including the
+    /// smallest fitting dimensions. Origins intentionally include monitors to the left/above.
+    fn monitor() -> Gen<MonitorGeometry> {
+        r#gen::tuple((
+            r#gen::i32_range(-16_000..=16_000),
+            r#gen::i32_range(-9_000..=9_000),
+            r#gen::u32_range(540..=7_680),
+            r#gen::u32_range(80..=4_320),
+            r#gen::f64_range(1.0..=2.0),
+        ))
+        .map(|(x, y, w, h, scale)| MonitorGeometry {
+            origin: (x, y),
+            size: (w, h),
+            scale,
+        })
+    }
+
+    // Exercise exact screen edges as well as centered selections.
+    fn axis(edge: u32, fraction: f64, extent: u32) -> (u32, u32) {
+        let length = MIN_SIDE + (f64::from(extent - MIN_SIDE) * fraction).round() as u32;
+        let start = match edge {
+            0 => 0,
+            1 => (extent - length) / 2,
+            _ => extent - length,
+        };
+        (start, length)
+    }
+
+    fn target() -> Gen<Target> {
+        r#gen::tuple((
+            monitor(),
+            r#gen::u32_range(0..=2),
+            r#gen::u32_range(0..=2),
+            r#gen::f64_range(0.0..=1.0),
+            r#gen::f64_range(0.0..=1.0),
+        ))
+        .map(|(monitor, ex, ey, fw, fh)| {
+            let (x, w) = axis(ex, fw, monitor.size.0);
+            let (y, h) = axis(ey, fh, monitor.size.1);
+            Target {
+                hmonitor: 42,
+                monitor,
+                rect: MonitorRect { x, y, w, h },
+            }
+        })
+    }
+
+    fn inside(rect: [f32; 4], width: f32, height: f32) -> bool {
+        rect[0] >= -EPS
+            && rect[1] >= -EPS
+            && rect[0] + rect[2] <= width + EPS
+            && rect[1] + rect[3] <= height + EPS
+    }
+
+    #[tear_pbt::test(runs = 2000)]
+    fn indicator_layout_is_bounded_and_origin_independent() {
+        property((target(),), |_cx, (target,)| {
+            let monitor = target.monitor;
+            let indicator_layout = layout(&target);
+            let screen_w = (f64::from(monitor.size.0) / monitor.scale) as f32;
+            let screen_h = (f64::from(monitor.size.1) / monitor.scale) as f32;
+            let selection = monitor.to_logical(target.rect);
+            let [wx, wy, ww, wh] = indicator_layout.window;
+            let [fx, fy, fw, fh] = indicator_layout.frame;
+            let [px, py] = indicator_layout.pill;
+            let frame = [wx + fx, wy + fy, fw, fh];
+            // A child outside its own window can be clipped even when it fits on screen.
+            prop_assert!(inside([px, py, PILL.0, PILL.1], ww, wh));
+            prop_assert!(inside(indicator_layout.frame, ww, wh));
+            prop_assert!(
+                inside(indicator_layout.window, screen_w, screen_h),
+                "{indicator_layout:?}"
+            );
+            // The frame still encloses the selected crop, including selections flush with an
+            // edge where the border must be clipped inward.
+            prop_assert!(frame[0] <= selection[0] + EPS);
+            prop_assert!(frame[1] <= selection[1] + EPS);
+            prop_assert!(frame[0] + frame[2] + EPS >= selection[0] + selection[2]);
+            prop_assert!(frame[1] + frame[3] + EPS >= selection[1] + selection[3]);
+
+            // Layout is monitor-local: moving the same monitor to a negative desktop origin
+            // must not move any overlay child.
+            let local = MonitorGeometry {
+                origin: (0, 0),
+                ..monitor
+            };
+            prop_assert_eq!(
+                indicator_layout,
+                layout(&Target {
+                    monitor: local,
+                    ..target
+                })
+            );
+        })
+        .check();
+    }
+
+    #[tear_pbt::test(runs = 2000)]
+    fn pill_avoids_the_recording_area_when_a_vertical_gap_fits() {
+        property((target(),), |_cx, (target,)| {
+            let l = layout(&target);
+            let [_, y, _, h] = target.monitor.to_logical(target.rect);
+            let screen_h = (f64::from(target.monitor.size.1) / target.monitor.scale) as f32;
+            let top = l.window[1] + l.pill[1];
+            if y.max(screen_h - (y + h)) >= PILL.1 + GAP + EPS {
+                prop_assert!(
+                    top + PILL.1 + GAP <= y + EPS || top >= y + h + GAP - EPS,
+                    "control at {top}, selection {y}..{}",
+                    y + h
+                );
+            }
+        })
+        .check();
+    }
+}

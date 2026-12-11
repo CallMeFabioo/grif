@@ -5,8 +5,8 @@
 //! `cargo build --examples && cargo build && target/debug/examples/e2e.exe`
 //!
 //! Moves the mouse and presses `ctrl+alt+g`/Esc: do not use the computer while it runs (~1 min).
-//! Needs no other Grif running (it is single-instance; the test refuses to start otherwise) and,
-//! for section 3, a second 1920×1080 monitor to the right of the primary one.
+//! Quit any other Grif first. The main suite needs one display. Section 3 repeats on
+//! a secondary display when available, unless --primary-only is passed.
 //! Results are in `proof/e2e/` (GIFs, screenshots, and `REPORT.md`).
 
 use std::fs::{self, File};
@@ -16,13 +16,17 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use grif::geometry::MonitorGeometry;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetCursorPos, GetWindowRect, SetCursorPos,
+};
+use windows_capture::monitor::Monitor;
 
 const PALETTE: [[u8; 3]; 6] = [
     [230, 30, 30],
@@ -426,30 +430,37 @@ fn working_set_kb(pid: u32) -> Option<u64> {
         .ok()
 }
 
-/// Whether one monitor holds the whole desktop rectangle `(x, y, w, h)`.
-fn one_monitor_holds(rect: (i32, i32, i32, i32)) -> bool {
-    let (x, y, w, h) = rect;
-    let r = RECT {
-        left: x,
-        top: y,
-        right: x + w,
-        bottom: y + h,
-    };
-    unsafe {
-        let mon = MonitorFromRect(&r, MONITOR_DEFAULTTONULL);
-        if mon.is_invalid() {
-            return false;
-        }
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if !GetMonitorInfoW(mon, &mut info).as_bool() {
-            return false;
-        }
-        let m = info.rcMonitor;
-        m.left <= r.left && m.top <= r.top && m.right >= r.right && m.bottom >= r.bottom
-    }
+/// Center a physical fixture, leaving space on every side for the drag and the cursor.
+fn centered(m: MonitorGeometry, w: i32, h: i32) -> (i32, i32, i32, i32) {
+    let (mw, mh) = (m.size.0 as i32, m.size.1 as i32);
+    let (w, h) = (w.min(mw - 48), h.min(mh - 48));
+    (m.origin.0 + (mw - w) / 2, m.origin.1 + (mh - h) / 2, w, h)
+}
+
+fn park_cursor(m: MonitorGeometry) {
+    move_to(m.origin.0 + 12, m.origin.1 + 12);
+}
+
+/// Use the real monitor handles. A failed enumeration is not a single-monitor setup.
+fn displays() -> Result<Vec<MonitorGeometry>, String> {
+    let primary = Monitor::primary().map_err(|e| e.to_string())?;
+    let mut all = Monitor::enumerate().map_err(|e| e.to_string())?;
+    let index = all
+        .iter()
+        .position(|m| *m == primary)
+        .ok_or("primary monitor missing")?;
+    all.swap(0, index);
+    all.into_iter()
+        .map(|m| {
+            grif::capture::monitor_geometry(m.as_raw_hmonitor() as isize)
+                .ok_or_else(|| "monitor disconnected during enumeration".into())
+        })
+        .collect()
+}
+
+fn result_path(result: &str) -> Option<&Path> {
+    let (path, _) = result.strip_prefix("RESULT ")?.rsplit_once(" frames=")?;
+    Some(Path::new(path))
 }
 
 /// PIDs of every running `grif.exe`, whichever copy (installed or built).
@@ -515,18 +526,22 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let out = root.join("proof").join("e2e");
+    let primary_only = std::env::args().any(|a| a == "--primary-only");
+    let out = root
+        .join("proof")
+        .join(if primary_only { "e2e-primary" } else { "e2e" });
     let _ = fs::remove_dir_all(&out);
     let gif_dir = out.join("gifs");
     fs::create_dir_all(&gif_dir).unwrap();
     let config = out.join("config.json");
-    fs::write(
-        &config,
-        format!(
-            "{{\"shortcut\":\"ctrl+alt+g\",\"fps\":15,\"cursor\":true,\"output_dir\":{:?},\"max_duration_secs\":60}}",
-            gif_dir.display().to_string()
-        ),
-    )
+    // A near-full-height selection forces Stop inside the recorded area even on 4K displays.
+    grif::settings::Settings {
+        output_dir: gif_dir.clone(),
+        max_height: 4320,
+        check_for_updates: false,
+        ..Default::default()
+    }
+    .save(&config)
     .unwrap();
     let release = std::env::args().any(|a| a == "--release");
     let bin = root.join("target").join("debug");
@@ -565,6 +580,30 @@ fn main() {
         eprintln!("NOT RUN: {why}");
         std::process::exit(2);
     }
+    let monitors = displays().unwrap_or_else(|why| {
+        r.note(format!("**Not run: {why}**"));
+        fs::write(out.join("REPORT.md"), r.lines.join("\n")).unwrap();
+        std::process::exit(2);
+    });
+    let primary = monitors[0];
+    r.note(format!("Displays (primary first): {monitors:?}"));
+    let tested = if primary_only {
+        &monitors[..1]
+    } else {
+        &monitors[..]
+    };
+    for m in tested {
+        if m.size.0 < 640
+            || !(480..=4368).contains(&m.size.1)
+            || f64::from(m.size.0 - 48) / m.scale < f64::from(grif::ui::indicator::PILL.0)
+        {
+            r.note(format!(
+                "**Not run: display cannot fit the Stop test: {m:?}**"
+            ));
+            fs::write(out.join("REPORT.md"), r.lines.join("\n")).unwrap();
+            std::process::exit(2);
+        }
+    }
     let mut original = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut original);
@@ -581,27 +620,56 @@ fn main() {
         ),
     );
 
+    if r.failures != 0 {
+        drop(app);
+        fs::write(out.join("REPORT.md"), r.lines.join("\n")).unwrap();
+        std::process::exit(1);
+    }
+
     // ---------- 1. complete shortcut flow ----------
     r.title("1. Shortcut → selection → recording → shortcut → GIF");
-    let rect = (300, 200, 480, 320);
+    let rect = centered(primary, 480, 320);
     let mut fx = fixture(&fixture_exe, rect, 500, 5000);
     // The selector opens on the cursor's monitor: ensure it is the primary monitor.
     move_to(rect.0 - 20, rect.1 - 20);
     std::thread::sleep(Duration::from_millis(200));
     hotkey();
     std::thread::sleep(Duration::from_millis(900));
-    screenshot(&out.join("1-selector-open.png"), 250, 150, 900, 450);
+    screenshot(
+        &out.join("1-selector-open.png"),
+        rect.0 - 20,
+        rect.1 - 20,
+        rect.2 + 40,
+        rect.3 + 40,
+    );
     drag((rect.0, rect.1), (rect.0 + rect.2, rect.1 + rect.3));
     let released = Instant::now();
-    move_to(1900, 1060); // cursor outside the recorded area
+    park_cursor(primary); // cursor outside the recorded area
     std::thread::sleep(Duration::from_millis(1500));
-    screenshot(&out.join("1-recording.png"), 250, 150, 600, 450);
+    screenshot(
+        &out.join("1-recording.png"),
+        rect.0 - 20,
+        rect.1 - 20,
+        rect.2 + 40,
+        rect.3 + 40,
+    );
     std::thread::sleep(Duration::from_millis(4500));
     hotkey();
     let elapsed = released.elapsed().as_secs_f64();
     let res = app.wait_for("RESULT", Duration::from_secs(20), &mut log);
     std::thread::sleep(Duration::from_millis(600));
-    screenshot(&out.join("1-result.png"), 1380, 560, 540, 520);
+    let mut bounds = RECT::default();
+    if let Ok(hwnd) = unsafe { FindWindowW(None, windows::core::w!("Grif")) }
+        && unsafe { GetWindowRect(hwnd, &mut bounds) }.is_ok()
+    {
+        screenshot(
+            &out.join("1-result.png"),
+            bounds.left,
+            bounds.top,
+            bounds.right - bounds.left,
+            bounds.bottom - bounds.top,
+        );
+    }
     let _ = fx.kill();
     r.check(
         res.is_some(),
@@ -656,10 +724,11 @@ fn main() {
     let before = gifs(&gif_dir).len();
     hotkey();
     std::thread::sleep(Duration::from_millis(900));
-    screenshot(&out.join("2-selector-before-esc.png"), 660, 440, 600, 200);
+    let (x, y, w, h) = centered(primary, 600, 200);
+    screenshot(&out.join("2-selector-before-esc.png"), x, y, w, h);
     esc();
     std::thread::sleep(Duration::from_millis(900));
-    screenshot(&out.join("2-after-esc.png"), 660, 440, 600, 200);
+    screenshot(&out.join("2-after-esc.png"), x, y, w, h);
     app.drain(&mut log);
     r.check(
         gifs(&gif_dir).len() == before,
@@ -675,14 +744,14 @@ fn main() {
     let before = gifs(&gif_dir).len();
     app.drain(&mut log);
     let mark = log.len();
-    let rect = (300, 200, 400, 260);
+    let rect = centered(primary, 400, 260);
     let mut fx = fixture(&fixture_exe, rect, 500, i64::MAX);
     move_to(rect.0 - 20, rect.1 - 20);
     std::thread::sleep(Duration::from_millis(200));
     hotkey();
     std::thread::sleep(Duration::from_millis(900));
     drag((rect.0, rect.1), (rect.0 + rect.2, rect.1 + rect.3));
-    move_to(1900, 1060);
+    park_cursor(primary);
     std::thread::sleep(Duration::from_millis(1500));
     let recording = indicator_window().is_some_and(|w| w.visible);
     esc();
@@ -721,38 +790,30 @@ fn main() {
         format!("temporary files removed ({parts} `.part`)"),
     );
 
-    // ---------- 3. Stop button, indicator over the area, second monitor ----------
-    r.title(
-        "3. Indicator Stop button, with the indicator inside the recorded area (capture exclusion)",
-    );
-    let rect = (2300, 40, 500, 1000); // second monitor; no room above or below
-    'second_monitor: {
-        // The layout this section was written for: a second 1920×1080 monitor to the right of
-        // the primary one. Without it the drag lands off-screen; fail and say why instead.
-        if !one_monitor_holds(rect) {
-            r.check(
-                false,
-                format!(
-                    "second monitor holds the area {rect:?} (x, y, w, h): no monitor covers \
-                     it; connect a 1920×1080 monitor to the right of the primary one"
-                ),
-            );
-            break 'second_monitor;
-        }
+    // ---------- 3. Stop, click-through and capture exclusion on each display ----------
+    for (index, &monitor) in tested.iter().enumerate() {
+        let before = r.failures;
+        let role = if index == 0 { "primary" } else { "secondary" };
+        r.title(&format!(
+            "3.{index} Stop and capture exclusion on {role} display {monitor:?}"
+        ));
+        // 24 physical pixels above and below leave no room for the 40 pt control.
+        let px = |pt: f64| (pt * monitor.scale).round() as i32;
+        let rect = centered(monitor, px(300.0).max(500), monitor.size.1 as i32 - 48);
         let mut fx = fixture(&fixture_exe, rect, 500, i64::MAX);
         move_to(rect.0 + 10, rect.1 + 10);
         std::thread::sleep(Duration::from_millis(200));
         hotkey();
         std::thread::sleep(Duration::from_millis(900));
         drag((rect.0, rect.1), (rect.0 + rect.2, rect.1 + rect.3));
-        move_to(3800, 1060);
+        park_cursor(monitor);
         std::thread::sleep(Duration::from_millis(2500));
         screenshot(
-            &out.join("3-recording-indicator-over-area.png"),
-            2280,
-            20,
-            540,
-            200,
+            &out.join(format!("3-{index}-recording-indicator-over-area.png")),
+            rect.0 - 12,
+            rect.1 - 12,
+            rect.2 + 24,
+            px(80.0),
         );
         let ind = indicator_window();
         r.note(format!("Native indicator window during recording: {ind:?}"));
@@ -772,7 +833,7 @@ fn main() {
         std::thread::sleep(Duration::from_millis(400));
         let middle = indicator_window();
         // Pill (270×40) in the selection's top-right corner, 8 pt below the top; button on the right.
-        let (bx, by) = (rect.0 + rect.2 - 10 - 35, rect.1 + 8 + 20);
+        let (bx, by) = (rect.0 + rect.2 - px(45.0), rect.1 + px(28.0));
         move_to(bx, by);
         std::thread::sleep(Duration::from_millis(400));
         let on_button = indicator_window();
@@ -786,6 +847,13 @@ fn main() {
             "outline does not block the mouse inside the area; only the Stop button receives clicks"
                 .into(),
         );
+        if r.failures != before {
+            // Never click through a missing or misplaced Stop button into another app.
+            esc();
+            let _ = fx.kill();
+            let _ = fx.wait();
+            break;
+        }
         click(bx, by);
         let res = app.wait_for("RESULT", Duration::from_secs(20), &mut log);
         let _ = fx.kill();
@@ -797,16 +865,15 @@ fn main() {
                 res.clone().unwrap_or_default()
             ),
         );
-        if let Some(path) = res
-            .as_ref()
-            .and_then(|l| l.split(' ').nth(1))
-            .map(PathBuf::from)
-        {
-            let i = inspect(&path, Some(&out.join("3-frames")));
+        if let Some(path) = res.as_deref().and_then(result_path) {
+            let i = inspect(path, Some(&out.join(format!("3-{index}-frames"))));
             r.note(describe(&i));
             r.check(
-                (i.w, i.h) == (500, 1000),
-                format!("dimensions on second monitor (500×1000): {}×{}", i.w, i.h),
+                (i32::from(i.w), i32::from(i.h)) == (rect.2, rect.3),
+                format!(
+                    "expected {}×{} on {role} display: {}×{}",
+                    rect.2, rect.3, i.w, i.h
+                ),
             );
             r.check(
                 i.foreign_pct < 0.5,
@@ -815,8 +882,14 @@ fn main() {
                     i.foreign_pct
                 ),
             );
+        } else {
+            r.check(false, "missing result path for Stop".into());
         }
-        let indicator = log.iter().find(|l| l.starts_with("INDICATOR")).cloned();
+        let indicator = log
+            .iter()
+            .rev()
+            .find(|l| l.starts_with("INDICATOR"))
+            .cloned();
         r.note(format!(
             "Rune's exclusion report: `{}`",
             indicator.unwrap_or_else(|| "not reported".into())
@@ -827,9 +900,18 @@ fn main() {
         std::thread::sleep(Duration::from_millis(500));
     }
 
+    if tested.len() == 1 {
+        let why = if monitors.len() == 1 {
+            "not connected"
+        } else {
+            "--primary-only"
+        };
+        r.note(format!("SKIP: secondary display ({why})"));
+    }
+
     // ---------- 4. static screen ----------
     r.title("4. Stop with a completely static screen");
-    let rect = (400, 300, 300, 200);
+    let rect = centered(primary, 300, 200);
     let mut fx = fixture(&fixture_exe, rect, 500, 0);
     move_to(rect.0 + 10, rect.1 + 10); // selector opens on the cursor's monitor
     std::thread::sleep(Duration::from_millis(200));
@@ -837,18 +919,14 @@ fn main() {
     std::thread::sleep(Duration::from_millis(900));
     drag((rect.0, rect.1), (rect.0 + rect.2, rect.1 + rect.3));
     let released = Instant::now();
-    move_to(1900, 1060);
+    park_cursor(primary);
     std::thread::sleep(Duration::from_millis(3000));
     hotkey();
     let real = released.elapsed().as_secs_f64();
     let res = app.wait_for("RESULT", Duration::from_secs(20), &mut log);
     let _ = fx.kill();
-    if let Some(path) = res
-        .as_ref()
-        .and_then(|l| l.split(' ').nth(1))
-        .map(PathBuf::from)
-    {
-        let i = inspect(&path, None);
+    if let Some(path) = res.as_deref().and_then(result_path) {
+        let i = inspect(path, None);
         r.note(describe(&i));
         let gifd = f64::from(i.cs) / 100.0;
         r.check(i.segments.len() == 1 && (real - gifd) >= -0.05 && (real - gifd) < 0.8, format!("one image lasting {gifd:.2}s (actual {real:.2}s): stopping did not depend on a new frame"));
@@ -866,7 +944,7 @@ fn main() {
     // ---------- 5. repeated sessions and memory ----------
     r.title("5. Five consecutive sessions (stability and memory)");
     let pid = app.child.id();
-    let rect = (300, 200, 640, 480);
+    let rect = centered(primary, 640, 480);
     let mut fx = fixture(&fixture_exe, rect, 200, i64::MAX);
     let mut mem = Vec::new();
     let mut ok = 0;
@@ -874,7 +952,7 @@ fn main() {
         hotkey();
         std::thread::sleep(Duration::from_millis(800));
         drag((rect.0, rect.1), (rect.0 + rect.2, rect.1 + rect.3));
-        move_to(1900, 1060);
+        park_cursor(primary);
         std::thread::sleep(Duration::from_millis(2000));
         hotkey();
         if app
@@ -916,7 +994,7 @@ fn main() {
         .collect();
     let unique: std::collections::HashSet<_> = names.iter().collect();
     r.check(
-        unique.len() == names.len() && names.len() >= 7,
+        unique.len() == names.len() && names.len() == 7 + tested.len(),
         format!("{} GIFs with unique names: {names:?}", names.len()),
     );
     r.check(
@@ -935,7 +1013,7 @@ fn main() {
         "app restarted with the settings window".into(),
     );
     std::thread::sleep(Duration::from_millis(1200));
-    match settings_window() {
+    match ready.and_then(|_| settings_window()) {
         None => r.check(false, "settings window not found".into()),
         Some((ox, oy, scale)) => {
             let pos = settings_positions();
@@ -982,7 +1060,7 @@ fn main() {
                 count(&log) == before,
                 "the old shortcut (Ctrl+Alt+G) was released".into(),
             );
-            move_to(960, 540);
+            park_cursor(primary);
             chord(&[VK_CONTROL, VK_SHIFT], VK_F9);
             std::thread::sleep(Duration::from_millis(900));
             app.drain(&mut log);

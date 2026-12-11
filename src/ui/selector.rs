@@ -262,6 +262,58 @@ mod tests {
         assert!(rt.state.id.is_none());
     }
 
+    /// Reuse the selector after moving to a different display. A release from the
+    /// old drag must not confirm a selection on the new monitor.
+    #[tear_pbt::test(runs = 2000)]
+    fn switching_monitors_discards_the_old_drag_and_uses_the_new_dpi() {
+        use crate::geometry::MonitorRect;
+        use tear_pbt::prelude::*;
+
+        let display = r#gen::tuple((
+            r#gen::i32_range(-8000..=8000),
+            r#gen::i32_range(-4320..=4320),
+            r#gen::u32_range(4..=8),
+        ));
+        property(
+            (display, r#gen::u32_range(20..=500)),
+            |_cx, ((x, y, dpi), w)| {
+                let events = Arc::new(Mutex::new(Vec::new()));
+                let mut rt = runtime(events.clone(), 1.5);
+                rt.pointer_down(30.0, 40.0);
+                rt.pointer_move(80.0, 90.0);
+                rt.frame(1.0 / 60.0);
+                prop_assert!(rt.state.drag.is_some());
+                let monitor = MonitorGeometry {
+                    origin: (x, y),
+                    size: (800 * dpi / 4, 600 * dpi / 4),
+                    scale: f64::from(dpi) / 4.0,
+                };
+                rt.state.reset(SessionId(10), 123, monitor, (1920, 1200));
+                rt.pointer_up(100.0, 100.0);
+                rt.pointer_down(100.0 + w as f32, 200.0);
+                rt.pointer_move(100.0, 80.0);
+                rt.pointer_up(100.0, 80.0);
+                rt.frame(1.0 / 60.0);
+                let expected = Event::SelectionConfirmed {
+                    id: SessionId(10),
+                    target: Target {
+                        hmonitor: 123,
+                        monitor,
+                        rect: MonitorRect {
+                            x: 25 * dpi,
+                            y: 20 * dpi,
+                            w: (w * dpi + 2) / 4,
+                            h: 30 * dpi,
+                        },
+                    },
+                };
+                let received = events.lock().unwrap();
+                prop_assert_eq!(received.as_slice(), &[expected]);
+            },
+        )
+        .check();
+    }
+
     #[test]
     fn click_without_drag_does_not_confirm() {
         let events = Arc::new(Mutex::new(Vec::new()));
