@@ -43,7 +43,32 @@ For a typical recording: start Grif, press **Ctrl+Alt+G**, drag around an applic
 UI, demonstrate an interaction, then press **Ctrl+Alt+G** again. Grif saves the GIF and
 opens the result window.
 
-## Build and run
+## Install
+
+1. Download `Grif-<version>-windows-x64-setup.exe` from the
+   [latest release](https://github.com/CallMeFabioo/grif/releases/latest).
+2. Run it. Grif is not code-signed, so Windows SmartScreen may stop it the first time: choose
+   **More info > Run anyway**.
+3. Setup installs Grif for your user only, without administrator rights, in
+   `%LOCALAPPDATA%\Programs\Grif`, and adds a Start menu shortcut. A desktop shortcut and
+   **Start Grif with Windows** are optional.
+
+Grif needs Windows 11 x64, where it has been validated, or Windows 10 version 2004 or later x64,
+which the installer accepts but which has not been tested yet. It needs no Visual C++
+Redistributable.
+
+On first launch Grif opens its Settings window, so you can see that it is running (the tray icon
+may be hidden in the taskbar's overflow) and which shortcut records. See [Usage](#usage).
+
+**Updates.** The installed copy checks the GitHub releases and offers each new version from the
+tray (see [Updates](#updates)). Running a newer setup by hand also works: it upgrades the existing
+installation and keeps your settings and GIFs.
+
+**Uninstall.** Windows **Settings > Apps > Installed apps > Grif > Uninstall**. This removes the
+program and the Start with Windows entry. Your settings (`%APPDATA%\Grif`) and GIFs
+(`%USERPROFILE%\Videos\Grif`) stay; delete those folders to remove them too.
+
+## Build from source
 
 Install [Rust through rustup](https://rustup.rs/) and the Visual Studio Build Tools
 with **Desktop development with C++** and a Windows SDK. The repository pins its
@@ -55,67 +80,14 @@ cd grif
 cargo run --release
 ```
 
-The repository is private, so cloning requires access. After building, you can also
-launch `target\release\grif.exe` directly.
-
-## Installing on Windows
-
-Download `Grif-<version>-windows-x64-setup.exe` from the
-[latest release](https://github.com/CallMeFabioo/grif/releases/latest) and run it. Installed copies
-update themselves from the same releases (see [Updates](#updates)).
-
-Packaging produces the same per-user installer in `dist\`:
-
-- **Installer (`Grif-<version>-windows-x64-setup.exe`):** installs to
-  `%LOCALAPPDATA%\Programs\Grif` without administrator rights, on Windows 11 x64 or Windows 10
-  2004+ x64. It creates a Start Menu shortcut; desktop and autostart shortcuts are optional tasks.
-  Settings stay in `%APPDATA%\Grif` and GIFs in `%USERPROFILE%\Videos\Grif`; uninstalling keeps
-  both (and removes the Start with Windows entry).
-- `grif.exe` links the C runtime statically (`.cargo/config.toml`), so it needs no Visual C++
-  Redistributable on a clean machine.
-- The executables are not digitally signed. On first launch, Windows SmartScreen may ask you to
-  confirm with **More info > Run anyway**.
-- On first launch Grif opens its Settings window, so a new user sees that it is running (the tray
-  icon may be hidden in the taskbar's overflow) and which shortcut records.
-
-Build the installer (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php),
-`winget install JRSoftware.InnoSetup`). A release is tagged and packaged only after the
-end-to-end test passes against the release build (see
-[Which test a change needs](#which-test-a-change-needs)):
-
-```powershell
-cargo build --release; cargo build --examples
-target\debug\examples\e2e.exe --release        # release gate: must end with "0 failure(s)"
-.\scripts\bump-version.ps1 patch -Commit -Tag   # next release and its git tag
-git push origin main vX.Y.Z                      # the tag must be on GitHub before publishing
-.\scripts\package-windows.ps1 -GitHubRelease -Notes "One line on what changed"
-```
-
-The script builds the release, verifies the version embedded in `grif.exe`, runs Inno Setup, and
-writes `dist\Grif-<version>-windows-x64-setup.exe` with `SHA256SUMS.txt`. With `-GitHubRelease`
-it also signs `latest.json` and publishes the GitHub release of the tag (`gh release create`):
-the setup, `latest.json`, `latest.json.sig`, and the version's CHANGELOG section as notes.
-Without it nothing is published.
-
-The default installer is safe to give to someone else: it contains no path from the build
-machine and follows the GitHub releases. The release build also remaps the local source paths
-that panic messages carry (your profile, Cargo and rustup folders, the checkout), and the package
-fails if `grif.exe` still contains your profile or checkout path. `-UpdateFeed FOLDER` builds a
-folder feed into the executable instead and publishes the setup there; use it only for copies
-that can reach that folder.
-
-**The signing key.** Installed copies accept a `latest.json` only with a valid Ed25519 signature
-(`latest.json.sig`) from the release key, whose public half is built into `src/update.rs`. The
-secret lives outside the repository, in `%APPDATA%\Grif-release\update-signing.key` (or the file
-`GRIF_SIGNING_KEY` names), and was created once with `cargo run --example release_sign -- keygen`.
-**Back it up**: without it no installed copy can be updated again (a new key needs a release
-that installed copies would refuse). Never commit it.
+After building, you can also launch `target\release\grif.exe` directly. A copy built from source
+never updates itself; only the installed copy does. `grif.exe` links the C runtime statically
+(`.cargo/config.toml`), so it runs on a clean machine too. To build the installer, see
+[Releasing](#releasing).
 
 ## Usage
 
-```powershell
-cargo run --release
-```
+Start Grif from the Start menu (or with `cargo run --release` in a checkout).
 
 1. The app stays in the system tray (Grif icon). Default shortcut: **Ctrl+Alt+G**.
 2. Press the shortcut with the cursor on the desired monitor: the screen dims slightly while live content remains visible.
@@ -137,6 +109,12 @@ task writes) with the running `grif.exe`'s path; it is not stored in `config.jso
 Configuration keys are `shortcut`, `fps`, `cursor`, `output_dir`, `max_duration_secs`,
 `max_width`, `max_height`, `check_for_updates`, and `update_source`. Only the current Grif names
 and paths are supported; there are no legacy configuration fallbacks or command-line aliases.
+
+Recording without the interface, useful for diagnostics:
+
+```powershell
+grif --record-region X,Y,WIDTH,HEIGHT --seconds 3 [--output-dir FOLDER] [--fps 15] [--no-cursor]
+```
 
 ## Updates
 
@@ -174,11 +152,41 @@ Development builds (`cargo build`) and copies without the Inno uninstaller (`uni
 check for updates. To read a feed by hand, with the same signature check:
 `cargo run --example update_check [-- FOLDER_OR_URL]`.
 
-Recording without the interface, useful for diagnostics:
+## Releasing
+
+For maintainers. Building the installer requires [Inno Setup 6](https://jrsoftware.org/isinfo.php)
+(`winget install JRSoftware.InnoSetup`), and publishing requires the GitHub CLI (`gh`). A release
+is tagged and packaged only after the end-to-end test passes against the release build (see
+[Which test a change needs](#which-test-a-change-needs)):
 
 ```powershell
-grif --record-region X,Y,WIDTH,HEIGHT --seconds 3 [--output-dir FOLDER] [--fps 15] [--no-cursor]
+cargo build --release; cargo build --examples
+target\debug\examples\e2e.exe --release        # release gate: must end with "0 failure(s)"
+.\scripts\bump-version.ps1 patch -Commit -Tag   # next release and its git tag
+git push origin main vX.Y.Z                      # the tag must be on GitHub before publishing
+.\scripts\package-windows.ps1 -GitHubRelease -Notes "One line on what changed"
 ```
+
+The script builds the release, verifies the version embedded in `grif.exe`, runs Inno Setup, and
+writes `dist\Grif-<version>-windows-x64-setup.exe` with `SHA256SUMS.txt`. With `-GitHubRelease`
+it also signs `latest.json` and publishes the GitHub release of the tag (`gh release create`):
+the setup, `latest.json`, `latest.json.sig`, and the version's CHANGELOG section as notes.
+Without it nothing is published.
+
+The default installer is safe to give to someone else: it contains no path from the build
+machine and follows the GitHub releases. The release build also remaps the local source paths
+that panic messages carry (your profile, Cargo and rustup folders, the checkout), and the package
+fails if `grif.exe` still contains your profile or checkout path. `-UpdateFeed FOLDER` builds a
+folder feed into the executable instead and publishes the setup there; use it only for copies
+that can reach that folder.
+
+**The signing key.** Installed copies accept a `latest.json` only with a valid Ed25519 signature
+(`latest.json.sig`) from the release key, whose public half is built into `src/update.rs`. The
+secret lives outside the repository, in `%APPDATA%\Grif-release\update-signing.key` (or the file
+`GRIF_SIGNING_KEY` names), and was created once with `cargo run --example release_sign -- keygen`.
+**Back it up**: without it no installed copy can be updated again (a new key needs a release
+that installed copies would refuse). Never commit it. `cargo run --example release_sign -- public`
+prints the public half of the key in use, to compare with `src/update.rs`.
 
 ## Architecture
 
