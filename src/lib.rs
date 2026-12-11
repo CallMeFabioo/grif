@@ -6,6 +6,7 @@ pub mod app;
 pub mod capture;
 #[cfg(windows)]
 pub mod cli;
+pub mod controller;
 pub mod encoder;
 pub mod geometry;
 pub mod icon;

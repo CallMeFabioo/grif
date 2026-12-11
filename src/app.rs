@@ -16,7 +16,8 @@ use rune::{
 };
 
 use crate::capture::{CaptureOptions, Recording, local_stamp, monitor_at, monitor_geometry};
-use crate::session::{Effect, Event, Phase, Session, SessionId, Target};
+use crate::controller::{Backend, Controller};
+use crate::session::{Event, Phase, SessionId, Target};
 use crate::settings::{Settings, config_path};
 use crate::ui::about::{self, About, Status};
 use crate::ui::indicator::{self, Indicator};
@@ -35,9 +36,22 @@ const HIDE_GRACE: Duration = Duration::from_millis(150);
 pub const QUIT_LINK: &str = "grif://quit";
 
 pub struct Ctl {
-    session: Session,
+    /// The session, the active recording and the windows the session drives.
+    flow: Controller<Shell>,
+    me: AppHandle<Ctl>,
+    settings_window: AppHandle<SettingsUi>,
+    about_window: AppHandle<About>,
+    hotkey: Hotkey,
+    /// The newer build the feed offers, with the folder it came from.
+    update: Option<AvailableUpdate>,
+    installing_update: bool,
+    tray: Option<Tray>,
+}
+
+/// The session's side of the app: selector, indicator, result window and captures.
+/// The [`Controller`] drives it through [`Backend`].
+struct Shell {
     settings: Settings,
-    recording: Option<(SessionId, Recording)>,
     unique: u64,
     me: AppHandle<Ctl>,
     selector: AppHandle<Selector>,
@@ -47,15 +61,8 @@ pub struct Ctl {
     preview: rune::Pixels,
     /// Stops the current preview thread.
     preview_stop: Option<Arc<AtomicBool>>,
-    settings_window: AppHandle<SettingsUi>,
-    about_window: AppHandle<About>,
-    hotkey: Hotkey,
     /// Global Esc, registered only while the indicator is on screen.
     escape: Option<ShortcutId>,
-    /// The newer build the feed offers, with the folder it came from.
-    update: Option<AvailableUpdate>,
-    installing_update: bool,
-    tray: Option<Tray>,
 }
 
 #[derive(Clone)]
@@ -109,106 +116,123 @@ fn sink_for(me: &AppHandle<Ctl>) -> Sink {
 
 impl Ctl {
     pub fn dispatch(&mut self, event: Event) {
-        let trace = std::env::var_os("GRIF_TRACE").is_some();
-        if trace {
-            eprintln!("TRACE event {event:?} in {:?}", self.session.phase);
-        }
-        let effects = self.session.step(event);
-        if trace {
-            eprintln!("TRACE -> {:?} effects {effects:?}", self.session.phase);
-        }
-        for effect in effects {
-            self.apply(effect);
-        }
+        self.flow.dispatch(event);
     }
 
-    fn capture_ready(&mut self, id: SessionId, rec: Result<Recording, String>) {
-        match rec {
-            Ok(rec) => {
-                self.recording = Some((id, rec));
-                // Duration limit: a late stop event from another session is ignored.
-                let me = self.me.clone();
-                let max = Duration::from_secs(u64::from(self.settings.max_duration_secs));
-                std::thread::spawn(move || {
-                    std::thread::sleep(max);
-                    me.update(move |c: &mut Ctl, _| c.dispatch(Event::StopRequested { id }));
-                });
-                self.dispatch(Event::CaptureStarted { id });
-            }
-            Err(message) => self.dispatch(Event::CaptureFailed { id, message }),
-        }
+    fn settings(&self) -> &Settings {
+        &self.flow.backend.settings
+    }
+}
+
+impl Backend for Shell {
+    type Recording = Recording;
+
+    fn open_selector(&mut self, id: SessionId) -> bool {
+        let (x, y) = crate::platform::cursor_pos();
+        let found = monitor_at(x, y).and_then(|h| monitor_geometry(h).map(|g| (h, g)));
+        let Some((hmonitor, monitor)) = found else {
+            return false;
+        };
+        let max = (self.settings.max_width, self.settings.max_height);
+        self.selector
+            .update(move |s: &mut Selector, _| s.reset(id, hmonitor, monitor, max));
+        self.selector.place(
+            DisplayTarget::Native(NativeDisplayId::Windows(hmonitor)),
+            OverlayPlacement::FullScreen,
+        );
+        self.selector.open();
+        true
     }
 
-    fn take_recording(&mut self, id: SessionId) -> Option<Recording> {
-        match self.recording.take() {
-            Some((rid, rec)) if rid == id => Some(rec),
-            other => {
-                self.recording = other;
-                None
-            }
-        }
+    fn close_selector(&mut self) {
+        self.selector.hide();
     }
 
-    fn apply(&mut self, effect: Effect) {
-        match effect {
-            Effect::OpenSelector { id } => self.open_selector(id),
-            Effect::CloseSelector => self.selector.hide(),
-            Effect::StartCapture { id, target } => self.start_capture(id, target),
-            Effect::ShowIndicator { id, target } => {
-                (self.indicator.show)(id, target.hmonitor, indicator::layout(&target));
-                self.arm_escape(id);
-            }
-            Effect::HideIndicator => {
-                (self.indicator.hide)();
-                self.disarm_escape();
-            }
-            Effect::StopCapture { id } => {
-                let Some(rec) = self.take_recording(id) else {
-                    self.dispatch(Event::FinishFailed {
+    fn start_capture(&mut self, id: SessionId, target: Target) {
+        self.unique += 1;
+        let unique = self.unique;
+        let opts = CaptureOptions {
+            fps: self.settings.fps,
+            cursor: self.settings.cursor,
+        };
+        let dir = self.settings.output_dir.clone();
+        let me = self.me.clone();
+        let failed = self.me.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(HIDE_GRACE);
+            let notify: crate::capture::Notify = Arc::new(move |message: String| {
+                failed
+                    .update(move |c: &mut Ctl, _| c.dispatch(Event::CaptureFailed { id, message }))
+            });
+            let rec = Recording::start(target, opts, &dir, unique, notify);
+            me.update(move |c: &mut Ctl, _| c.flow.capture_ready(id, rec));
+        });
+    }
+
+    /// Duration limit: a late stop event from another session is ignored.
+    fn arm_duration_limit(&mut self, id: SessionId) {
+        let me = self.me.clone();
+        let max = Duration::from_secs(u64::from(self.settings.max_duration_secs));
+        std::thread::spawn(move || {
+            std::thread::sleep(max);
+            me.update(move |c: &mut Ctl, _| c.dispatch(Event::StopRequested { id }));
+        });
+    }
+
+    fn show_indicator(&mut self, id: SessionId, target: Target) {
+        (self.indicator.show)(id, target.hmonitor, indicator::layout(&target));
+        self.arm_escape(id);
+    }
+
+    fn hide_indicator(&mut self) {
+        (self.indicator.hide)();
+        self.disarm_escape();
+    }
+
+    fn finish(&mut self, id: SessionId, rec: Recording) {
+        let me = self.me.clone();
+        std::thread::spawn(move || {
+            let event = match rec.stop(local_stamp()) {
+                Ok(done) => {
+                    println!(
+                        "RESULT {} frames={} duration_cs={}",
+                        done.path.display(),
+                        done.stats.frames,
+                        done.stats.total_cs
+                    );
+                    Event::Finished {
                         id,
-                        message: "recording was not active".into(),
-                    });
-                    return;
-                };
-                let me = self.me.clone();
-                std::thread::spawn(move || {
-                    let event = match rec.stop(local_stamp()) {
-                        Ok(done) => {
-                            println!(
-                                "RESULT {} frames={} duration_cs={}",
-                                done.path.display(),
-                                done.stats.frames,
-                                done.stats.total_cs
-                            );
-                            Event::Finished {
-                                id,
-                                path: done.path,
-                            }
-                        }
-                        Err(message) => Event::FinishFailed { id, message },
-                    };
-                    me.update(move |c: &mut Ctl, _| c.dispatch(event));
-                });
-            }
-            Effect::CancelCapture { id } => {
-                if let Some(rec) = self.take_recording(id) {
-                    println!("CANCELLED session={}", id.0);
-                    // Stopping joins the capture thread: outside the UI.
-                    std::thread::spawn(move || drop(rec));
+                        path: done.path,
+                    }
                 }
-            }
-            Effect::ShowResult { path } => self.show_result(Outcome::Saved(path)),
-            Effect::ShowError { message } => {
-                eprintln!("ERROR {message}");
-                self.show_result(Outcome::Failed(message));
-            }
-            Effect::HideResult => {
-                self.stop_preview();
-                self.result.hide();
-            }
-        }
+                Err(message) => Event::FinishFailed { id, message },
+            };
+            me.update(move |c: &mut Ctl, _| c.dispatch(event));
+        });
     }
 
+    fn discard(&mut self, id: SessionId, rec: Recording) {
+        println!("CANCELLED session={}", id.0);
+        // Stopping joins the capture thread: outside the UI.
+        std::thread::spawn(move || drop(rec));
+    }
+
+    fn show_saved(&mut self, path: PathBuf) {
+        self.show_outcome(Outcome::Saved(path));
+    }
+
+    fn show_error(&mut self, message: String) {
+        eprintln!("ERROR {message}");
+        self.show_outcome(Outcome::Failed(message));
+    }
+
+    fn hide_result(&mut self) {
+        self.stop_preview();
+        self.result.hide();
+    }
+}
+
+impl Shell {
     /// Esc discards the recording. The indicator does not receive focus (it is a non-activatable overlay),
     /// so Esc is a global shortcut that exists only during recording.
     fn arm_escape(&mut self, id: SessionId) {
@@ -271,7 +295,7 @@ impl Ctl {
         });
     }
 
-    fn show_result(&mut self, outcome: Outcome) {
+    fn show_outcome(&mut self, outcome: Outcome) {
         let size = outcome.size();
         match &outcome {
             Outcome::Saved(path) => self.start_preview(path.clone()),
@@ -293,47 +317,11 @@ impl Ctl {
         );
         self.result.open();
     }
+}
 
-    fn open_selector(&mut self, id: SessionId) {
-        let (x, y) = crate::platform::cursor_pos();
-        let found = monitor_at(x, y).and_then(|h| monitor_geometry(h).map(|g| (h, g)));
-        let Some((hmonitor, monitor)) = found else {
-            self.dispatch(Event::SelectionCancelled { id });
-            return;
-        };
-        let max = (self.settings.max_width, self.settings.max_height);
-        self.selector
-            .update(move |s: &mut Selector, _| s.reset(id, hmonitor, monitor, max));
-        self.selector.place(
-            DisplayTarget::Native(NativeDisplayId::Windows(hmonitor)),
-            OverlayPlacement::FullScreen,
-        );
-        self.selector.open();
-    }
-
-    fn start_capture(&mut self, id: SessionId, target: Target) {
-        self.unique += 1;
-        let unique = self.unique;
-        let opts = CaptureOptions {
-            fps: self.settings.fps,
-            cursor: self.settings.cursor,
-        };
-        let dir = self.settings.output_dir.clone();
-        let me = self.me.clone();
-        let failed = self.me.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(HIDE_GRACE);
-            let notify: crate::capture::Notify = Arc::new(move |message: String| {
-                failed
-                    .update(move |c: &mut Ctl, _| c.dispatch(Event::CaptureFailed { id, message }))
-            });
-            let rec = Recording::start(target, opts, &dir, unique, notify);
-            me.update(move |c: &mut Ctl, _| c.capture_ready(id, rec));
-        });
-    }
-
+impl Ctl {
     fn register_initial_shortcut(&mut self) {
-        let shortcut = self.settings.shortcut.clone();
+        let shortcut = self.settings().shortcut.clone();
         let result = shortcut
             .parse::<Shortcut>()
             .map_err(|e| format!("{e:?}"))
@@ -347,7 +335,7 @@ impl Ctl {
                 eprintln!("ERROR {message}");
                 self.settings_window
                     .update(|s: &mut SettingsUi, _| s.recorder.mark_unregistered());
-                self.show_result(Outcome::Failed(message));
+                self.flow.backend.show_outcome(Outcome::Failed(message));
             }
         }
     }
@@ -356,8 +344,8 @@ impl Ctl {
         if let Err(e) = settings.save(&config_path()) {
             eprintln!("ERROR {e}");
         }
-        self.settings = settings;
-        let current = self.settings.clone();
+        self.flow.backend.settings = settings;
+        let current = self.settings().clone();
         self.about_window
             .update(move |a: &mut About, _| a.set_settings(&current));
         self.refresh_tray();
@@ -373,8 +361,8 @@ impl Ctl {
     fn refresh_tray(&self) {
         let Some(tray) = &self.tray else { return };
         let release = self.update.as_ref().map(|update| &update.release);
-        tray.set_menu(tray_menu(&self.settings.shortcut, release));
-        tray.set_tooltip(tray_tooltip(&self.settings.shortcut, release));
+        tray.set_menu(tray_menu(&self.settings().shortcut, release));
+        tray.set_tooltip(tray_tooltip(&self.settings().shortcut, release));
     }
 
     /// The feed has a newer build: kept, offered in the tray and About, and logged once.
@@ -419,7 +407,7 @@ impl Ctl {
         if self.installing_update {
             return;
         }
-        let Some(source) = update::source(&self.settings) else {
+        let Some(source) = update::source(self.settings()) else {
             self.about_window.update(|a: &mut About, _| {
                 a.set_status(Status::Unavailable(update::NO_SOURCE.into()))
             });
@@ -455,7 +443,7 @@ impl Ctl {
             return;
         };
         if !matches!(
-            self.session.phase,
+            self.flow.session().phase,
             Phase::Idle | Phase::Done { .. } | Phase::Error { .. }
         ) {
             self.about_window.update(|a: &mut About, _| {
@@ -831,7 +819,7 @@ pub fn run() {
             }
             // The folder as the settings are now, not as they were at startup.
             TrayEvent::Menu(id) if id == "output-folder" => tray_handle.update(|c: &mut Ctl, _| {
-                let folder = &c.settings.output_dir;
+                let folder = &c.settings().output_dir;
                 let _ = std::fs::create_dir_all(folder);
                 crate::platform::open_path(folder);
             }),
@@ -852,20 +840,21 @@ pub fn run() {
     let settings_for_updates = settings.clone();
     let me2 = me.clone();
     let app = app.init(move || Ctl {
-        session: Session::default(),
-        settings,
-        recording: None,
-        unique: 0,
+        flow: Controller::new(Shell {
+            settings,
+            unique: 0,
+            me: me2.clone(),
+            selector,
+            indicator,
+            result,
+            preview: preview_pixels,
+            preview_stop: None,
+            escape: None,
+        }),
         me: me2,
-        selector,
-        indicator,
-        result,
-        preview: preview_pixels,
-        preview_stop: None,
         settings_window,
         about_window,
         hotkey,
-        escape: None,
         update: None,
         installing_update: false,
         tray,
@@ -879,7 +868,7 @@ pub fn run() {
         std::thread::sleep(Duration::from_millis(800));
         checker.update(move |c: &mut Ctl, _| {
             if let Some(e) = settings_error {
-                c.show_result(Outcome::Failed(e));
+                c.flow.backend.show_outcome(Outcome::Failed(e));
             }
             c.register_initial_shortcut();
             if open_settings {
