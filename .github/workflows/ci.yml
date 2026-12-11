@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows CI
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust from rust-toolchain.toml
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
+        with:
+          cache: true
+          rustflags: ""
+
+      - name: Print tool versions
+        shell: pwsh
+        run: |
+          rustc --version --verbose
+          cargo --version
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check all targets
+        run: cargo check --locked --all-targets
+
+      - name: Lint all targets
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run tests, including tear-pbt
+        run: cargo test --locked
+
+      - name: Build Tear model hosts
+        run: cargo build --locked --example tear_controller --example tear_pipeline
+
+      - name: Install and verify Tear CLI 0.3.1
+        shell: pwsh
+        env:
+          TEAR_VERSION: 0.3.1
+          TEAR_ARCHIVE: tear-0.3.1-x86_64-pc-windows-msvc.tar.gz
+          TEAR_SHA256: f5ed93465fff01d8d3cae553d5777047f1b65674e38fb05ba70c96ad769217fc
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+
+          $baseUrl = "https://github.com/anomalyco/tear/releases/download/v$env:TEAR_VERSION"
+          $archiveUrl = "$baseUrl/$env:TEAR_ARCHIVE"
+          $workDir = Join-Path $env:RUNNER_TEMP 'tear-0.3.1'
+          $archivePath = Join-Path $workDir $env:TEAR_ARCHIVE
+
+          New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+          Invoke-WebRequest -Uri $archiveUrl -OutFile $archivePath
+
+          $expected = $env:TEAR_SHA256.ToLowerInvariant()
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "Tear archive hash mismatch: expected $expected, got $actual"
+          }
+
+          tar -xzf $archivePath -C $workDir --strip-components=1
+          $tear = Join-Path $workDir 'tear.exe'
+          if (-not (Test-Path -LiteralPath $tear -PathType Leaf)) {
+            throw "The verified Tear archive did not contain $tear"
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $workDir
+
+      - name: Run Tear controller model (2000 runs)
+        run: tear test --host target/debug/examples/tear_controller.exe --runs 2000
+
+      - name: Run Tear pipeline model (2000 runs)
+        run: tear test --host target/debug/examples/tear_pipeline.exe --runs 2000
+
+      - name: Build release
+        run: cargo build --locked --release

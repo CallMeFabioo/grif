@@ -66,6 +66,8 @@ Windows desktop application: a customizable global shortcut opens a screen-regio
 - Test the state machine, coordinate conversions, timestamps, queue limits, and file failures without relying on real capture.
 - Use Rune's headless runtime to test the UI; this does not replace native Windows tests for focus, hotkeys, composition, and capture.
 - Manually test 100%, 125%, 150%, and 200% scales, a secondary monitor with a negative origin, shortcut conflicts, and repeated sessions.
-- When a Cargo project exists, run `cargo fmt --check`, `cargo check`, and `cargo test`; add Clippy as the project matures.
+- Run `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. Windows CI also runs both Tear models (2000 runs each) and a release build on pushes and pull requests.
+- Before tagging, packaging or publishing, run the local Windows E2E against the release build. It takes over the mouse and keyboard. Require zero failures and passing CI before publishing. Never upload local screenshots or recordings.
+- One display suffices for the main suite. A missing secondary is a skip. Changes to monitor selection, DPI, overlay placement or native capture also require a successful secondary display test. The diagnostic `--primary-only` run writes a separate report.
 - Report exactly what ran, what passed, and what is blocked. Never present static analysis or Cargo metadata as a successful build or graphical test.
 - Keep changes small and do not change files or dependencies outside the authorized scope.

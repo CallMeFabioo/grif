@@ -160,10 +160,12 @@ is tagged and packaged only after the end-to-end test passes against the release
 [Which test a change needs](#which-test-a-change-needs)):
 
 ```powershell
+.\scripts\bump-version.ps1 patch -Commit        # set the candidate version before testing
 cargo build --release; cargo build --examples
 target\debug\examples\e2e.exe --release        # release gate: must end with "0 failure(s)"
-.\scripts\bump-version.ps1 patch -Commit -Tag   # next release and its git tag
-git push origin main vX.Y.Z                      # the tag must be on GitHub before publishing
+git push origin main                            # wait for Windows CI to pass
+git tag -a vX.Y.Z -m "Release vX.Y.Z"          # use the tested version
+git push origin vX.Y.Z
 .\scripts\package-windows.ps1 -GitHubRelease -Notes "One line on what changed"
 ```
 
@@ -172,6 +174,14 @@ writes `dist\Grif-<version>-windows-x64-setup.exe` with `SHA256SUMS.txt`. With `
 it also signs `latest.json` and publishes the GitHub release of the tag (`gh release create`):
 the setup, `latest.json`, `latest.json.sig`, and the version's CHANGELOG section as notes.
 Without it nothing is published.
+
+For local review after testing and before tagging, stage the installer, signed manifest
+and notes in `dist\github` and verify the local feed. Keep the signing key off CI.
+
+```powershell
+.\scripts\package-windows.ps1 -GitHubRelease -NoPublish -Notes "One line on what changed"
+cargo run --example update_check -- dist\github
+```
 
 The default installer is safe to give to someone else: it contains no path from the build
 machine and follows the GitHub releases. The release build also remaps the local source paths
@@ -213,12 +223,16 @@ prints the public half of the key in use, to compare with `src/update.rs`.
 ```powershell
 cargo fmt --check
 cargo check
-cargo clippy --all-targets
+cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
 Unit and headless (Rune) tests cover states, coordinates, timeline, queue, files,
 encoder (by decoding the generated GIF), and window interactions.
+
+[Windows CI](.github/workflows/ci.yml) runs on pushes and pull requests, and can be started
+manually. It checks formatting, all targets and Clippy, runs the tests and both Tear models,
+and builds the release executable. Native capture and input tests run locally on Windows.
 
 Visual review using Rune's real renderer (settings, About, result, error; also supports `--theme light`):
 
@@ -278,9 +292,14 @@ tests pin:
   past the window on every side: the same rectangle in every drag direction, inside the monitor,
   each edge within half a pixel of the drag, the global origin added unscaled; a rectangle drawn
   in logical points (`to_logical`) and dragged again selects the same pixels.
+- `ui::selector` reuses a headless selector across two sessions. Releasing an old drag must
+  leave the next session free to select the correct physical crop with its new monitor and DPI.
+- `ui::indicator` checks that the frame contains the crop, that the controls stay inside their
+  window and display, and that Stop avoids the crop when space permits above or below it.
 - `update::Release::parse`: an accepted installer is always a plain `.exe` file directly in the
   feed folder (names built from every character with a meaning in a Windows path); an accepted
-  hash is always 64 lowercase hex digits.
+  hash is always 64 lowercase hex digits. The signature tests also check that changing a byte
+  of the signed manifest or signature prevents verification.
 
 A failure prints a replay token; tear-pbt keeps failures in `.tear-failures/` (not tracked) and
 replays them first. `PBT_SEED`, `PBT_MAX_RUNS` and `PBT_REPLAY` control a run.
@@ -303,15 +322,19 @@ Before running it:
 - **Quit any other Grif**, including the installed one in the tray (tray → **Quit**). Grif is
   single-instance, so the copy under test would exit at once; the test checks for this and exits
   with code 2 before sending any input.
-- **Use the layout the test was written for:** two 1920×1080 monitors at 100% scale, the second to
-  the right of the primary one. Section 3 (Stop button, indicator excluded from the capture, second
-  monitor) fails with "no monitor covers it" when the second monitor is missing.
+- **One monitor is enough for the main suite.** The test reads the primary display's bounds
+  and DPI. Section 3 puts Stop inside a near-full-height selection, clicks it and checks the
+  GIF for unexpected pixels. The isolated test configuration allows up to 4320 px in height.
+  Section 3 repeats on each other display. If none is connected the report records a skip.
+  A connected display that fails the test still fails the run.
+- To exercise only the primary display without disconnecting others, append `--primary-only`.
+  This diagnostic run writes to `proof/e2e-primary/` and leaves the release report untouched.
 
 ### Which test a change needs
 
 The e2e is the **release gate**: it covers what no in-process test reaches, namely the global
-shortcut, focus and Esc in the selector, dragging with real input, dimensions and DPI, the second
-monitor, GIF colors and duration against real time, stopping on a static screen, the indicator
+shortcut, focus and Esc in the selector, dragging with real input, dimensions and DPI,
+GIF colors and duration against real time, stopping on a static screen, the indicator
 kept out of the capture while letting clicks through, `.part` cleanup, unique names, and the
 Settings window. The tear tests cover what the e2e, with its one fixed script, only samples: the
 order of events in the session controller, and the file path's combinations of frame timing, full
@@ -325,9 +348,10 @@ queues, Stop, cancel, write failures, and names already taken.
 | Rune revision, `windows-capture`, or another dependency of those layers | `cargo test`, both tear runs, and the e2e |
 | Any release, before it is tagged, packaged, or published | All of the above, with the e2e run against the release build (`--release`) |
 
-A release goes out only with `Result: 0 failure(s).` in `REPORT.md` from the release build. A
-failure caused by the machine (a missing second monitor, another Grif running) does not count as a
-pass: run the test again in the right layout. Changes to documentation, packaging scripts, or
+A release requires passing CI and `Result: 0 failure(s).` in `proof/e2e/REPORT.md` from the
+release build. For changes to monitor selection, DPI, overlay placement or native capture,
+also require a successful secondary display run. A skipped display gives no evidence for that
+case. Changes to documentation, packaging scripts, or
 in-process tests alone need neither the e2e nor the tear runs.
 
 ## Known limitations
