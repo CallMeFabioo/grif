@@ -197,6 +197,21 @@ changing the drawing, regenerate the `.ico` and rerun the tests:
 $env:GRIF_WRITE_ICO="1"; cargo test icon
 ```
 
+### Model-based test of the session controller
+
+[`examples/tear_controller.rs`](examples/tear_controller.rs) serves the real `Controller` to
+[tear](https://github.com/anomalyco/tear) with a fake backend whose captures, finalizations, and
+duration limits stay pending until the test delivers them. tear tries the user's actions and those
+responses in thousands of orders, checks the invariants (no capture dropped on the UI thread or
+left running, indicator/selector/result window consistent with the phase) after every step, and
+shrinks any failure to the shortest sequence, with a `tpbt1_` token to replay it.
+
+```powershell
+# tear CLI 0.3.1: release asset tear-0.3.1-x86_64-pc-windows-msvc.tar.gz
+cargo build --example tear_controller
+tear test --host target/debug/examples/tear_controller.exe --runs 2000
+```
+
 ### End-to-end test on real Windows
 
 ```powershell
