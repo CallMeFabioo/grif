@@ -43,6 +43,8 @@
   One line on what changed, shown in the update notification.
 
 .PARAMETER NoPublish
+  With -GitHubRelease: stage the signed assets and notes in dist\github for review without
+  requiring a tag or contacting GitHub.
   With -UpdateFeed: build the feed into grif.exe but leave the feed folder as it is.
 
 .PARAMETER Force
@@ -106,8 +108,10 @@ if ($GitHubRelease -and $hasFeed) {
     throw "-GitHubRelease publishes the installer that follows GitHub; it cannot be combined with -UpdateFeed."
 }
 if ($GitHubRelease) {
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw "The GitHub CLI (gh) is required for -GitHubRelease." }
     if ([string]::IsNullOrWhiteSpace($Notes)) { throw "-GitHubRelease needs -Notes: one line shown in the update notification." }
+}
+if ($GitHubRelease -and -not $NoPublish) {
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw "The GitHub CLI (gh) is required for -GitHubRelease." }
     $tag = "v$version"
     git -C $root rev-parse -q --verify "refs/tags/$tag" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Tag $tag does not exist; run .\scripts\bump-version.ps1 with -Tag and push it." }
@@ -241,10 +245,14 @@ if ($GitHubRelease) {
     $notesFile = Join-Path $out 'notes.md'
     $body = if ($section.Success) { $section.Groups[1].Value.Trim() } else { $Notes }
     [IO.File]::WriteAllText($notesFile, $body + "`n", [Text.UTF8Encoding]::new($false))
-    Step "Publishing $tag as a GitHub release"
-    gh release create $tag --verify-tag --title "Grif $version" --notes-file $notesFile `
-        (Join-Path $out (Split-Path -Leaf $setup)) (Join-Path $out 'latest.json') (Join-Path $out 'latest.json.sig')
-    if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+    if ($NoPublish) {
+        Step "Signed release ready for review in $out (not published)"
+    } else {
+        Step "Publishing $tag as a GitHub release"
+        gh release create $tag --verify-tag --title "Grif $version" --notes-file $notesFile `
+            (Join-Path $out (Split-Path -Leaf $setup)) (Join-Path $out 'latest.json') (Join-Path $out 'latest.json.sig')
+        if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+    }
 } elseif (-not $hasFeed) {
     Write-Host "    not published (pass -GitHubRelease or -UpdateFeed to publish)"
 } elseif ($NoPublish) {
