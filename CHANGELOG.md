@@ -7,6 +7,8 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-11
+
 ### Fixed
 
 - Starting a new recording right after abandoning one no longer loses it: when the abandoned
