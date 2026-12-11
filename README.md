@@ -75,9 +75,13 @@ Packaging produces a per-user installer in `dist\`:
   icon may be hidden in the taskbar's overflow) and which shortcut records.
 
 Build the installer (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php),
-`winget install JRSoftware.InnoSetup`):
+`winget install JRSoftware.InnoSetup`). A release is tagged and packaged only after the
+end-to-end test passes against the release build (see
+[Which test a change needs](#which-test-a-change-needs)):
 
 ```powershell
+cargo build --release; cargo build --examples
+target\debug\examples\e2e.exe --release        # release gate: must end with "0 failure(s)"
 .\scripts\bump-version.ps1 patch -Commit -Tag   # optional: next release and git tag
 .\scripts\package-windows.ps1                   # an installer to share: no update feed
 .\scripts\package-windows.ps1 -UpdateFeed dist\updates -Notes "What changed in this release"
@@ -169,7 +173,8 @@ grif --record-region X,Y,WIDTH,HEIGHT --seconds 3 [--output-dir FOLDER] [--fps 1
 | `icon` | App icon drawn in code; multi-size `.ico` for the executable and installer |
 | `version` | Build version, packaged/development label, and Rune revision |
 | `update` | Update feed manifest, strict SemVer, SHA-256, silent install, and outcome note |
-| `app` | Controller: executes session effects, shortcut, tray, windows, and update checks |
+| `controller` | Session controller: runs events through `session` and executes the effects through a `Backend`, discarding late captures from earlier sessions |
+| `app` | `Shell`, the controller's `Backend` (selector, indicator, result window, captures), plus shortcut, tray, and update checks |
 
 ## Tests
 
@@ -223,6 +228,38 @@ target\debug\examples\e2e.exe            # or: cargo build --release; ...\e2e.ex
 It opens a fixture window with known colors, drives the app with `SendInput` (shortcut, drag,
 Esc, Stop click, settings), and decodes each GIF to check dimensions, colors, duration, and
 absence of unexpected pixels. The report is written to `proof/e2e/REPORT.md` (not tracked by Git).
+The exit code is 0 when every check passed, 1 when any failed, and 2 when the test refused to run.
+
+Before running it:
+
+- **Quit any other Grif**, including the installed one in the tray (tray → **Quit**). Grif is
+  single-instance, so the copy under test would exit at once; the test checks for this and exits
+  with code 2 before sending any input.
+- **Use the layout the test was written for:** two 1920×1080 monitors at 100% scale, the second to
+  the right of the primary one. Section 3 (Stop button, indicator excluded from the capture, second
+  monitor) fails with "no monitor covers it" when the second monitor is missing.
+
+### Which test a change needs
+
+The e2e is the **release gate**: it covers what no in-process test reaches, namely the global
+shortcut, focus and Esc in the selector, dragging with real input, dimensions and DPI, the second
+monitor, GIF colors and duration against real time, stopping on a static screen, the indicator
+kept out of the capture while letting clicks through, `.part` cleanup, unique names, and the
+Settings window. The tear test covers the order of events in the session controller, which the
+e2e, with its one fixed script, only samples.
+
+| Change | Required |
+| --- | --- |
+| Session flow only: `session.rs`, `controller.rs`, without changing the `Backend` trait | `cargo test` and the tear run |
+| Capture or the path to the GIF file: `capture.rs`, `pipeline.rs`, `timeline.rs`, `encoder.rs`, `output.rs` | `cargo test` and the e2e |
+| Windows and input: `ui/*`, `platform.rs`, the shortcut, the tray, or the `Shell` in `app.rs` (the controller's `Backend`) | `cargo test` and the e2e; the tear run too if the `Backend` trait changed |
+| Rune revision, `windows-capture`, or another dependency of those layers | `cargo test`, the tear run, and the e2e |
+| Any release, before it is tagged, packaged, or published | All of the above, with the e2e run against the release build (`--release`) |
+
+A release goes out only with `Result: 0 failure(s).` in `REPORT.md` from the release build. A
+failure caused by the machine (a missing second monitor, another Grif running) does not count as a
+pass: run the test again in the right layout. Changes to documentation, packaging scripts, or
+in-process tests alone need neither the e2e nor the tear run.
 
 ## Known limitations
 
