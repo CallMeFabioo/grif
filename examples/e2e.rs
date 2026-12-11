@@ -4,7 +4,9 @@
 //!
 //! `cargo build --examples && cargo build && target/debug/examples/e2e.exe`
 //!
-//! Moves the mouse and presses `ctrl+alt+g`/Esc: do not use the computer while it runs (~40 s).
+//! Moves the mouse and presses `ctrl+alt+g`/Esc: do not use the computer while it runs (~1 min).
+//! Needs no other Grif running (it is single-instance; the test refuses to start otherwise) and,
+//! for section 3, a second 1920×1080 monitor to the right of the primary one.
 //! Results are in `proof/e2e/` (GIFs, screenshots, and `REPORT.md`).
 
 use std::fs::{self, File};
@@ -14,7 +16,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -424,6 +426,47 @@ fn working_set_kb(pid: u32) -> Option<u64> {
         .ok()
 }
 
+/// Whether one monitor holds the whole desktop rectangle `(x, y, w, h)`.
+fn one_monitor_holds(rect: (i32, i32, i32, i32)) -> bool {
+    let (x, y, w, h) = rect;
+    let r = RECT {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    };
+    unsafe {
+        let mon = MonitorFromRect(&r, MONITOR_DEFAULTTONULL);
+        if mon.is_invalid() {
+            return false;
+        }
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(mon, &mut info).as_bool() {
+            return false;
+        }
+        let m = info.rcMonitor;
+        m.left <= r.left && m.top <= r.top && m.right >= r.right && m.bottom >= r.bottom
+    }
+}
+
+/// PIDs of every running `grif.exe`, whichever copy (installed or built).
+fn running_grifs() -> Vec<u32> {
+    let Ok(out) = Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq grif.exe", "/FO", "CSV", "/NH"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.to_ascii_lowercase().starts_with("\"grif.exe\""))
+        .filter_map(|l| l.split("\",\"").nth(1)?.parse().ok())
+        .collect()
+}
+
 // ---------- report ----------
 
 struct Report {
@@ -499,9 +542,29 @@ fn main() {
         lines: vec![
             "# End-to-end test — Grif\n".into(),
             "Executed by `examples/e2e.rs` on real Windows: the app is driven by synthetic keyboard and mouse input (`SendInput`) over a fixture window painting known colors (changing every 0.5 s). GIFs are decoded and checked pixel by pixel.".into(),
+            // `scripts/bump-version.ps1` reads this line to tell a release-build run.
+            format!(
+                "\nBuild under test: **{}** (`{}`)",
+                if release { "release" } else { "debug" },
+                app_exe.display()
+            ),
         ],
         failures: 0,
     };
+    // Grif is single-instance: a copy already running (the installed one in the tray, say) makes
+    // the copy under test exit silently, and every check would fail for that reason alone.
+    // Stop before sending any input.
+    let others = running_grifs();
+    if !others.is_empty() {
+        let why = format!(
+            "another Grif is already running (PID {others:?}); the copy under test would exit \
+             at once. Quit it (tray → Quit, or `grif.exe grif://quit`) and run the test again."
+        );
+        r.lines.push(format!("\n**Not run: {why}**"));
+        fs::write(out.join("REPORT.md"), r.lines.join("\n")).unwrap();
+        eprintln!("NOT RUN: {why}");
+        std::process::exit(2);
+    }
     let mut original = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut original);
@@ -663,91 +726,106 @@ fn main() {
         "3. Indicator Stop button, with the indicator inside the recorded area (capture exclusion)",
     );
     let rect = (2300, 40, 500, 1000); // second monitor; no room above or below
-    let mut fx = fixture(&fixture_exe, rect, 500, i64::MAX);
-    move_to(rect.0 + 10, rect.1 + 10);
-    std::thread::sleep(Duration::from_millis(200));
-    hotkey();
-    std::thread::sleep(Duration::from_millis(900));
-    drag((rect.0, rect.1), (rect.0 + rect.2, rect.1 + rect.3));
-    move_to(3800, 1060);
-    std::thread::sleep(Duration::from_millis(2500));
-    screenshot(
-        &out.join("3-recording-indicator-over-area.png"),
-        2280,
-        20,
-        540,
-        200,
-    );
-    let ind = indicator_window();
-    r.note(format!("Native indicator window during recording: {ind:?}"));
-    r.check(
-        ind.as_ref().is_some_and(|w| {
-            w.visible
-                && w.affinity == 0x11
-                && w.rect.0 <= rect.0 - 2
-                && w.rect.1 <= rect.1 - 2
-                && w.rect.2 >= rect.0 + rect.2 + 2
-                && w.rect.3 >= rect.1 + rect.3 + 2
-        }),
-        "indicator visible, with WDA_EXCLUDEFROMCAPTURE (0x11), covering the entire area plus a 2 px outline".into(),
-    );
-    // Mouse in the middle of the area: the overlay lets the click pass to the app beneath.
-    move_to(rect.0 + rect.2 / 2, rect.1 + rect.3 / 2);
-    std::thread::sleep(Duration::from_millis(400));
-    let middle = indicator_window();
-    // Pill (270×40) in the selection's top-right corner, 8 pt below the top; button on the right.
-    let (bx, by) = (rect.0 + rect.2 - 10 - 35, rect.1 + 8 + 20);
-    move_to(bx, by);
-    std::thread::sleep(Duration::from_millis(400));
-    let on_button = indicator_window();
-    r.note(format!(
-        "click-through in the middle of the area: {:?}; over Stop: {:?}",
-        middle.as_ref().map(|w| w.click_through),
-        on_button.as_ref().map(|w| w.click_through)
-    ));
-    r.check(
-        middle.is_some_and(|w| w.click_through) && on_button.is_some_and(|w| !w.click_through),
-        "outline does not block the mouse inside the area; only the Stop button receives clicks"
-            .into(),
-    );
-    click(bx, by);
-    let res = app.wait_for("RESULT", Duration::from_secs(20), &mut log);
-    let _ = fx.kill();
-    r.check(
-        res.is_some(),
-        format!(
-            "clicking Stop finished recording: `{}`",
-            res.clone().unwrap_or_default()
-        ),
-    );
-    if let Some(path) = res
-        .as_ref()
-        .and_then(|l| l.split(' ').nth(1))
-        .map(PathBuf::from)
-    {
-        let i = inspect(&path, Some(&out.join("3-frames")));
-        r.note(describe(&i));
-        r.check(
-            (i.w, i.h) == (500, 1000),
-            format!("dimensions on second monitor (500×1000): {}×{}", i.w, i.h),
+    'second_monitor: {
+        // The layout this section was written for: a second 1920×1080 monitor to the right of
+        // the primary one. Without it the drag lands off-screen; fail and say why instead.
+        if !one_monitor_holds(rect) {
+            r.check(
+                false,
+                format!(
+                    "second monitor holds the area {rect:?} (x, y, w, h): no monitor covers \
+                     it; connect a 1920×1080 monitor to the right of the primary one"
+                ),
+            );
+            break 'second_monitor;
+        }
+        let mut fx = fixture(&fixture_exe, rect, 500, i64::MAX);
+        move_to(rect.0 + 10, rect.1 + 10);
+        std::thread::sleep(Duration::from_millis(200));
+        hotkey();
+        std::thread::sleep(Duration::from_millis(900));
+        drag((rect.0, rect.1), (rect.0 + rect.2, rect.1 + rect.3));
+        move_to(3800, 1060);
+        std::thread::sleep(Duration::from_millis(2500));
+        screenshot(
+            &out.join("3-recording-indicator-over-area.png"),
+            2280,
+            20,
+            540,
+            200,
         );
+        let ind = indicator_window();
+        r.note(format!("Native indicator window during recording: {ind:?}"));
         r.check(
-            i.foreign_pct < 0.5,
+            ind.as_ref().is_some_and(|w| {
+                w.visible
+                    && w.affinity == 0x11
+                    && w.rect.0 <= rect.0 - 2
+                    && w.rect.1 <= rect.1 - 2
+                    && w.rect.2 >= rect.0 + rect.2 + 2
+                    && w.rect.3 >= rect.1 + rect.3 + 2
+            }),
+            "indicator visible, with WDA_EXCLUDEFROMCAPTURE (0x11), covering the entire area plus a 2 px outline".into(),
+        );
+        // Mouse in the middle of the area: the overlay lets the click pass to the app beneath.
+        move_to(rect.0 + rect.2 / 2, rect.1 + rect.3 / 2);
+        std::thread::sleep(Duration::from_millis(400));
+        let middle = indicator_window();
+        // Pill (270×40) in the selection's top-right corner, 8 pt below the top; button on the right.
+        let (bx, by) = (rect.0 + rect.2 - 10 - 35, rect.1 + 8 + 20);
+        move_to(bx, by);
+        std::thread::sleep(Duration::from_millis(400));
+        let on_button = indicator_window();
+        r.note(format!(
+            "click-through in the middle of the area: {:?}; over Stop: {:?}",
+            middle.as_ref().map(|w| w.click_through),
+            on_button.as_ref().map(|w| w.click_through)
+        ));
+        r.check(
+            middle.is_some_and(|w| w.click_through) && on_button.is_some_and(|w| !w.click_through),
+            "outline does not block the mouse inside the area; only the Stop button receives clicks"
+                .into(),
+        );
+        click(bx, by);
+        let res = app.wait_for("RESULT", Duration::from_secs(20), &mut log);
+        let _ = fx.kill();
+        let _ = fx.wait();
+        r.check(
+            res.is_some(),
             format!(
-                "indicator over the area does NOT appear in the GIF ({:.3}% unexpected pixels)",
-                i.foreign_pct
+                "clicking Stop finished recording: `{}`",
+                res.clone().unwrap_or_default()
             ),
         );
+        if let Some(path) = res
+            .as_ref()
+            .and_then(|l| l.split(' ').nth(1))
+            .map(PathBuf::from)
+        {
+            let i = inspect(&path, Some(&out.join("3-frames")));
+            r.note(describe(&i));
+            r.check(
+                (i.w, i.h) == (500, 1000),
+                format!("dimensions on second monitor (500×1000): {}×{}", i.w, i.h),
+            );
+            r.check(
+                i.foreign_pct < 0.5,
+                format!(
+                    "indicator over the area does NOT appear in the GIF ({:.3}% unexpected pixels)",
+                    i.foreign_pct
+                ),
+            );
+        }
+        let indicator = log.iter().find(|l| l.starts_with("INDICATOR")).cloned();
+        r.note(format!(
+            "Rune's exclusion report: `{}`",
+            indicator.unwrap_or_else(|| "not reported".into())
+        ));
+        hotkey();
+        std::thread::sleep(Duration::from_millis(700));
+        esc();
+        std::thread::sleep(Duration::from_millis(500));
     }
-    let indicator = log.iter().find(|l| l.starts_with("INDICATOR")).cloned();
-    r.note(format!(
-        "Rune's exclusion report: `{}`",
-        indicator.unwrap_or_else(|| "not reported".into())
-    ));
-    hotkey();
-    std::thread::sleep(Duration::from_millis(700));
-    esc();
-    std::thread::sleep(Duration::from_millis(500));
 
     // ---------- 4. static screen ----------
     r.title("4. Stop with a completely static screen");
