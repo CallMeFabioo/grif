@@ -15,6 +15,7 @@ components, whose licenses are reproduced in their source distributions:
 | serde, serde_json | MIT OR Apache-2.0 | https://serde.rs |
 | semver | MIT OR Apache-2.0 | https://github.com/dtolnay/semver |
 | sha2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
+| ed25519-compact | MIT | https://github.com/jedisct1/rust-ed25519-compact |
 | png (tests) | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | tear-host, tear-protocol, tear-pbt, tear-pbt-core, tear-pbt-macros (tests) | MIT | https://github.com/anomalyco/tear |
 

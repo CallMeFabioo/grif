@@ -7,6 +7,21 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Updates from GitHub: installed copies read the project's GitHub releases over HTTPS (WinHTTP,
+  system proxy) at start and every six hours, and offer a newer release in the tray and About.
+- The update manifest is signed: copies accept `latest.json` only with a valid Ed25519 signature
+  (`latest.json.sig`) from the release key, whatever the feed.
+- Settings: **Check for updates** switch.
+- `update_source` also accepts an `https://` base URL; plain `http://` is refused.
+- `package-windows.ps1 -GitHubRelease` signs the manifest and publishes the GitHub release.
+
+### Changed
+
+- A default package follows the GitHub releases instead of having no feed. `-UpdateFeed FOLDER`
+  still builds in a folder feed, now with a signed manifest.
+
 ## [0.1.4] - 2026-12-11
 
 ### Fixed

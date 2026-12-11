@@ -11,15 +11,21 @@
   e.g. 0.1.0). Releases are built with GRIF_RELEASE=1 so an installed copy can check for
   updates.
 
-  By default the installer is safe to hand to someone else: no update feed is built into
-  grif.exe (GRIF_UPDATE_SOURCE is cleared for the build), so no path from this computer ends up
-  in it and the installed copy polls nothing. `update_source` in its config.json can name a feed
-  later.
+  By default the installer is safe to hand to someone else: no path from this computer is built
+  into grif.exe (GRIF_UPDATE_SOURCE is cleared for the build), and the installed copy follows
+  the project's GitHub releases (src/update.rs, GITHUB_FEED). `update_source` in its
+  config.json can name another feed.
+
+  With -GitHubRelease, that installer is also published as the GitHub release of the version's
+  tag (vX.Y.Z, already pushed): the setup, latest.json, which names it, and latest.json.sig.
 
   With -UpdateFeed FOLDER, that folder's full path is built into grif.exe as its update feed
-  and, unless -NoPublish is given, the setup is published there: the setup plus latest.json,
-  which names it. An installed Grif reads that manifest and offers any strictly newer SemVer
-  release (src/update.rs). Only use it for copies that can reach that folder.
+  instead and, unless -NoPublish is given, the setup is published there with latest.json and
+  latest.json.sig. Only use it for copies that can reach that folder.
+
+  Installed copies read latest.json only with a valid latest.json.sig, made with the release
+  signing key (examples/release_sign.rs; GRIF_SIGNING_KEY or
+  %APPDATA%\Grif-release\update-signing.key).
 
   The installer needs Inno Setup 6 (winget install JRSoftware.InnoSetup).
 
@@ -27,8 +33,11 @@
   Package the binary already in target\release instead of building it.
 
 .PARAMETER UpdateFeed
-  Opt in to an update feed: the folder installed copies look in for updates, built into
-  grif.exe and published to. Without it, the build has no feed and nothing is published.
+  A folder installed copies look in for updates instead of GitHub, built into grif.exe and
+  published to.
+
+.PARAMETER GitHubRelease
+  Publish the installer as the GitHub release of tag vX.Y.Z (gh CLI; the tag must be pushed).
 
 .PARAMETER Notes
   One line on what changed, shown in the update notification.
@@ -41,7 +50,10 @@
 
 .EXAMPLE
   .\scripts\package-windows.ps1
-  An installer to share: no update feed, nothing published.
+  An installer to share, updating from GitHub; nothing published.
+.EXAMPLE
+  .\scripts\package-windows.ps1 -GitHubRelease -Notes "Updates from GitHub"
+  The same, published as the GitHub release of the current version.
 .EXAMPLE
   .\scripts\package-windows.ps1 -UpdateFeed dist\updates -Notes "About window and app icon"
   An installer for this computer, updating from (and published to) dist\updates.
@@ -52,6 +64,7 @@
 param(
     [switch]$SkipBuild,
     [string]$UpdateFeed,
+    [switch]$GitHubRelease,
     [string]$Notes = '',
     [switch]$NoPublish,
     [switch]$Force
@@ -89,6 +102,39 @@ $dist = Join-Path $root 'dist'
 # The feed is opt-in: a path is built into grif.exe only when one is named here.
 $hasFeed = -not [string]::IsNullOrWhiteSpace($UpdateFeed)
 if ($hasFeed) { $UpdateFeed = [IO.Path]::GetFullPath($UpdateFeed) }
+if ($GitHubRelease -and $hasFeed) {
+    throw "-GitHubRelease publishes the installer that follows GitHub; it cannot be combined with -UpdateFeed."
+}
+if ($GitHubRelease) {
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw "The GitHub CLI (gh) is required for -GitHubRelease." }
+    if ([string]::IsNullOrWhiteSpace($Notes)) { throw "-GitHubRelease needs -Notes: one line shown in the update notification." }
+    $tag = "v$version"
+    git -C $root rev-parse -q --verify "refs/tags/$tag" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Tag $tag does not exist; run .\scripts\bump-version.ps1 with -Tag and push it." }
+    $head = (git -C $root rev-parse HEAD).Trim()
+    $tagged = (git -C $root rev-parse "$tag^{commit}").Trim()
+    if ($head -ne $tagged) { throw "HEAD is not $tag; check out the tagged commit to publish it." }
+}
+
+# latest.json for a published setup, signed with the release key: installed copies read it only
+# with a valid latest.json.sig beside it.
+function Write-SignedManifest([string]$folder, [string]$setupPath) {
+    $manifest = [ordered]@{
+        version   = $version
+        installer = Split-Path -Leaf $setupPath
+        size      = (Get-Item $setupPath).Length
+        sha256    = (Get-FileHash -Algorithm SHA256 $setupPath).Hash.ToLower()
+        notes     = ($Notes -replace '[\r\n]+', ' ')
+    } | ConvertTo-Json
+    $staged = Join-Path $folder 'latest.json.new'
+    [IO.File]::WriteAllText($staged, $manifest + "`n", [Text.UTF8Encoding]::new($false))
+    cargo run -q --manifest-path "$root\Cargo.toml" --example release_sign -- sign $staged | Out-Host
+    if ($LASTEXITCODE -ne 0) { Remove-Item -Force $staged; throw "signing latest.json failed" }
+    # Signature first, then the manifest: a copy reading the feed meanwhile sees the old pair or
+    # a new signature that fails and is retried later, never an unsigned manifest it accepts.
+    Move-Item -Force "$staged.sig" (Join-Path $folder 'latest.json.sig')
+    Move-Item -Force $staged (Join-Path $folder 'latest.json')
+}
 
 if (-not $SkipBuild) {
     Step "Compiling Grif $version (release)"
@@ -100,7 +146,7 @@ if (-not $SkipBuild) {
         Write-Host "    update feed built in: $UpdateFeed"
         $env:GRIF_UPDATE_SOURCE = $UpdateFeed
     } else {
-        Write-Host "    no update feed built in (pass -UpdateFeed to add one)"
+        Write-Host "    update feed: GitHub releases (pass -UpdateFeed for a folder instead)"
         Remove-Item Env:GRIF_UPDATE_SOURCE -ErrorAction SilentlyContinue
     }
     # Panic messages carry source paths; without remapping, those of dependencies and std name
@@ -183,8 +229,24 @@ $setup = Join-Path $dist "$name-setup.exe"
 if (-not (Test-Path $setup)) { throw "the installer was not written to $setup" }
 $outputs = @($setup)
 
-if (-not $hasFeed) {
-    Write-Host "    not published: no -UpdateFeed, so installed copies have no feed to read"
+if ($GitHubRelease) {
+    $out = Join-Path $dist 'github'
+    if (Test-Path $out) { Remove-Item -Recurse -Force $out }
+    New-Item -ItemType Directory -Force $out | Out-Null
+    Copy-Item $setup $out
+    Write-SignedManifest $out (Join-Path $out (Split-Path -Leaf $setup))
+    # Release notes: this version's section of CHANGELOG.md.
+    $changelog = [IO.File]::ReadAllText("$root\CHANGELOG.md")
+    $section = [regex]::Match($changelog, "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.*?)(?=^## \[|\z)")
+    $notesFile = Join-Path $out 'notes.md'
+    $body = if ($section.Success) { $section.Groups[1].Value.Trim() } else { $Notes }
+    [IO.File]::WriteAllText($notesFile, $body + "`n", [Text.UTF8Encoding]::new($false))
+    Step "Publishing $tag as a GitHub release"
+    gh release create $tag --verify-tag --title "Grif $version" --notes-file $notesFile `
+        (Join-Path $out (Split-Path -Leaf $setup)) (Join-Path $out 'latest.json') (Join-Path $out 'latest.json.sig')
+    if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+} elseif (-not $hasFeed) {
+    Write-Host "    not published (pass -GitHubRelease or -UpdateFeed to publish)"
 } elseif ($NoPublish) {
     Write-Host "    not published (-NoPublish); the feed built in is $UpdateFeed"
 } else {
@@ -200,17 +262,7 @@ if (-not $hasFeed) {
     New-Item -ItemType Directory -Force $UpdateFeed | Out-Null
     $published = Split-Path -Leaf $setup
     Copy-Item $setup (Join-Path $UpdateFeed $published) -Force
-    $manifest = [ordered]@{
-        version   = $version
-        installer = $published
-        size      = (Get-Item $setup).Length
-        sha256    = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLower()
-        notes     = ($Notes -replace '[\r\n]+', ' ')
-    } | ConvertTo-Json
-    # Written beside, then renamed over: a copy reading it never sees half a file.
-    $tmp = Join-Path $UpdateFeed 'latest.json.tmp'
-    [IO.File]::WriteAllText($tmp, $manifest + "`n", [Text.UTF8Encoding]::new($false))
-    Move-Item -Force $tmp $latestPath
+    Write-SignedManifest $UpdateFeed (Join-Path $UpdateFeed $published)
     # The three newest installers stay; older ones go.
     Get-ChildItem $UpdateFeed -Filter 'Grif-*-setup.exe' | Sort-Object LastWriteTime -Descending |
         Select-Object -Skip 3 | Remove-Item -Force

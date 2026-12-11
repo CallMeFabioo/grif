@@ -16,6 +16,8 @@ Windows desktop application: a customizable global shortcut opens a screen-regio
 - Integration candidates, not yet tested together: `windows-capture` for capture and `gif` for encoding.
 - Do not introduce Electron, Tauri, WebView, a remote backend, or FFmpeg without discussing the need with the user.
 - The application must work locally; do not send captures, GIFs, or telemetry to external services without explicit authorization.
+- Authorized network use (decided with the user, 2026-12-11): the update check reads the project's GitHub releases over HTTPS (`latest.json`, `latest.json.sig`, the installer), with a switch to turn it off. Do not add other network calls, or send anything in these, without discussing it.
+- Installed copies accept only update manifests signed with the release key (`src/update.rs`, `PUBLIC_KEY`). Its secret stays outside the repository; never commit it or weaken the check.
 
 ## Rune dependency
 

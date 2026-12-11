@@ -1,14 +1,16 @@
 //! Updates for an installed Grif, versioned with Semantic Versioning 2.0.0.
 //!
-//! `scripts/package-windows.ps1` publishes each release to a feed: a folder holding the
-//! installer and `latest.json`, which names it. An installed release copy reads the feed now and
-//! then and, when `latest.json` names a strictly newer version, offers it in the tray and About
-//! window. Installing copies the setup out of the feed, checks its size and SHA-256, leaves a
-//! note for the copy that starts next, and runs the setup silently.
+//! `scripts/package-windows.ps1` publishes each release to a feed: the installer, `latest.json`,
+//! which names it, and `latest.json.sig`, the manifest's Ed25519 signature. An installed release
+//! copy reads the feed now and then and, when a correctly signed `latest.json` names a strictly
+//! newer version, offers it in the tray and About window. Installing downloads the setup, checks
+//! its size and SHA-256 (which the signed manifest vouches for), leaves a note for the copy that
+//! starts next, and runs the setup silently.
 //!
-//! The feed is a folder: `update_source` in the settings, or the one the packaging script was
-//! given with `-UpdateFeed` and built in. A default package has no feed, and such a copy never
-//! looks. A URL can take its place later: `latest.json` reads the same from anywhere.
+//! The feed is this project's GitHub releases ([`GITHUB_FEED`]) unless `update_source` in the
+//! settings, or `-UpdateFeed` at packaging time, names another: a folder or an `https://` URL.
+//! Every feed must carry a signature made by the key whose public half is [`PUBLIC_KEY`]; a feed
+//! anyone else can write to cannot make Grif install something else.
 //!
 //! Only installed release copies update: a development build (`cargo build`, without
 //! `GRIF_RELEASE`) and a copy without the Inno uninstaller (`unins000.exe`) never look.
@@ -25,12 +27,123 @@ use crate::settings::Settings;
 /// The file in the feed that names the newest release.
 pub const MANIFEST: &str = "latest.json";
 
-/// The feed the packaging script baked in, only when it was given `-UpdateFeed`. A default
-/// package has none, so no developer path ends up in a copy given to someone else.
+/// The manifest's signature: 128 hex digits (64 bytes of Ed25519), beside it in the feed.
+pub const SIGNATURE: &str = "latest.json.sig";
+
+/// Where installed copies look by default: the newest release on GitHub. Each release carries
+/// the setup, `latest.json` and `latest.json.sig` as assets.
+pub const GITHUB_FEED: &str = "https://github.com/CallMeFabioo/grif/releases/latest/download/";
+
+/// The public half of the release signing key (`examples/release_sign.rs`). Only manifests it
+/// verifies are read.
+/// Hex: 541f5917708f922dc9f4913b40e968e2e1ff3c11f77f3b3a873761046bbce43e
+const PUBLIC_KEY: [u8; 32] = [
+    0x54, 0x1f, 0x59, 0x17, 0x70, 0x8f, 0x92, 0x2d, 0xc9, 0xf4, 0x91, 0x3b, 0x40, 0xe9, 0x68, 0xe2,
+    0xe1, 0xff, 0x3c, 0x11, 0xf7, 0x7f, 0x3b, 0x3a, 0x87, 0x37, 0x61, 0x04, 0x6b, 0xbc, 0xe4, 0x3e,
+];
+
+/// Bounds on what a feed may make Grif read before anything is verified.
+const MANIFEST_LIMIT: u64 = 64 * 1024;
+const SIGNATURE_LIMIT: u64 = 1024;
+
+/// A feed the packaging script baked in with `-UpdateFeed`, in place of [`GITHUB_FEED`].
 const BUILT_IN_SOURCE: Option<&str> = option_env!("GRIF_UPDATE_SOURCE");
 
 /// What About says, and the log, when there is no feed to read.
 pub const NO_SOURCE: &str = "No update feed is configured.";
+
+/// Where releases are published: a folder (local or a share) or an `https://` base URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Feed {
+    Folder(PathBuf),
+    /// Base URL ending in `/`; a file's URL is the base followed by its name.
+    Web(String),
+}
+
+impl Feed {
+    /// A folder path, or an `https://` URL; any other scheme is refused.
+    pub fn parse(source: &str) -> Result<Self, String> {
+        let source = source.trim();
+        if source.is_empty() {
+            return Err(NO_SOURCE.into());
+        }
+        let lower = source.to_ascii_lowercase();
+        if lower.starts_with("https://") {
+            let base = if source.ends_with('/') {
+                source.to_string()
+            } else {
+                format!("{source}/")
+            };
+            crate::net::HttpsUrl::parse(&base)?;
+            return Ok(Self::Web(base));
+        }
+        if lower.contains("://") {
+            return Err(format!("{source}: an update feed URL must use https://"));
+        }
+        Ok(Self::Folder(PathBuf::from(source)))
+    }
+
+    /// The feed's location, for messages.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Folder(dir) => dir.display().to_string(),
+            Self::Web(base) => base.clone(),
+        }
+    }
+
+    /// Network feeds are polled seldom; a folder is cheap to read.
+    pub fn is_web(&self) -> bool {
+        matches!(self, Self::Web(_))
+    }
+
+    /// Opens one of the feed's files for reading, refusing more than `limit` bytes.
+    fn open(&self, name: &str, limit: u64) -> Result<Box<dyn Read>, String> {
+        match self {
+            Self::Folder(dir) => {
+                let path = dir.join(name);
+                let file =
+                    std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                Ok(Box::new(file.take(limit.saturating_add(1))))
+            }
+            Self::Web(base) => Ok(Box::new(crate::net::get(&format!("{base}{name}"), limit)?)),
+        }
+    }
+
+    /// Reads one small file whole.
+    fn read(&self, name: &str, limit: u64) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        self.open(name, limit)?
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("{name}: {e}"))?;
+        if bytes.len() as u64 > limit {
+            return Err(format!("{name} is larger than {limit} bytes"));
+        }
+        Ok(bytes)
+    }
+}
+
+/// Checks that `signature` (the text of `latest.json.sig`) is the release key's signature of
+/// exactly these `manifest` bytes.
+pub fn verify(manifest: &[u8], signature: &[u8]) -> Result<(), String> {
+    verify_with(&PUBLIC_KEY, manifest, signature)
+}
+
+fn verify_with(key: &[u8; 32], manifest: &[u8], signature: &[u8]) -> Result<(), String> {
+    let refused = || format!("{MANIFEST} is not signed by Grif's release key");
+    let text = std::str::from_utf8(signature)
+        .map_err(|_| refused())?
+        .trim();
+    if text.len() != 128 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(refused());
+    }
+    let mut bytes = [0u8; 64];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(|_| refused())?;
+    }
+    ed25519_compact::PublicKey::new(*key)
+        .verify(manifest, &ed25519_compact::Signature::new(bytes))
+        .map_err(|_| refused())
+}
 
 /// This binary's SemVer version, from `Cargo.toml`.
 pub fn current_version() -> Version {
@@ -124,26 +237,46 @@ fn installed() -> bool {
         .unwrap_or(false)
 }
 
-/// Where the feed is: `update_source` in the settings, else the one built in.
-pub fn source(settings: &Settings) -> Option<PathBuf> {
-    settings.update_source.clone().or_else(|| {
-        BUILT_IN_SOURCE
-            .filter(|source| !source.trim().is_empty())
-            .map(PathBuf::from)
-    })
+/// Where the feed is: `update_source` in the settings, else one built in with `-UpdateFeed`,
+/// else [`GITHUB_FEED`]. A setting that names no valid feed (say, an `http://` URL) means none.
+pub fn source(settings: &Settings) -> Option<Feed> {
+    if let Some(chosen) = settings
+        .update_source
+        .as_ref()
+        .filter(|s| !s.as_os_str().is_empty())
+    {
+        return Feed::parse(&chosen.to_string_lossy())
+            .map_err(|e| eprintln!("update: update_source: {e}"))
+            .ok();
+    }
+    let built_in = BUILT_IN_SOURCE
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(GITHUB_FEED);
+    Feed::parse(built_in).ok()
 }
 
-/// What the feed offers, newer or not.
-pub fn latest(source: &Path) -> Result<Release, String> {
-    let manifest = source.join(MANIFEST);
-    let text =
-        std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-    Release::parse(&text)
+/// What the feed offers, newer or not, once its signature checks out.
+pub fn latest(feed: &Feed) -> Result<Release, String> {
+    latest_with(feed, &PUBLIC_KEY)
+}
+
+fn latest_with(feed: &Feed, key: &[u8; 32]) -> Result<Release, String> {
+    let manifest = feed.read(MANIFEST, MANIFEST_LIMIT)?;
+    let signature = feed
+        .read(SIGNATURE, SIGNATURE_LIMIT)
+        .map_err(|e| format!("{e} ({MANIFEST} must come signed)"))?;
+    verify_with(key, &manifest, &signature)?;
+    let text = std::str::from_utf8(&manifest).map_err(|_| format!("{MANIFEST}: not UTF-8"))?;
+    Release::parse(text)
 }
 
 /// The feed's release when its SemVer version is strictly newer than this one.
-pub fn check(source: &Path) -> Result<Option<Release>, String> {
-    let release = latest(source)?;
+pub fn check(feed: &Feed) -> Result<Option<Release>, String> {
+    check_with(feed, &PUBLIC_KEY)
+}
+
+fn check_with(feed: &Feed, key: &[u8; 32]) -> Result<Option<Release>, String> {
+    let release = latest_with(feed, key)?;
     let current = current_version();
     Ok(release.is_newer_than(&current).then_some(release))
 }
@@ -156,7 +289,7 @@ pub fn work_dir() -> PathBuf {
 /// The steps an install reports to the About window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stage {
-    /// Copying the installer out of the feed.
+    /// Downloading (or copying) the installer out of the feed.
     Downloading {
         done: u64,
         total: u64,
@@ -167,32 +300,36 @@ pub enum Stage {
 }
 
 /// [`install_with`], without following the steps.
-pub fn install(source: &Path, release: &Release) -> Result<(), String> {
-    install_with(source, release, |_| {})
+pub fn install(feed: &Feed, release: &Release) -> Result<(), String> {
+    install_with(feed, release, |_| {})
 }
 
-/// Copies the installer out of the feed, checks its size and SHA-256, leaves a note for the
+/// Downloads the installer from the feed, checks its size and SHA-256, leaves a note for the
 /// copy that starts next, and starts the installer silently. `step` hears each step. The
 /// installer then asks the running Grif to close, replaces the files and starts it again.
 pub fn install_with(
-    source: &Path,
+    feed: &Feed,
     release: &Release,
     mut step: impl FnMut(Stage),
 ) -> Result<(), String> {
     let dir = work_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let from = source.join(&release.installer);
     let to = dir.join(&release.installer);
     step(Stage::Downloading {
         done: 0,
         total: release.size,
     });
-    let copied = copy_hashing(&from, &to, |done| {
-        step(Stage::Downloading {
-            done,
-            total: release.size,
-        })
-    });
+    // Never more than the manifest's size: a bigger file is refused while it downloads.
+    let copied = feed
+        .open(&release.installer, release.size)
+        .and_then(|from| {
+            copy_hashing(from, &release.installer, &to, release.size, |done| {
+                step(Stage::Downloading {
+                    done,
+                    total: release.size,
+                })
+            })
+        });
     let (size, sha256) = match copied {
         Ok(value) => value,
         Err(e) => {
@@ -233,16 +370,17 @@ pub fn install_with(
     Ok(())
 }
 
-/// Copies `from` to `to` in pieces, telling `copied` the bytes so far; returns the size and the
-/// SHA-256 of what was written.
+/// Copies `input` to `to` in pieces, telling `copied` the bytes so far; returns the size and the
+/// SHA-256 of what was written. More than `limit` bytes is an error.
 fn copy_hashing(
-    from: &Path,
+    mut input: impl Read,
+    name: &str,
     to: &Path,
+    limit: u64,
     mut copied: impl FnMut(u64),
 ) -> Result<(u64, String), String> {
     use sha2::Digest;
 
-    let mut input = std::fs::File::open(from).map_err(|e| format!("{}: {e}", from.display()))?;
     let mut output = std::fs::File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;
     let mut hasher = sha2::Sha256::new();
     let mut buffer = vec![0u8; 256 * 1024];
@@ -250,9 +388,14 @@ fn copy_hashing(
     loop {
         let n = input
             .read(&mut buffer)
-            .map_err(|e| format!("{}: {e}", from.display()))?;
+            .map_err(|e| format!("{name}: {e}"))?;
         if n == 0 {
             break;
+        }
+        if done + n as u64 > limit {
+            return Err(format!(
+                "{name} is larger than {MANIFEST} says ({limit} bytes)"
+            ));
         }
         output
             .write_all(&buffer[..n])
@@ -449,39 +592,145 @@ mod tests {
         );
     }
 
+    /// A key pair for tests; the app's own key never signs test manifests.
+    fn test_key() -> ed25519_compact::KeyPair {
+        ed25519_compact::KeyPair::from_seed(ed25519_compact::Seed::new([7u8; 32]))
+    }
+
+    fn sign(manifest: &str) -> String {
+        let signature = test_key().sk.sign(manifest.as_bytes(), None);
+        signature
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+            + "\n"
+    }
+
+    fn public() -> [u8; 32] {
+        *test_key().pk
+    }
+
+    /// A feed folder holding `manifest`, signed with the test key.
+    fn feed_with(name: &str, manifest: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("grif-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(MANIFEST), manifest).unwrap();
+        std::fs::write(dir.join(SIGNATURE), sign(manifest)).unwrap();
+        dir
+    }
+
     #[test]
     fn check_offers_only_a_strictly_newer_release() {
-        let dir = std::env::temp_dir().join(format!("grif-feed-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(MANIFEST);
         let current = current_version();
         let newer = format!("{}.{}.{}", current.major, current.minor, current.patch + 1);
-        std::fs::write(&path, manifest(&newer)).unwrap();
-        let offered = check(&dir).unwrap().expect("a newer release");
+        let dir = feed_with("feed", &manifest(&newer));
+        let feed = Feed::Folder(dir.clone());
+        let offered = check_with(&feed, &public())
+            .unwrap()
+            .expect("a newer release");
         assert_eq!(offered.label(), newer);
-        std::fs::write(&path, manifest(&current.to_string())).unwrap();
+        for (version, why) in [
+            (current.to_string(), "the current version is not an update"),
+            ("0.0.1".to_string(), "an older version is not an update"),
+        ] {
+            std::fs::write(dir.join(MANIFEST), manifest(&version)).unwrap();
+            std::fs::write(dir.join(SIGNATURE), sign(&manifest(&version))).unwrap();
+            assert!(check_with(&feed, &public()).unwrap().is_none(), "{why}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_manifest_without_a_valid_signature_is_refused() {
+        let text = manifest("9.9.9");
+        let dir = feed_with("unsigned", &text);
+        let feed = Feed::Folder(dir.clone());
+        assert!(latest_with(&feed, &public()).is_ok());
+
+        // Signed by another key: the one built into the app does not vouch for it.
+        assert!(latest_with(&feed, &[3u8; 32]).is_err());
         assert!(
-            check(&dir).unwrap().is_none(),
-            "the current version is not an update"
+            check(&feed).unwrap_err().contains("not signed"),
+            "the release key never signs test manifests"
         );
-        std::fs::write(&path, manifest("0.0.1")).unwrap();
+        // One character changed after signing.
+        std::fs::write(dir.join(MANIFEST), text.replace("9.9.9", "9.9.8")).unwrap();
         assert!(
-            check(&dir).unwrap().is_none(),
-            "an older version is not an update"
+            latest_with(&feed, &public())
+                .unwrap_err()
+                .contains("not signed")
+        );
+        // Truncated or missing signature.
+        std::fs::write(dir.join(MANIFEST), &text).unwrap();
+        std::fs::write(dir.join(SIGNATURE), &sign(&text)[..100]).unwrap();
+        assert!(latest_with(&feed, &public()).is_err());
+        std::fs::remove_file(dir.join(SIGNATURE)).unwrap();
+        assert!(
+            latest_with(&feed, &public())
+                .unwrap_err()
+                .contains("must come signed")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_oversized_manifest_is_refused_before_it_is_parsed() {
+        let padded = manifest("9.9.9").replace(
+            r#""notes":"App icon""#,
+            &format!(r#""notes":"{}""#, "x".repeat(MANIFEST_LIMIT as usize)),
+        );
+        let dir = feed_with("big", &padded);
+        let error = latest_with(&Feed::Folder(dir.clone()), &public()).unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_feed_is_a_folder_or_an_https_url() {
+        assert_eq!(
+            Feed::parse(GITHUB_FEED),
+            Ok(Feed::Web(GITHUB_FEED.to_string()))
+        );
+        assert_eq!(
+            Feed::parse("https://example.com/grif"),
+            Ok(Feed::Web("https://example.com/grif/".into())),
+            "a base URL gains its final slash"
+        );
+        assert_eq!(
+            Feed::parse(r"\\nas\grif-updates"),
+            Ok(Feed::Folder(PathBuf::from(r"\\nas\grif-updates")))
+        );
+        assert_eq!(
+            Feed::parse(r" C:\Grif\updates "),
+            Ok(Feed::Folder(PathBuf::from(r"C:\Grif\updates")))
+        );
+        for bad in [
+            "http://example.com/feed",
+            "ftp://example.com/feed",
+            "",
+            "  ",
+        ] {
+            assert!(Feed::parse(bad).is_err(), "{bad:?} must be refused");
+        }
     }
 
     #[test]
     fn the_copy_reports_its_progress_and_hash() {
         let dir = std::env::temp_dir().join(format!("grif-copy-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a"), vec![7u8; 600 * 1024]).unwrap();
+        let data = vec![7u8; 600 * 1024];
         let mut seen = Vec::new();
-        let (size, hash) =
-            copy_hashing(&dir.join("a"), &dir.join("b"), |done| seen.push(done)).unwrap();
+        let (size, hash) = copy_hashing(&data[..], "a", &dir.join("b"), 600 * 1024, |done| {
+            seen.push(done)
+        })
+        .unwrap();
         assert_eq!(size, 600 * 1024);
         assert_eq!(seen, [256 * 1024, 512 * 1024, 600 * 1024]);
+        let error = copy_hashing(&data[..], "a", &dir.join("c"), 600 * 1024 - 1, |_| {});
+        assert!(
+            error.unwrap_err().contains("larger than"),
+            "a download bigger than the manifest says stops"
+        );
         use sha2::Digest;
         let expected: String = sha2::Sha256::digest(vec![7u8; 600 * 1024])
             .iter()
@@ -495,14 +744,20 @@ mod tests {
     fn an_installer_that_does_not_match_is_refused() {
         let feed = std::env::temp_dir().join(format!("grif-feed-refuse-{}", std::process::id()));
         std::fs::create_dir_all(&feed).unwrap();
-        std::fs::write(
-            feed.join("Grif-0.1.1-windows-x64-setup.exe"),
-            b"not the installer",
-        )
-        .unwrap();
+        let setup = feed.join("Grif-0.1.1-windows-x64-setup.exe");
         let release = Release::parse(&manifest("0.1.1")).unwrap();
-        let error = install(&feed, &release).unwrap_err();
+        // The right size, other bytes: the hash gives it away.
+        std::fs::write(&setup, b"evil").unwrap();
+        let error = install(&Feed::Folder(feed.clone()), &release).unwrap_err();
         assert!(error.contains("does not match"), "{error}");
+        // Bigger than the manifest says: refused while it downloads.
+        std::fs::write(&setup, b"not the installer").unwrap();
+        let error = install(&Feed::Folder(feed.clone()), &release).unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
+        assert!(
+            !work_dir().join(&release.installer).exists(),
+            "a refused download leaves nothing behind"
+        );
         let _ = std::fs::remove_dir_all(&feed);
     }
 
@@ -528,16 +783,28 @@ mod tests {
     }
 
     #[test]
-    fn the_feed_is_the_settings_one_else_only_one_built_in_on_request() {
+    fn the_feed_is_the_settings_one_else_the_built_in_one_else_github() {
         let mut settings = Settings::default();
         match option_env!("GRIF_UPDATE_SOURCE").filter(|s| !s.trim().is_empty()) {
-            // A plain build (and a default package) knows no feed: nothing to poll.
-            None => assert_eq!(source(&settings), None),
-            Some(built_in) => assert_eq!(source(&settings), Some(PathBuf::from(built_in))),
+            None => assert_eq!(
+                source(&settings),
+                Some(Feed::Web(GITHUB_FEED.into())),
+                "a plain build and a default package follow the GitHub releases"
+            ),
+            Some(built_in) => assert_eq!(source(&settings), Feed::parse(built_in).ok()),
         }
-        let chosen = PathBuf::from(r"\\nas\grif-updates");
-        settings.update_source = Some(chosen.clone());
-        assert_eq!(source(&settings), Some(chosen));
+        settings.update_source = Some(PathBuf::from(r"\\nas\grif-updates"));
+        assert_eq!(
+            source(&settings),
+            Some(Feed::Folder(PathBuf::from(r"\\nas\grif-updates")))
+        );
+        settings.update_source = Some(PathBuf::from("https://example.com/grif/"));
+        assert_eq!(
+            source(&settings),
+            Some(Feed::Web("https://example.com/grif/".into()))
+        );
+        settings.update_source = Some(PathBuf::from("http://example.com/grif/"));
+        assert_eq!(source(&settings), None, "plain http is never read");
     }
 
     #[test]
@@ -572,6 +839,47 @@ mod properties {
     }
 
     const SHA: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+    #[tear_pbt::test(runs = 1000)]
+    fn any_changed_byte_in_the_manifest_or_its_signature_is_refused() {
+        let pair = ed25519_compact::KeyPair::from_seed(ed25519_compact::Seed::new([9u8; 32]));
+        let key = *pair.pk;
+        let bytes = r#gen::vec(r#gen::i64_range(0..=255), 1..=200);
+        let at = r#gen::i64_range(0..=10_000);
+        let mask = r#gen::i64_range(1..=255);
+        property((bytes, at, mask), move |_cx, (bytes, at, mask)| {
+            let manifest: Vec<u8> = bytes.iter().map(|&b| b as u8).collect();
+            let signature: Vec<u8> = pair
+                .sk
+                .sign(&manifest, None)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                .into_bytes();
+            prop_assert!(verify_with(&key, &manifest, &signature).is_ok());
+            // One byte of the manifest, or one hex digit of the signature, changed.
+            let at = at as usize % (manifest.len() + signature.len());
+            let (mut m, mut s) = (manifest.clone(), signature.clone());
+            if at < m.len() {
+                m[at] ^= mask as u8;
+            } else {
+                let i = at - m.len();
+                let other = if s[i] == b'0' { b'1' } else { b'0' };
+                s[i] = if mask % 2 == 0 {
+                    other
+                } else {
+                    s[i] ^ mask as u8
+                };
+            }
+            if s.to_ascii_lowercase() != signature {
+                prop_assert!(
+                    verify_with(&key, &m, &s).is_err(),
+                    "accepted after changing byte {at}"
+                );
+            }
+        })
+        .check();
+    }
 
     #[tear_pbt::test(runs = 2000)]
     fn an_accepted_installer_is_a_file_in_the_feed_folder() {
