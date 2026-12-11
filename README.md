@@ -281,21 +281,22 @@ The e2e is the **release gate**: it covers what no in-process test reaches, name
 shortcut, focus and Esc in the selector, dragging with real input, dimensions and DPI, the second
 monitor, GIF colors and duration against real time, stopping on a static screen, the indicator
 kept out of the capture while letting clicks through, `.part` cleanup, unique names, and the
-Settings window. The tear test covers the order of events in the session controller, which the
-e2e, with its one fixed script, only samples.
+Settings window. The tear tests cover what the e2e, with its one fixed script, only samples: the
+order of events in the session controller, and the file path's combinations of frame timing, full
+queues, Stop, cancel, write failures, and names already taken.
 
 | Change | Required |
 | --- | --- |
-| Session flow only: `session.rs`, `controller.rs`, without changing the `Backend` trait | `cargo test` and the tear run |
-| Capture or the path to the GIF file: `capture.rs`, `pipeline.rs`, `timeline.rs`, `encoder.rs`, `output.rs` | `cargo test` and the e2e |
-| Windows and input: `ui/*`, `platform.rs`, the shortcut, the tray, or the `Shell` in `app.rs` (the controller's `Backend`) | `cargo test` and the e2e; the tear run too if the `Backend` trait changed |
-| Rune revision, `windows-capture`, or another dependency of those layers | `cargo test`, the tear run, and the e2e |
+| Session flow only: `session.rs`, `controller.rs`, without changing the `Backend` trait | `cargo test` and the `tear_controller` run |
+| Capture or the path to the GIF file: `capture.rs`, `pipeline.rs`, `timeline.rs`, `encoder.rs`, `output.rs` | `cargo test`, the `tear_pipeline` run (except for `capture.rs` alone), and the e2e |
+| Windows and input: `ui/*`, `platform.rs`, the shortcut, the tray, or the `Shell` in `app.rs` (the controller's `Backend`) | `cargo test` and the e2e; the `tear_controller` run too if the `Backend` trait changed |
+| Rune revision, `windows-capture`, or another dependency of those layers | `cargo test`, both tear runs, and the e2e |
 | Any release, before it is tagged, packaged, or published | All of the above, with the e2e run against the release build (`--release`) |
 
 A release goes out only with `Result: 0 failure(s).` in `REPORT.md` from the release build. A
 failure caused by the machine (a missing second monitor, another Grif running) does not count as a
 pass: run the test again in the right layout. Changes to documentation, packaging scripts, or
-in-process tests alone need neither the e2e nor the tear run.
+in-process tests alone need neither the e2e nor the tear runs.
 
 ## Known limitations
 
