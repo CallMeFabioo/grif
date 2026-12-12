@@ -15,6 +15,16 @@ fn wait(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
+fn has_partial(dir: &Path) -> Result<bool, String> {
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.path().extension().is_some_and(|ext| ext == "part") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn begin(app: &AppProc, log: &mut Vec<String>, primary: MonitorGeometry) -> Result<(), String> {
     park_cursor(primary);
     hotkey();
@@ -178,8 +188,8 @@ fn exercise(
     app.wait_for("TRACE -> Idle", trial, log)
         .ok_or("Could not cancel countdown")?;
     r.check(
-        gifs(dir).is_empty(),
-        "Esc cancelled the countdown before any GIF was written".into(),
+        gifs(dir).is_empty() && !has_partial(dir)?,
+        "Esc cancelled the countdown without a GIF or a temporary file".into(),
     );
 
     r.title("9. Favorite, mask, click animation and pause on a static window");
@@ -327,11 +337,10 @@ fn exercise(
     app.wait_for("TRACE -> Recording", trial, log)
         .ok_or("Replay failed to start")?;
     wait(10600);
-    let partial = fs::read_dir(dir)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .any(|e| e.file_name().to_string_lossy().ends_with(".part"));
-    if partial || gifs(dir).len() != previous || !indicator_window().is_some_and(|w| w.visible) {
+    if has_partial(dir)?
+        || gifs(dir).len() != previous
+        || !indicator_window().is_some_and(|w| w.visible)
+    {
         return Err("Replay stopped early or wrote to disk before Save".into());
     }
     hotkey();
@@ -341,7 +350,7 @@ fn exercise(
     let path = result_path(&result).ok_or("No replay path")?;
     let saved = inspect(path, None);
     r.check(
-        saved.cs == 1000 && gifs(dir).len() == previous + 1,
+        saved.cs == 1000 && gifs(dir).len() == previous + 1 && !has_partial(dir)?,
         format!(
             "Explicit save produced a ten-second replay ({} cs)",
             saved.cs

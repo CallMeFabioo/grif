@@ -436,9 +436,17 @@ fn fixture(exe: &Path, rect: (i32, i32, i32, i32), period: u32, static_after: i6
 }
 
 fn gifs(dir: &Path) -> Vec<PathBuf> {
+    // The advanced fixture keeps its settings alongside the recordings. A
+    // .gif.part can also exist during a pause, before the GIF is published.
     let mut v: Vec<PathBuf> = fs::read_dir(dir)
-        .map(|r| r.flatten().map(|e| e.path()).collect())
-        .unwrap_or_default();
+        .expect("read test output directory")
+        .map(|e| e.expect("read test output entry").path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+                && p.is_file()
+        })
+        .collect();
     v.sort();
     v
 }
