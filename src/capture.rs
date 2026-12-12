@@ -7,8 +7,10 @@
 //!   the last pending frame lasts until then.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -25,6 +27,7 @@ use windows_capture::settings::{
     MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
 };
 
+use crate::demo::{Demo, DemoOptions};
 use crate::encoder::RgbaFrame;
 use crate::geometry::{MonitorGeometry, MonitorRect};
 use crate::output::Stamp;
@@ -96,10 +99,124 @@ pub fn local_stamp() -> Stamp {
 /// Asynchronous capture notices to the controller.
 pub type Notify = Arc<dyn Fn(String) + Send + Sync>;
 
+/// Timestamps from the capture pool can predate delivery. After a resume, reject
+/// anything composed before the current interval, even if delivered while running.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Interval {
+    Initial(i64),
+    Resumed(i64),
+    Paused,
+    Stopped,
+}
+
+struct Timing {
+    interval: Interval,
+    accumulated: Duration,
+    limit: Duration,
+}
+
+impl Timing {
+    fn new(start: i64, limit: Duration) -> Self {
+        Self {
+            interval: Interval::Initial(start),
+            accumulated: Duration::ZERO,
+            limit,
+        }
+    }
+
+    fn elapsed(&self, now: i64) -> Duration {
+        let ticks = match self.interval {
+            Interval::Initial(start) | Interval::Resumed(start) => (now - start).max(0) as u64,
+            Interval::Paused | Interval::Stopped => 0,
+        };
+        (self.accumulated + Duration::from_nanos(ticks * 100)).min(self.limit)
+    }
+
+    fn frame_time(&self, timestamp: Option<i64>) -> Option<Duration> {
+        let ts = match self.interval {
+            Interval::Initial(_) => timestamp.unwrap_or_else(qpc_100ns),
+            Interval::Resumed(start) => timestamp.filter(|ts| *ts >= start)?,
+            Interval::Paused | Interval::Stopped => return None,
+        };
+        let elapsed = self.elapsed(ts);
+        // Leave room for the GIF's minimum final delay even when Stop is delivered late.
+        let tail = Duration::from_millis(crate::timeline::MIN_DELAY_CS * 10);
+        (elapsed + tail <= self.limit).then_some(elapsed)
+    }
+
+    fn set_paused(&mut self, paused: bool, now: i64) {
+        match (self.interval, paused) {
+            (Interval::Initial(_) | Interval::Resumed(_), true) => {
+                self.accumulated = self.elapsed(now);
+                self.interval = Interval::Paused;
+            }
+            (Interval::Paused, false) => self.interval = Interval::Resumed(now),
+            _ => {}
+        }
+    }
+}
+
+/// Only short clock operations share this lock. Never hold it across a GPU
+/// readback, a pipeline operation or an update to the UI.
+pub(crate) struct Clock {
+    written: Arc<AtomicU64>,
+    timing: Mutex<Timing>,
+    changed: Condvar,
+}
+
+impl Clock {
+    pub fn encoded_bytes(&self) -> u64 {
+        self.written.load(Ordering::Relaxed)
+    }
+
+    pub fn progress(&self) -> (Duration, bool) {
+        let timing = self.timing.lock().unwrap();
+        (
+            timing.elapsed(qpc_100ns()),
+            matches!(timing.interval, Interval::Paused),
+        )
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.timing.lock().unwrap().set_paused(paused, qpc_100ns());
+        self.changed.notify_all();
+    }
+
+    /// Freeze at the command, before the worker joins Windows capture.
+    pub fn stop(&self) -> Duration {
+        let mut timing = self.timing.lock().unwrap();
+        timing.accumulated = timing.elapsed(qpc_100ns());
+        timing.interval = Interval::Stopped;
+        self.changed.notify_all();
+        timing.accumulated
+    }
+
+    /// One waiter per recording, independent of frame delivery and overlay polling.
+    pub fn wait_for_limit(&self) -> bool {
+        let mut timing = self.timing.lock().unwrap();
+        while !matches!(timing.interval, Interval::Stopped) {
+            let left = timing.limit - timing.elapsed(qpc_100ns());
+            if left.is_zero() {
+                return true;
+            }
+            timing = if matches!(timing.interval, Interval::Paused) {
+                self.changed.wait(timing).unwrap()
+            } else {
+                self.changed.wait_timeout(timing, left).unwrap().0
+            };
+        }
+        false
+    }
+}
+
 struct Shared {
     pipeline: Option<Pipeline>,
+    /// When effects are enabled, a timer samples the latest owned crop.
+    /// Plain recordings keep using the original frame timestamps directly.
+    with_effects: bool,
+    latest: Option<Arc<RgbaFrame>>,
     rect: MonitorRect,
-    start_100ns: i64,
+    clock: Arc<Clock>,
     error: Option<String>,
     frames: u64,
     scratch: Vec<u8>,
@@ -145,11 +262,10 @@ impl GraphicsCaptureApiHandler for Handler {
             s.fail("the monitor resolution changed during recording".into());
             return Ok(());
         }
-        let ts = frame
-            .timestamp()
-            .map(|t| t.Duration)
-            .unwrap_or_else(|_| qpc_100ns());
-        let t = Duration::from_nanos(((ts - s.start_100ns).max(0) as u64) * 100);
+        let ts = frame.timestamp().ok().map(|t| t.Duration);
+        let Some(t) = s.clock.timing.lock().unwrap().frame_time(ts) else {
+            return Ok(());
+        };
         let buf = match frame.buffer_crop(r.x, r.y, r.right(), r.bottom()) {
             Ok(b) => b,
             Err(e) => {
@@ -171,6 +287,10 @@ impl GraphicsCaptureApiHandler for Handler {
             height: r.h,
             data,
         };
+        if s.with_effects {
+            s.latest = Some(Arc::new(frame));
+            return Ok(());
+        }
         let result = s.pipeline.as_mut().map(|p| p.push(frame, t));
         if let Some(Err(e)) = result {
             s.fail(e);
@@ -190,12 +310,15 @@ impl GraphicsCaptureApiHandler for Handler {
 pub struct CaptureOptions {
     pub fps: u32,
     pub cursor: bool,
+    pub demo: DemoOptions,
 }
 
 /// A recording in progress.
 pub struct Recording {
+    painter: Option<JoinHandle<()>>,
     control: Option<CaptureControl<Handler, String>>,
     shared: Arc<Mutex<Shared>>,
+    pub(crate) clock: Arc<Clock>,
 }
 
 impl Recording {
@@ -208,6 +331,17 @@ impl Recording {
         unique: u64,
         notify: Notify,
     ) -> Result<Self, String> {
+        Self::start_limited(target, opts, dir, unique, notify, Duration::MAX)
+    }
+
+    pub(crate) fn start_limited(
+        target: Target,
+        opts: CaptureOptions,
+        dir: &Path,
+        unique: u64,
+        notify: Notify,
+        limit: Duration,
+    ) -> Result<Self, String> {
         let current = monitor_geometry(target.hmonitor)
             .ok_or("the selected monitor is no longer available")?;
         if current.size != target.monitor.size || current.origin != target.monitor.origin {
@@ -218,10 +352,17 @@ impl Recording {
             return Err("the selection is outside the monitor".into());
         }
         let pipeline = Pipeline::new(dir, unique, PipelineConfig::new(r.w, r.h, opts.fps))?;
+        let clock = Arc::new(Clock {
+            written: pipeline.written(),
+            timing: Mutex::new(Timing::new(qpc_100ns(), limit)),
+            changed: Condvar::new(),
+        });
         let shared = Arc::new(Mutex::new(Shared {
             pipeline: Some(pipeline),
+            with_effects: opts.demo.enabled(),
+            latest: None,
             rect: r,
-            start_100ns: qpc_100ns(),
+            clock: clock.clone(),
             error: None,
             frames: 0,
             scratch: Vec::new(),
@@ -251,13 +392,25 @@ impl Recording {
             .map_err(|e| format!("could not start capture: {e}"))?;
         // The clock starts when capture is actually active; frames composed before
         // that (the initial frame) appear from zero.
-        if let Ok(mut s) = shared.lock() {
-            s.start_100ns = qpc_100ns();
-        }
-        Ok(Self {
+        clock.timing.lock().unwrap().interval = Interval::Initial(qpc_100ns());
+        let mut recording = Self {
             control: Some(control),
+            painter: None,
             shared,
-        })
+            clock,
+        };
+        if opts.demo.enabled() {
+            let demo = Demo::new(target, opts.demo)?;
+            let state = recording.shared.clone();
+            let timer = recording.clock.clone();
+            recording.painter = Some(
+                thread::Builder::new()
+                    .name("grif-effects".into())
+                    .spawn(move || paint_recording(state, timer, demo, opts.fps))
+                    .map_err(|e| format!("Cannot start demonstration effects: {e}"))?,
+            );
+        }
+        Ok(recording)
     }
 
     pub fn frames_seen(&self) -> u64 {
@@ -266,22 +419,26 @@ impl Recording {
 
     /// Stops now (without waiting for a new frame), finalizes and publishes the GIF. Blocks until done.
     pub fn stop(mut self, stamp: Stamp) -> Result<Finished, String> {
-        let stop_100ns = qpc_100ns();
+        let stop = self.clock.stop();
+        if let Some(painter) = self.painter.take() {
+            painter
+                .join()
+                .map_err(|_| "The demonstration worker stopped unexpectedly")?;
+        }
         if let Some(c) = self.control.take() {
             let _ = c.stop();
         }
-        let (pipeline, start, error) = {
+        let (pipeline, error) = {
             let mut s = self
                 .shared
                 .lock()
                 .map_err(|_| "capture state is corrupted")?;
-            (s.pipeline.take(), s.start_100ns, s.error.clone())
+            (s.pipeline.take(), s.error.clone())
         };
         if let Some(e) = error {
             return Err(e);
         }
         let pipeline = pipeline.ok_or("recording has no data")?;
-        let stop = Duration::from_nanos(((stop_100ns - start).max(0) as u64) * 100);
         pipeline.finish(stop, stamp)
     }
 }
@@ -289,11 +446,161 @@ impl Recording {
 impl Drop for Recording {
     /// Cancellation: stops capture and discards the temp file.
     fn drop(&mut self) {
+        self.clock.stop();
+        if let Some(worker) = self.painter.take() {
+            let _ = worker.join();
+        }
         if let Some(c) = self.control.take() {
             let _ = c.stop();
         }
         if let Ok(mut s) = self.shared.lock() {
             s.pipeline = None;
         }
+    }
+}
+
+/// WGC may be completely silent on a static desktop. Drive the animations from the
+/// session clock, outside both the UI thread and the Windows capture callback.
+fn paint_recording(shared: Arc<Mutex<Shared>>, clock: Arc<Clock>, mut demo: Demo, fps: u32) {
+    let period = Duration::from_secs_f64(1.0 / f64::from(fps.clamp(1, 50)));
+    let mut next = Instant::now();
+    let mut active = None;
+    let mut emitted = false;
+    loop {
+        let timing = clock.timing.lock().unwrap();
+        if timing.interval == Interval::Stopped {
+            break;
+        }
+        if timing.interval == Interval::Paused {
+            drop(timing);
+            demo.pause();
+            active = None;
+            let _guard = clock
+                .changed
+                .wait_while(clock.timing.lock().unwrap(), |t| {
+                    t.interval == Interval::Paused
+                })
+                .unwrap();
+            continue;
+        }
+        if let Some(wait) = next.checked_duration_since(Instant::now()) {
+            let _timeout = clock.changed.wait_timeout(timing, wait).unwrap();
+            continue;
+        }
+        let interval = timing.interval;
+        let time = timing.frame_time(Some(qpc_100ns()));
+        drop(timing);
+        if active != Some(interval) {
+            // A quick pause + resume may finish in less than one render period.
+            if active.is_some() {
+                demo.pause();
+            }
+            if let Err(e) = demo.resume() {
+                shared.lock().unwrap().fail(e);
+                return;
+            }
+            active = Some(interval);
+        }
+        next = Instant::now() + period;
+        let Some(time) = time else {
+            continue;
+        };
+        let latest = shared.lock().unwrap().latest.clone();
+        let Some(latest) = latest else {
+            continue;
+        };
+        let mut rendered = (*latest).clone();
+        demo.apply(&mut rendered, time);
+        let mut state = shared.lock().unwrap();
+        if clock.timing.lock().unwrap().interval != interval {
+            continue;
+        }
+        let Some(pipe) = state.pipeline.as_mut() else {
+            return;
+        };
+        if let Err(error) = pipe.push(rendered, time) {
+            state.fail(error);
+            return;
+        }
+        emitted = true;
+    }
+    // Stop can beat the first tick, especially at one FPS.
+    if !emitted {
+        let mut state = shared.lock().unwrap();
+        if let Some(latest) = state.latest.take()
+            && let Some(pipeline) = state.pipeline.as_mut()
+            && let Err(error) = pipeline.push(Arc::unwrap_or_clone(latest), Duration::ZERO)
+        {
+            state.fail(error);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: i64 = 10_000_000;
+
+    #[test]
+    fn paused_and_delayed_frames_never_enter_the_gif() {
+        let dir = std::env::temp_dir().join(format!("grif-active-time-{}", std::process::id()));
+        let mut pipeline = Pipeline::new(&dir, 1, PipelineConfig::new(8, 8, 15)).unwrap();
+        let mut timing = Timing::new(SECOND, Duration::from_secs(60));
+        let mut frame = |clock: &Timing, at: i64, value: u8| {
+            if let Some(t) = clock.frame_time(Some(at * SECOND)) {
+                pipeline
+                    .push(
+                        RgbaFrame {
+                            width: 8,
+                            height: 8,
+                            data: (0..64).flat_map(|_| [value, value, value, 255]).collect(),
+                        },
+                        t,
+                    )
+                    .unwrap();
+            }
+        };
+        frame(&timing, 1, 0);
+        timing.set_paused(true, 3 * SECOND);
+        frame(&timing, 5, 80);
+        timing.set_paused(false, 10 * SECOND);
+        frame(&timing, 9, 128);
+        assert!(timing.frame_time(None).is_none());
+        frame(&timing, 11, 255);
+        timing.set_paused(true, 15 * SECOND);
+        // Save much later, still paused, with no frames after the last change.
+        let saved = pipeline
+            .finish(timing.elapsed(120 * SECOND), local_stamp())
+            .unwrap();
+        let mut opts = gif::DecodeOptions::new();
+        opts.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoder = opts
+            .read_info(std::fs::File::open(&saved.path).unwrap())
+            .unwrap();
+        let mut actual = vec![];
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            actual.push((frame.delay, frame.buffer[0]));
+        }
+        assert_eq!(actual, [(300, 0), (400, 255)]);
+        drop(decoder);
+        std::fs::remove_file(saved.path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn limit_counts_only_active_intervals_and_caps_a_delayed_stop() {
+        let mut clock = Timing::new(0, Duration::from_secs(5));
+        clock.set_paused(true, SECOND);
+        clock.set_paused(false, 11 * SECOND);
+        clock.set_paused(true, 13 * SECOND);
+        assert_eq!(clock.elapsed(100 * SECOND), Duration::from_secs(3));
+        clock.set_paused(false, 100 * SECOND);
+        assert_eq!(
+            clock.frame_time(Some(101 * SECOND)),
+            Some(Duration::from_secs(4))
+        );
+        assert_eq!(clock.frame_time(Some(102 * SECOND)), None);
+        assert_eq!(clock.elapsed(120 * SECOND), Duration::from_secs(5));
     }
 }

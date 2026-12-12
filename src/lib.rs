@@ -7,6 +7,7 @@ pub mod capture;
 #[cfg(windows)]
 pub mod cli;
 pub mod controller;
+pub mod demo;
 pub mod encoder;
 #[cfg(windows)]
 pub mod file_actions;

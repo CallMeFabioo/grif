@@ -20,13 +20,15 @@ pub trait Backend {
     /// Shows the selector for session `id`; `false` when it cannot (no monitor under the pointer).
     fn open_selector(&mut self, id: SessionId) -> bool;
     fn close_selector(&mut self);
+    fn countdown_secs(&self) -> u32;
+    /// Shows a cancellable countdown and schedules CountdownElapsed for this session.
+    fn show_countdown(&mut self, id: SessionId, target: Target, seconds: u32);
     /// Starts capturing off the UI thread; the result comes back through
     /// [`Controller::capture_ready`].
     fn start_capture(&mut self, id: SessionId, target: Target);
-    /// Sends `StopRequested { id }` once the configured duration limit elapses.
-    fn arm_duration_limit(&mut self, id: SessionId);
-    /// Shows the recording indicator and arms Esc for session `id`.
-    fn show_indicator(&mut self, id: SessionId, target: Target);
+    /// Shows the indicator and watches the recording's active duration for automatic Stop.
+    fn show_indicator(&mut self, id: SessionId, target: Target, recording: &Self::Recording);
+    fn set_paused(&mut self, recording: &Self::Recording, paused: bool);
     /// Hides the indicator and disarms Esc.
     fn hide_indicator(&mut self);
     /// Finalizes the GIF off the UI thread; the response is `Finished` or `FinishFailed`.
@@ -78,7 +80,9 @@ impl<B: Backend> Controller<B> {
             if trace {
                 eprintln!("TRACE event {event:?} in {:?}", self.session.phase);
             }
-            let effects = self.session.step(event);
+            let effects = self
+                .session
+                .step_with_countdown(event, self.backend.countdown_secs());
             if trace {
                 eprintln!("TRACE -> {:?} effects {effects:?}", self.session.phase);
             }
@@ -104,7 +108,6 @@ impl<B: Backend> Controller<B> {
                     return;
                 }
                 self.recording = Some((id, recording));
-                self.backend.arm_duration_limit(id);
                 self.dispatch(Event::CaptureStarted { id });
             }
             Err(message) => self.dispatch(Event::CaptureFailed { id, message }),
@@ -129,8 +132,26 @@ impl<B: Backend> Controller<B> {
                 }
             }
             Effect::CloseSelector => self.backend.close_selector(),
+            Effect::ShowCountdown {
+                id,
+                target,
+                seconds,
+            } => self.backend.show_countdown(id, target, seconds),
             Effect::StartCapture { id, target } => self.backend.start_capture(id, target),
-            Effect::ShowIndicator { id, target } => self.backend.show_indicator(id, target),
+            Effect::ShowIndicator { id, target } => {
+                if let Some((rid, rec)) = &self.recording
+                    && *rid == id
+                {
+                    self.backend.show_indicator(id, target, rec);
+                }
+            }
+            Effect::SetPaused { id, paused } => {
+                if let Some((rid, rec)) = &self.recording
+                    && *rid == id
+                {
+                    self.backend.set_paused(rec, paused);
+                }
+            }
             Effect::HideIndicator => self.backend.hide_indicator(),
             Effect::StopCapture { id } => match self.take_recording(id) {
                 Some(rec) => self.backend.finish(id, rec),
@@ -185,6 +206,8 @@ mod tests {
     struct Fake {
         log: Rc<RefCell<Log>>,
         started: Vec<u64>,
+        countdown: u32,
+        paused: Vec<(u64, bool)>,
     }
 
     impl Fake {
@@ -206,8 +229,14 @@ mod tests {
         fn start_capture(&mut self, id: SessionId, _: Target) {
             self.started.push(id.0);
         }
-        fn arm_duration_limit(&mut self, _: SessionId) {}
-        fn show_indicator(&mut self, _: SessionId, _: Target) {}
+        fn countdown_secs(&self) -> u32 {
+            self.countdown
+        }
+        fn show_countdown(&mut self, _: SessionId, _: Target, _: u32) {}
+        fn show_indicator(&mut self, _: SessionId, _: Target, _: &Rec) {}
+        fn set_paused(&mut self, rec: &Rec, paused: bool) {
+            self.paused.push((rec.id, paused));
+        }
         fn hide_indicator(&mut self) {}
         fn finish(&mut self, id: SessionId, mut rec: Rec) {
             rec.ended = true;
@@ -247,6 +276,57 @@ mod tests {
             target: target(),
         });
         id
+    }
+
+    #[test]
+    fn cancelled_or_duplicate_countdowns_cannot_start_a_capture() {
+        for countdown in [3, 5] {
+            let mut c = Controller::new(Fake {
+                countdown,
+                ..Default::default()
+            });
+            let old = select(&mut c);
+            c.dispatch(Event::CancelRequested { id: old });
+            let id = select(&mut c);
+            assert_ne!(old, id);
+            c.dispatch(Event::CountdownElapsed { id: old });
+            assert!(c.backend.started.is_empty());
+            assert!(matches!(c.session().phase, Phase::Countdown { .. }));
+            c.dispatch(Event::CountdownElapsed { id });
+            c.dispatch(Event::CountdownElapsed { id });
+            assert_eq!(c.backend.started, vec![id.0]);
+        }
+    }
+
+    #[test]
+    fn pause_retains_the_capture_until_save_or_discard() {
+        for action in [
+            Event::Hotkey,
+            Event::StopRequested { id: SessionId(1) },
+            Event::CancelRequested { id: SessionId(1) },
+        ] {
+            let mut c = Controller::new(Fake::default());
+            let id = select(&mut c);
+            c.capture_ready(id, Ok(c.backend.rec(id)));
+            c.dispatch(Event::PauseRequested { id });
+            c.dispatch(Event::PauseRequested { id });
+            c.dispatch(Event::ResumeRequested { id: SessionId(9) });
+            assert!(matches!(c.session().phase, Phase::Paused { .. }));
+            c.dispatch(Event::ResumeRequested { id });
+            c.dispatch(Event::PauseRequested { id });
+            assert_eq!(
+                c.backend.paused,
+                [(id.0, true), (id.0, false), (id.0, true)]
+            );
+            assert_eq!(c.recording_id(), Some(id));
+            let discard = matches!(action, Event::CancelRequested { .. });
+            c.dispatch(action);
+            assert_eq!(c.recording_id(), None);
+            let log = c.backend.log.borrow();
+            assert!(log.dropped.is_empty());
+            assert_eq!(log.discarded.len(), usize::from(discard));
+            assert_eq!(log.finished.len(), usize::from(!discard));
+        }
     }
 
     #[test]

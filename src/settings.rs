@@ -2,7 +2,21 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::demo::DemoOptions;
 use serde::{Deserialize, Serialize};
+
+pub const MAX_PROFILES: usize = 4;
+
+/// Profiles deliberately exclude the shortcut, output folder, clipboard policy and updates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub fps: u32,
+    pub cursor: bool,
+    pub max_duration_secs: u32,
+    pub countdown_secs: u32,
+    pub demo: DemoOptions,
+}
 
 /// What to do after a recording is safely on disk. Manual preview and export
 /// actions never replace the clipboard automatically.
@@ -23,6 +37,9 @@ pub struct Settings {
     pub fps: u32,
     pub cursor: bool,
     pub after_save: AfterSave,
+    pub countdown_secs: u32,
+    pub demo: DemoOptions,
+    pub profiles: Vec<Profile>,
     pub output_dir: PathBuf,
     pub max_duration_secs: u32,
     pub max_width: u32,
@@ -40,6 +57,9 @@ impl Default for Settings {
             fps: 15,
             cursor: true,
             after_save: AfterSave::Preview,
+            countdown_secs: 0,
+            demo: DemoOptions::default(),
+            profiles: vec![],
             output_dir: default_output_dir(),
             max_duration_secs: 60,
             max_width: 1920,
@@ -51,9 +71,58 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn save_profile(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 24 || name.chars().any(char::is_control) {
+            return false;
+        }
+        let profile = Profile {
+            name: name.to_owned(),
+            fps: self.fps,
+            cursor: self.cursor,
+            max_duration_secs: self.max_duration_secs,
+            countdown_secs: self.countdown_secs,
+            demo: self.demo,
+        };
+        if let Some(old) = self
+            .profiles
+            .iter_mut()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+        {
+            *old = profile;
+        } else if self.profiles.len() < MAX_PROFILES {
+            self.profiles.push(profile);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub fn apply_profile(&mut self, index: usize) {
+        if let Some(p) = self.profiles.get(index) {
+            self.fps = p.fps;
+            self.cursor = p.cursor;
+            self.max_duration_secs = p.max_duration_secs;
+            self.countdown_secs = p.countdown_secs;
+            self.demo = p.demo;
+        }
+    }
+
     /// Out-of-range values revert to defaults.
     pub fn sanitized(mut self) -> Self {
         let d = Self::default();
+        if !matches!(self.countdown_secs, 0 | 3 | 5) {
+            self.countdown_secs = 0;
+        }
+        self.profiles.retain(|p| {
+            !p.name.trim().is_empty()
+                && p.name.chars().count() <= 24
+                && !p.name.chars().any(char::is_control)
+                && (1..=50).contains(&p.fps)
+                && (1..=600).contains(&p.max_duration_secs)
+                && matches!(p.countdown_secs, 0 | 3 | 5)
+        });
+        self.profiles.truncate(MAX_PROFILES);
         if !(1..=50).contains(&self.fps) {
             self.fps = d.fps;
         }
@@ -200,6 +269,9 @@ mod tests {
                 "fps": 10,
                 "cursor": true,
                 "after_save": "copy_only",
+                "countdown_secs": 0,
+                "demo": {"cursor_highlight":false,"clicks":false,"scroll":false,"shortcuts":false,"zoom":false},
+                "profiles": [],
                 "output_dir": changed.output_dir,
                 "max_duration_secs": 120,
                 "max_width": 1280,

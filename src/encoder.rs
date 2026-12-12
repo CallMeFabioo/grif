@@ -5,6 +5,7 @@
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -39,6 +40,7 @@ pub struct EncodeStats {
 }
 
 pub struct EncoderWorker {
+    pub(crate) written: Arc<AtomicU64>,
     pub tx: SyncSender<Timed<RgbaFrame>>,
     handle: JoinHandle<Result<EncodeStats, String>>,
     gate: Option<Arc<Gate>>,
@@ -62,14 +64,29 @@ impl EncoderWorker {
     ) -> Self {
         let (tx, rx) = mpsc::sync_channel(capacity);
         let worker_gate = gate.clone();
+        let written = Arc::new(AtomicU64::new(0));
+        let progress = written.clone();
         let handle = thread::Builder::new()
             .name("grif-encoder".into())
             .spawn(move || {
                 let _exit = worker_gate.as_deref().map(GateExit);
-                encode(rx, file, width, height, speed, worker_gate.as_deref())
+                encode(
+                    rx,
+                    file,
+                    width,
+                    height,
+                    speed,
+                    worker_gate.as_deref(),
+                    &progress,
+                )
             })
             .expect("create encoder thread");
-        Self { tx, handle, gate }
+        Self {
+            tx,
+            handle,
+            gate,
+            written,
+        }
     }
 
     /// Lets the worker drain the queue freely from now on (no-op without a gate).
@@ -198,6 +215,23 @@ impl Drop for GateExit<'_> {
     }
 }
 
+/// Include bytes that have reached the buffer but not yet the filesystem.
+struct Metered {
+    output: BufWriter<File>,
+    bytes: u64,
+}
+
+impl Write for Metered {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.output.write(buf)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.output.flush()
+    }
+}
+
 fn encode(
     rx: Receiver<Timed<RgbaFrame>>,
     file: File,
@@ -205,6 +239,7 @@ fn encode(
     height: u32,
     speed: i32,
     gate: Option<&Gate>,
+    written: &AtomicU64,
 ) -> Result<EncodeStats, String> {
     let (w, h) = (
         u16::try_from(width).map_err(|_| "width exceeds the GIF limit")?,
@@ -215,7 +250,16 @@ fn encode(
     }
     let frame_bytes = usize::from(w) * usize::from(h) * 4;
     let err = |e: gif::EncodingError| format!("error writing GIF: {e}");
-    let mut enc = gif::Encoder::new(BufWriter::new(file), w, h, &[]).map_err(err)?;
+    let mut enc = gif::Encoder::new(
+        Metered {
+            output: BufWriter::new(file),
+            bytes: 0,
+        },
+        w,
+        h,
+        &[],
+    )
+    .map_err(err)?;
     enc.set_repeat(gif::Repeat::Infinite).map_err(err)?;
     let mut stats = EncodeStats::default();
     let mut previous = None;
@@ -242,6 +286,7 @@ fn encode(
         f.delay = delay_cs;
         f.dispose = gif::DisposalMethod::Keep;
         enc.write_frame(&f).map_err(err)?;
+        written.store(enc.get_ref().bytes, Ordering::Relaxed);
         previous = Some(frame.data);
         stats.frames += 1;
         stats.total_cs += u64::from(delay_cs);
@@ -252,7 +297,7 @@ fn encode(
     if stats.frames == 0 {
         return Err("no frames were captured".into());
     }
-    let mut out = enc.into_inner().map_err(err)?;
+    let mut out = enc.into_inner().map_err(err)?.output;
     out.flush().map_err(|e| format!("error saving GIF: {e}"))?;
     let file = out
         .into_inner()

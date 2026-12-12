@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rune::{
     Align, App, AppHandle, AppSpec, DisplayTarget, NativeDisplayId, OverlayInput, OverlayOptions,
@@ -15,7 +15,7 @@ use rune::{
     TrayEvent, TrayIcon, TrayItem, TraySpec, WindowOptions, WindowSpec, el,
 };
 
-use crate::capture::{CaptureOptions, Recording, local_stamp, monitor_at, monitor_geometry};
+use crate::capture::{CaptureOptions, Clock, Recording, local_stamp, monitor_at, monitor_geometry};
 use crate::controller::{Backend, Controller};
 use crate::recent::Recent;
 use crate::session::{Event, Phase, SessionId, Target};
@@ -64,7 +64,11 @@ struct Shell {
     /// Stops the current preview thread.
     preview_stop: Option<Arc<AtomicBool>>,
     export_stop: Option<Arc<AtomicBool>>,
-    /// Global Esc, registered only while the indicator is on screen.
+    /// Only workers acquire this lock. A new capture waits for a cancelled one to exit.
+    capture_slot: Arc<Mutex<()>>,
+    /// Invalidated on cancellation, including during the compositor grace period.
+    starting: Option<Arc<()>>,
+    /// Global Esc, registered during countdown, startup, recording and pause.
     escape: Option<ShortcutId>,
 }
 
@@ -107,7 +111,7 @@ impl Hotkey {
 /// Operations on the indicator overlay. Rune does not re-export `OverlayHandle`,
 /// so the type is captured in these closures.
 struct IndicatorOps {
-    show: Box<dyn Fn(SessionId, isize, indicator::Layout)>,
+    show: Box<dyn Fn(SessionId, isize, indicator::Layout, indicator::Mode)>,
     hide: Box<dyn Fn()>,
 }
 
@@ -131,8 +135,14 @@ impl Ctl {
     }
 }
 
+/// The worker owns the native recording. Sending saves it, disconnecting discards it.
+struct ActiveCapture {
+    clock: Arc<Clock>,
+    save: std::sync::mpsc::SyncSender<()>,
+}
+
 impl Backend for Shell {
-    type Recording = Recording;
+    type Recording = ActiveCapture;
 
     fn open_selector(&mut self, id: SessionId) -> bool {
         let (x, y) = crate::platform::cursor_pos();
@@ -155,7 +165,30 @@ impl Backend for Shell {
         self.selector.hide();
     }
 
+    fn countdown_secs(&self) -> u32 {
+        self.settings.countdown_secs
+    }
+
+    fn show_countdown(&mut self, id: SessionId, target: Target, seconds: u32) {
+        self.arm_escape(id);
+        let deadline = Instant::now() + Duration::from_secs(u64::from(seconds));
+        (self.indicator.show)(
+            id,
+            target.hmonitor,
+            indicator::layout(&target),
+            indicator::Mode::Countdown(deadline),
+        );
+        let me = self.me.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            me.update(move |c: &mut Ctl, _| c.dispatch(Event::CountdownElapsed { id }));
+        });
+    }
+
     fn start_capture(&mut self, id: SessionId, target: Target) {
+        self.arm_escape(id);
+        let pending = Arc::downgrade(self.starting.insert(Arc::new(())));
+        let slot = self.capture_slot.clone();
         self.last_target = Some(target);
         if target.rect.w > self.settings.max_width || target.rect.h > self.settings.max_height {
             self.me.update(move |c: &mut Ctl, _| {
@@ -169,98 +202,94 @@ impl Backend for Shell {
         }
         self.unique += 1;
         let unique = self.unique;
+        let max = Duration::from_secs(u64::from(self.settings.max_duration_secs));
+        let mode = self.settings.after_save;
         let opts = CaptureOptions {
             fps: self.settings.fps,
             cursor: self.settings.cursor,
+            demo: self.settings.demo,
         };
         let dir = self.settings.output_dir.clone();
         let me = self.me.clone();
         let failed = self.me.clone();
         std::thread::spawn(move || {
             std::thread::sleep(HIDE_GRACE);
+            let _guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.upgrade().is_none() {
+                return;
+            }
             let notify: crate::capture::Notify = Arc::new(move |message: String| {
                 failed
                     .update(move |c: &mut Ctl, _| c.dispatch(Event::CaptureFailed { id, message }))
             });
-            let rec = Recording::start(target, opts, &dir, unique, notify);
-            me.update(move |c: &mut Ctl, _| c.flow.capture_ready(id, rec));
+            let rec = match Recording::start_limited(target, opts, &dir, unique, notify, max) {
+                Ok(rec) => rec,
+                Err(message) => {
+                    me.update(move |c: &mut Ctl, _| c.flow.capture_ready(id, Err(message)));
+                    return;
+                }
+            };
+            if pending.upgrade().is_none() {
+                return;
+            }
+            let (save, command) = std::sync::mpsc::sync_channel(1);
+            let active = ActiveCapture {
+                clock: rec.clock.clone(),
+                save,
+            };
+            me.update(move |c: &mut Ctl, _| c.flow.capture_ready(id, Ok(active)));
+            if command.recv().is_ok() {
+                finish_recording(me, id, rec, mode);
+            }
         });
     }
 
-    /// Duration limit: a late stop event from another session is ignored.
-    fn arm_duration_limit(&mut self, id: SessionId) {
+    fn show_indicator(&mut self, id: SessionId, target: Target, rec: &ActiveCapture) {
+        self.starting = None;
+        let clock = rec.clock.clone();
+        let mode = indicator::Mode::Recording(Arc::new(move || {
+            let (elapsed, paused) = clock.progress();
+            indicator::Progress {
+                seconds: elapsed.as_secs(),
+                paused,
+                bytes: clock.encoded_bytes(),
+            }
+        }));
+        (self.indicator.show)(id, target.hmonitor, indicator::layout(&target), mode);
+        let clock = rec.clock.clone();
         let me = self.me.clone();
-        let max = Duration::from_secs(u64::from(self.settings.max_duration_secs));
         std::thread::spawn(move || {
-            std::thread::sleep(max);
-            me.update(move |c: &mut Ctl, _| c.dispatch(Event::StopRequested { id }));
+            if clock.wait_for_limit() {
+                me.update(move |c: &mut Ctl, _| c.dispatch(Event::StopRequested { id }));
+            }
         });
     }
 
-    fn show_indicator(&mut self, id: SessionId, target: Target) {
-        (self.indicator.show)(id, target.hmonitor, indicator::layout(&target));
-        self.arm_escape(id);
+    fn set_paused(&mut self, rec: &ActiveCapture, paused: bool) {
+        rec.clock.set_paused(paused);
     }
 
     fn hide_indicator(&mut self) {
+        self.starting = None;
         (self.indicator.hide)();
         self.disarm_escape();
     }
 
-    fn finish(&mut self, id: SessionId, rec: Recording) {
-        let me = self.me.clone();
-        let mode = self.settings.after_save;
-        std::thread::spawn(move || {
-            let done = match rec.stop(local_stamp()) {
-                Ok(done) => done,
-                Err(message) => {
-                    me.update(move |c: &mut Ctl, _| {
-                        c.dispatch(Event::FinishFailed { id, message })
-                    });
-                    return;
-                }
-            };
-            println!(
-                "RESULT {} frames={} duration_cs={}",
-                done.path.display(),
-                done.stats.frames,
-                done.stats.total_cs
-            );
-            let copied =
-                (mode != AfterSave::Preview).then(|| crate::file_actions::copy_file(&done.path));
-            me.update(move |c: &mut Ctl, _| {
-                if c.flow.session().phase != (Phase::Finishing { id }) {
-                    return;
-                }
-                c.recent.update(None, Some(&done.path));
-                c.refresh_tray();
-                if mode == AfterSave::CopyOnly && matches!(copied, Some(Ok(()))) {
-                    c.dispatch(Event::SavedSilently { id });
-                    return;
-                }
-                c.dispatch(Event::Finished {
+    fn finish(&mut self, id: SessionId, rec: ActiveCapture) {
+        rec.clock.stop();
+        if rec.save.try_send(()).is_err() {
+            self.me.update(move |c: &mut Ctl, _| {
+                c.dispatch(Event::FinishFailed {
                     id,
-                    path: done.path,
-                });
-                if let Some(result) = copied {
-                    c.flow
-                        .backend
-                        .result
-                        .update(move |s: &mut ResultUi, _| match result {
-                            Ok(()) => s.copied = true,
-                            Err(e) => {
-                                s.notice = Some(format!("Saved. Couldn't copy the file. {e}"))
-                            }
-                        });
-                }
+                    message: "recording worker stopped unexpectedly".into(),
+                })
             });
-        });
+        }
     }
 
-    fn discard(&mut self, id: SessionId, rec: Recording) {
+    fn discard(&mut self, id: SessionId, rec: ActiveCapture) {
+        rec.clock.stop();
         println!("CANCELLED session={}", id.0);
-        // Stopping joins the capture thread: outside the UI.
-        std::thread::spawn(move || drop(rec));
     }
 
     fn show_saved(&mut self, path: PathBuf) {
@@ -276,6 +305,47 @@ impl Backend for Shell {
         self.stop_preview();
         self.result.hide();
     }
+}
+
+fn finish_recording(me: AppHandle<Ctl>, id: SessionId, rec: Recording, mode: AfterSave) {
+    let done = match rec.stop(local_stamp()) {
+        Ok(done) => done,
+        Err(message) => {
+            me.update(move |c: &mut Ctl, _| c.dispatch(Event::FinishFailed { id, message }));
+            return;
+        }
+    };
+    println!(
+        "RESULT {} frames={} duration_cs={}",
+        done.path.display(),
+        done.stats.frames,
+        done.stats.total_cs
+    );
+    let copied = (mode != AfterSave::Preview).then(|| crate::file_actions::copy_file(&done.path));
+    me.update(move |c: &mut Ctl, _| {
+        if c.flow.session().phase != (Phase::Finishing { id }) {
+            return;
+        }
+        c.recent.update(None, Some(&done.path));
+        c.refresh_tray();
+        if mode == AfterSave::CopyOnly && matches!(copied, Some(Ok(()))) {
+            c.dispatch(Event::SavedSilently { id });
+            return;
+        }
+        c.dispatch(Event::Finished {
+            id,
+            path: done.path,
+        });
+        if let Some(result) = copied {
+            c.flow
+                .backend
+                .result
+                .update(move |s: &mut ResultUi, _| match result {
+                    Ok(()) => s.copied = true,
+                    Err(e) => s.notice = Some(format!("Saved. Couldn't copy the file. {e}")),
+                });
+        }
+    });
 }
 
 impl Shell {
@@ -921,9 +991,9 @@ pub fn run() {
     );
     let (ind_show, ind_hide) = (indicator.clone(), indicator);
     let indicator = IndicatorOps {
-        show: Box::new(move |id, hmonitor, layout: indicator::Layout| {
+        show: Box::new(move |id, hmonitor, layout: indicator::Layout, mode| {
             let [x, y, width, height] = layout.window;
-            ind_show.update(move |s: &mut Indicator, _| s.start(id, layout));
+            ind_show.update(move |s: &mut Indicator, _| s.show(id, layout, mode));
             ind_show.set_display(DisplayTarget::Native(NativeDisplayId::Windows(hmonitor)));
             ind_show.set_placement(Some(OverlayPlacement::Rect {
                 x,
@@ -934,7 +1004,7 @@ pub fn run() {
             ind_show.show();
         }),
         hide: Box::new(move || {
-            ind_hide.update(|s: &mut Indicator, _| s.id = None);
+            ind_hide.update(|s: &mut Indicator, _| s.hide());
             ind_hide.hide();
         }),
     };
@@ -1088,6 +1158,8 @@ pub fn run() {
             last_target: None,
             preview_stop: None,
             export_stop: None,
+            capture_slot: Arc::new(Mutex::new(())),
+            starting: None,
             escape: None,
         }),
         me: me2,

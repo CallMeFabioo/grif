@@ -1,18 +1,19 @@
 //! Recording indicator: non-activatable overlay, excluded from capture, covering the recorded area.
-//! Draws the selection frame (to see the crop while recording) and the pill with time and
-//! Stop button. Only the button receives clicks (`OverlayInput::Regions` + `.hit()`); the rest of
+//! Draws the selection frame, countdown and recording controls.
+//! Only the buttons receive clicks (`OverlayInput::Regions` + `.hit()`); the rest of
 //! the overlay lets the mouse pass to the apps underneath.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rune::tok::type_;
-use rune::{Color, Cursor, Cx, El, Tx, el, row, text};
+use rune::{Color, Cursor, Cx, El, Tx, col, el, row, text};
 
 use super::selector::Sink;
 use crate::geometry::MonitorGeometry;
 use crate::session::{Event, SessionId, Target};
 
-/// Pill size (time + Stop), in points.
+/// Pill size in points. Keep Stop centered 45 points from the right edge.
 pub const PILL: (f32, f32) = (270.0, 40.0);
 /// Frame thickness, drawn outside the recorded area.
 pub const BORDER: f32 = 2.0;
@@ -35,10 +36,38 @@ pub struct Layout {
     pub pill: [f32; 2],
 }
 
+#[derive(Default, Clone, Copy, PartialEq)]
+pub struct Progress {
+    pub seconds: u64,
+    pub paused: bool,
+    pub bytes: u64,
+}
+
+pub enum Mode {
+    Countdown(Instant),
+    Recording(Arc<dyn Fn() -> Progress + Send + Sync>),
+}
+
+impl Mode {
+    fn progress(&self) -> Progress {
+        match self {
+            Self::Countdown(deadline) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                Progress {
+                    seconds: left.as_secs() + u64::from(left.subsec_nanos() > 0),
+                    paused: false,
+                    bytes: 0,
+                }
+            }
+            Self::Recording(read) => read(),
+        }
+    }
+}
+
 pub struct Indicator {
     pub id: Option<SessionId>,
-    pub started: Option<Instant>,
-    pub shown_secs: u64,
+    mode: Option<Mode>,
+    progress: Progress,
     pub layout: Layout,
     pub sink: Sink,
 }
@@ -47,8 +76,8 @@ impl Indicator {
     pub fn new(sink: Sink) -> Self {
         Self {
             id: None,
-            started: None,
-            shown_secs: 0,
+            mode: None,
+            progress: Progress::default(),
             layout: Layout {
                 window: [0.0, 0.0, PILL.0, PILL.1],
                 frame: [0.0; 4],
@@ -58,66 +87,134 @@ impl Indicator {
         }
     }
 
-    pub fn start(&mut self, id: SessionId, layout: Layout) {
+    pub fn show(&mut self, id: SessionId, layout: Layout, mode: Mode) {
         self.id = Some(id);
-        self.started = Some(Instant::now());
-        self.shown_secs = 0;
+        self.progress = mode.progress();
+        self.mode = Some(mode);
         self.layout = layout;
     }
 
-    pub fn stop(&mut self) {
-        if let Some(id) = self.id.take() {
-            (self.sink)(Event::StopRequested { id });
-        }
+    pub fn hide(&mut self) {
+        self.id = None;
+        self.mode = None;
     }
 }
 
-/// Updates the clock once per second while recording.
+/// Display only. Neither the countdown nor the duration limit depends on polling.
 pub fn poll(s: &mut Indicator, _: f64, tx: &mut Tx) -> bool {
-    let Some(started) = s.started.filter(|_| s.id.is_some()) else {
+    let Some(mode) = &s.mode else {
         return false;
     };
-    let secs = started.elapsed().as_secs();
-    tx.wake_after(Duration::from_millis(250));
-    let changed = secs != s.shown_secs;
-    s.shown_secs = secs;
+    let next = mode.progress();
+    tx.wake_after(Duration::from_millis(100));
+    let changed = next != s.progress;
+    s.progress = next;
     changed
 }
 
-fn pill(s: &Indicator) -> El {
-    let clock = format!("{:02}:{:02}", s.shown_secs / 60, s.shown_secs % 60);
-    let stop = el()
-        .key("stop")
+fn button(key: &'static str, label: &'static str, caption: &'static str, color: Color) -> El {
+    el().key(key)
         .hit()
         .role("button")
-        .label("Stop recording")
+        .label(label)
         .cursor(Cursor::Pointer)
-        .px(12.0)
-        .py(6.0)
+        .size(70.0, 30.0)
+        .center()
         .radius(8.0)
-        .fill(RED)
-        .child(text("■ Stop").font(type_::TITLE).color(Color::WHITE))
-        .on_press(|s: &mut Indicator| s.stop());
+        .fill(color)
+        .child(text(caption).font(type_::TITLE).color(Color::WHITE))
+}
+
+fn pill(s: &Indicator) -> El {
     let [x, y] = s.layout.pill;
-    row()
+    let bar = row()
         .key("pill")
         .absolute(x, y)
         .size(PILL.0, PILL.1)
         .px(10.0)
-        .gap(10.0)
+        .gap(8.0)
         .center_y()
         .radius(12.0)
-        .fill(Color::BLACK.alpha(0.82))
-        .child(el().size(10.0, 10.0).radius(5.0).fill(RED))
-        .child(text(clock).font(type_::TITLE).color(Color::WHITE))
-        .child(el().grow(1.0))
-        .child(
-            text("Esc cancels")
-                .key("esc-hint")
-                .font(type_::LABEL)
-                .color(Color::WHITE.alpha(0.6)),
-        )
-        .child(stop)
+        .fill(Color::BLACK.alpha(0.86));
+    let Some(id) = s.id else { return bar };
+    let Progress {
+        seconds,
+        paused,
+        bytes,
+    } = s.progress;
+    let hint = text(if bytes == 0 {
+        "Esc cancels".into()
+    } else {
+        format!("≈ {}", super::preview::human_bytes(bytes))
+    })
+    .key("esc-hint")
+    .font(type_::LABEL.lh(14.0))
+    .color(Color::WHITE.alpha(0.72));
+    if matches!(s.mode, Some(Mode::Countdown(_))) {
+        return bar
+            .child(
+                col()
+                    .grow(1.0)
+                    .child(
+                        text(format!("Recording in {}…", seconds.max(1)))
+                            .key("countdown")
+                            .font(type_::TITLE.lh(18.0))
+                            .color(Color::WHITE),
+                    )
+                    .child(hint),
+            )
+            .child(
+                button("cancel", "Cancel recording", "Cancel", RED).on_press(
+                    move |s: &mut Indicator| {
+                        if s.id == Some(id) {
+                            s.id = None;
+                            (s.sink)(Event::CancelRequested { id });
+                        }
+                    },
+                ),
+            );
+    }
+    let clock = format!("{:02}:{:02}", seconds / 60, seconds % 60);
+    let (key, label, caption) = if paused {
+        ("resume", "Resume recording", "Resume")
+    } else {
+        ("pause", "Pause recording", "Pause")
+    };
+    bar.child(el().size(10.0, 10.0).radius(5.0).fill(if paused {
+        Color::WHITE.alpha(0.65)
+    } else {
+        RED
+    }))
+    .child(
+        col()
+            .grow(1.0)
+            .child(
+                text(clock)
+                    .key("clock")
+                    .font(type_::TITLE.lh(18.0))
+                    .color(Color::WHITE),
+            )
+            .child(hint),
+    )
+    .child(
+        button(key, label, caption, Color::WHITE.alpha(0.18)).on_press(move |s: &mut Indicator| {
+            if s.id == Some(id) {
+                (s.sink)(if paused {
+                    Event::ResumeRequested { id }
+                } else {
+                    Event::PauseRequested { id }
+                });
+            }
+        }),
+    )
+    .child(
+        button("stop", "Stop recording", "■ Stop", RED).on_press(move |s: &mut Indicator| {
+            if s.id == Some(id) {
+                s.id = None;
+                (s.sink)(Event::StopRequested { id });
+            }
+        }),
+    )
 }
 
 pub fn view(s: &Indicator, _: &mut Cx<Indicator>) -> El {
@@ -223,7 +320,11 @@ mod tests {
     fn runtime(events: Arc<Mutex<Vec<Event>>>) -> Runtime<Indicator> {
         let mut s = Indicator::new(Arc::new(move |e| events.lock().unwrap().push(e)));
         let l = compute(&M, [100.0, 100.0, 400.0, 300.0]);
-        s.start(SessionId(3), l);
+        s.show(
+            SessionId(3),
+            l,
+            Mode::Recording(Arc::new(Progress::default)),
+        );
         let env = Env {
             system_dark: true,
             scale: 1.0,
@@ -240,6 +341,58 @@ mod tests {
         assert_eq!((fx, fy), (202.0, 152.0), "frame center");
         let (_, sy) = rt.find("stop").expect("button");
         assert!(sy > 310.0, "button in the pill below the area: {sy}");
+    }
+
+    #[test]
+    fn countdown_offers_only_cancel_and_keeps_the_session_id() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut rt = runtime(events.clone());
+        let id = SessionId(4);
+        rt.update(move |s, _| {
+            s.show(
+                id,
+                s.layout,
+                Mode::Countdown(Instant::now() + Duration::from_secs(3)),
+            )
+        });
+        rt.frame(0.1);
+        assert!(rt.find("countdown").is_some());
+        assert!(rt.find("stop").is_none() && rt.find("pause").is_none());
+        let (x, y) = rt.find("cancel").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+        assert_eq!(*events.lock().unwrap(), [Event::CancelRequested { id }]);
+    }
+
+    #[test]
+    fn pause_and_resume_leave_the_native_stop_hit_point_in_place() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut rt = runtime(events.clone());
+        let id = SessionId(3);
+        let (x, y) = rt.find("pause").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        rt.update(|s, _| s.progress.paused = true);
+        rt.frame(0.2);
+        assert_eq!(rt.find("resume"), Some((x, y)));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.3);
+        let [px, py] = rt.state.layout.pill;
+        let (x, y) = (px + PILL.0 - 45.0, py + 20.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.4);
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                Event::PauseRequested { id },
+                Event::ResumeRequested { id },
+                Event::StopRequested { id },
+            ]
+        );
     }
 
     #[test]

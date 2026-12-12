@@ -144,6 +144,14 @@ impl Pipeline {
     pub fn temp_path(&self) -> Option<&Path> {
         self.temp.as_ref().map(|t| t.path())
     }
+
+    pub(crate) fn written(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        self.encoder
+            .as_ref()
+            .expect("active encoder")
+            .written
+            .clone()
+    }
 }
 
 impl Drop for Pipeline {

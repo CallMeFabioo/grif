@@ -9,14 +9,17 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Cx, El, FileDialogOptions, FileDialogResult, Shortcut, ShortcutError, Tx, el, row};
+use rune::{
+    Cx, El, FileDialogOptions, FileDialogResult, Shortcut, ShortcutError, TextEdit, Tx, el, row,
+};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, SegmentedControl, ShortcutRecorder, ShortcutRecorderState,
-    Switch,
+    Switch, TextInput,
 };
 
 use super::kit::{self, page, section, setting_row};
 
+use crate::demo::DemoOptions;
 use crate::settings::{AfterSave, Settings};
 const AFTER_SAVE: [AfterSave; 3] = [
     AfterSave::Preview,
@@ -24,7 +27,7 @@ const AFTER_SAVE: [AfterSave; 3] = [
     AfterSave::CopyOnly,
 ];
 
-pub const SIZE: (f32, f32) = (620.0, 464.0);
+pub const SIZE: (f32, f32) = (620.0, 492.0);
 
 pub const FPS: [u32; 4] = [10, 15, 20, 30];
 pub const MAX_SECS: [u32; 4] = [30, 60, 120, 300];
@@ -57,6 +60,8 @@ impl Autostart for NoAutostart {
 
 pub struct SettingsUi {
     pub tab: usize,
+    profile_name: TextEdit,
+    profile_notice: Option<String>,
     pub settings: Settings,
     pub recorder: ShortcutRecorderState,
     pub register: Register,
@@ -76,6 +81,8 @@ impl SettingsUi {
         let recorder = ShortcutRecorderState::new(settings.shortcut.parse().ok());
         Self {
             tab: 0,
+            profile_name: TextEdit::default(),
+            profile_notice: None,
             settings,
             recorder,
             register,
@@ -143,6 +150,16 @@ impl SettingsUi {
         self.commit();
     }
 
+    fn save_profile(&mut self) {
+        if self.settings.save_profile(&self.profile_name.text) {
+            self.profile_notice = Some(format!("Saved {}", self.profile_name.text.trim()));
+            self.profile_name = TextEdit::default();
+            self.commit();
+        } else {
+            self.profile_notice = Some("Use 1–24 characters and up to four profiles.".into());
+        }
+    }
+
     pub fn set_fps(&mut self, fps: u32) {
         self.settings.fps = fps;
         self.commit();
@@ -183,14 +200,20 @@ pub fn shorten(path: &str, max: usize) -> String {
 
 pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
     let k = kit::kit(cx.system_dark());
-    let tabs = SegmentedControl::new(&["Recording", "Files & system"], Some(s.tab))
-        .label("Settings category")
-        .width(Some(300.0))
-        .on_pick(|s: &mut SettingsUi, i: usize, _: &mut Tx| s.tab = i)
-        .build(k);
+    let tabs = SegmentedControl::new(
+        &["Recording", "Files & system", "Demo", "Profiles"],
+        Some(s.tab),
+    )
+    .label("Settings category")
+    .width(Some(524.0))
+    .on_pick(|s: &mut SettingsUi, i: usize, _: &mut Tx| s.tab = i)
+    .build(k);
     let root = page(k, "Settings").child(el().key("tabs").mx(kit::ROW_PX).child(tabs));
-    if s.tab == 1 {
-        return files_and_system(s, k, root);
+    match s.tab {
+        1 => return files_and_system(s, k, root),
+        2 => return demo_settings(s, k, root),
+        3 => return profiles(s, k, root),
+        _ => {}
     }
     let recorder = ShortcutRecorder::new("shortcut", &s.recorder, |s: &mut SettingsUi| {
         &mut s.recorder
@@ -214,6 +237,20 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
     .label("Maximum duration")
     .width(Some(232.0))
     .on_pick(|s: &mut SettingsUi, i: usize, _: &mut Tx| s.set_max(MAX_SECS[i]))
+    .build(k);
+    const COUNTDOWN: [u32; 3] = [0, 3, 5];
+    let countdown = SegmentedControl::new(
+        &["Off", "3 s", "5 s"],
+        COUNTDOWN
+            .iter()
+            .position(|&v| v == s.settings.countdown_secs),
+    )
+    .label("Countdown")
+    .width(Some(200.0))
+    .on_pick(|s: &mut SettingsUi, i: usize, _: &mut Tx| {
+        s.settings.countdown_secs = COUNTDOWN[i];
+        s.commit();
+    })
     .build(k);
     let cursor = Switch::new(s.settings.cursor)
         .label("Show cursor")
@@ -253,8 +290,150 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
                 Some("Recording stops automatically at the limit"),
                 el().key("max").child(max),
             ),
+            setting_row(
+                k,
+                "row-countdown",
+                "Countdown",
+                Some("Press Esc to cancel before recording starts"),
+                el().key("countdown").child(countdown),
+            ),
         ],
     ))
+}
+
+fn demo_settings(s: &SettingsUi, k: &rune_kit::Kit, root: El) -> El {
+    let option = |key: &'static str,
+                  title: &'static str,
+                  description: &str,
+                  field: fn(&mut DemoOptions) -> &mut bool| {
+        let mut current = s.settings.demo;
+        let toggle = Switch::new(*field(&mut current))
+            .label(title)
+            .hide_label()
+            .on_toggle(move |s: &mut SettingsUi| {
+                let value = field(&mut s.settings.demo);
+                *value = !*value;
+                s.commit();
+            })
+            .build(k);
+        setting_row(
+            k,
+            &format!("row-{key}"),
+            title,
+            Some(description),
+            el().key(key).child(toggle),
+        )
+    };
+    root.child(section(
+        k,
+        "effects",
+        "Demo effects",
+        vec![
+            option(
+                "halo",
+                "Cursor highlight",
+                "Follow the pointer with a soft halo",
+                |d| &mut d.cursor_highlight,
+            ),
+            option(
+                "clicks",
+                "Mouse clicks",
+                "Show different rings for left and right clicks",
+                |d| &mut d.clicks,
+            ),
+            option(
+                "scroll",
+                "Scroll direction",
+                "Show an arrow when you scroll inside the region",
+                |d| &mut d.scroll,
+            ),
+            option(
+                "chords",
+                "Shortcut badges",
+                "Show only Ctrl+C, Ctrl+V and Ctrl+Z in the active region",
+                |d| &mut d.shortcuts,
+            ),
+            option(
+                "zoom",
+                "Zoom on click",
+                "Zoom in briefly around the click, then return to full view",
+                |d| &mut d.zoom,
+            ),
+        ],
+    ))
+}
+
+fn profiles(s: &SettingsUi, k: &rune_kit::Kit, root: El) -> El {
+    let input = TextInput::new(&s.profile_name)
+        .placeholder("Profile name")
+        .on_edit(|s: &mut SettingsUi| &mut s.profile_name)
+        .build(k);
+    let save = Button::new("Save")
+        .variant(ButtonVariant::Contrast)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut SettingsUi| s.save_profile())
+        .build(k);
+    let mut rows = vec![setting_row(
+        k,
+        "profile-new",
+        "Save current settings",
+        Some(
+            s.profile_notice
+                .as_deref()
+                .unwrap_or("Reuse a name to update a profile"),
+        ),
+        row()
+            .center_y()
+            .gap(8.0)
+            .child(row().w(180.0).child(input))
+            .child(el().key("profile-save").child(save)),
+    )];
+    for (i, p) in s.settings.profiles.iter().enumerate() {
+        let apply = Button::new("Apply")
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut SettingsUi| {
+                if let Some(p) = s.settings.profiles.get(i) {
+                    s.profile_notice = Some(format!("Applied {}", p.name));
+                    s.settings.apply_profile(i);
+                    s.commit();
+                }
+            })
+            .build(k);
+        let remove = Button::new("Remove")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut SettingsUi| {
+                if i < s.settings.profiles.len() {
+                    s.settings.profiles.remove(i);
+                    s.profile_notice = None;
+                    s.commit();
+                }
+            })
+            .build(k);
+        let mut info = format!("{} fps · {} s limit", p.fps, p.max_duration_secs);
+        if p.countdown_secs != 0 {
+            info.push_str(&format!(" · {} s countdown", p.countdown_secs));
+        }
+        if p.cursor {
+            info.push_str(" · Cursor");
+        }
+        if p.demo.enabled() {
+            info.push_str(" · Demo");
+        }
+        rows.push(setting_row(
+            k,
+            &format!("profile-{i}"),
+            &p.name,
+            Some(&info),
+            row()
+                .center_y()
+                .gap(8.0)
+                .child(el().key(format!("apply-{i}")).child(apply))
+                .child(el().key(format!("remove-{i}")).child(remove)),
+        ));
+    }
+    root.child(section(k, "profiles", "Recording and demo profiles", rows))
 }
 
 fn files_and_system(s: &SettingsUi, k: &rune_kit::Kit, root: El) -> El {
@@ -433,6 +612,7 @@ mod tests {
             "row-fps",
             "row-cursor",
             "row-max",
+            "row-countdown",
             "row-after-save",
             "row-output-folder",
             "change-output-folder",
@@ -452,6 +632,34 @@ mod tests {
                 [x, y, w, h]
             );
         }
+    }
+
+    #[test]
+    fn profiles_restore_capture_and_demo_choices_without_changing_file_policy() {
+        let (mut rt, saved, _) = setup(false);
+        press(&mut rt, "countdown/segment2");
+        press(&mut rt, "tabs/segment2");
+        press(&mut rt, "chords");
+        press(&mut rt, "zoom");
+        press(&mut rt, "tabs/segment3");
+        rt.update(|s, _| s.profile_name = TextEdit::new("Instruction"));
+        rt.frame(0.2);
+        press(&mut rt, "profile-save");
+        press(&mut rt, "tabs/segment0");
+        press(&mut rt, "countdown/segment0");
+        press(&mut rt, "tabs/segment1");
+        press(&mut rt, "after-save/segment2");
+        press(&mut rt, "tabs/segment2");
+        press(&mut rt, "zoom");
+        assert!(!rt.state.settings.demo.zoom);
+        press(&mut rt, "tabs/segment3");
+        press(&mut rt, "apply-0");
+        let applied = saved.lock().unwrap().last().unwrap().clone();
+        assert_eq!(applied.countdown_secs, 5);
+        assert_eq!(applied.after_save, AfterSave::CopyOnly);
+        assert!(applied.demo.zoom && applied.demo.shortcuts && !applied.demo.clicks);
+        press(&mut rt, "remove-0");
+        assert!(saved.lock().unwrap().last().unwrap().profiles.is_empty());
     }
 
     #[test]

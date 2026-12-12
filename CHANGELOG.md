@@ -7,6 +7,14 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Start immediately or count down for three or five seconds. Pause and resume without adding
+  the pause to the saved GIF. The recording controls also show the approximate encoded size.
+- Highlight the cursor, animate clicks, show scroll direction, display Ctrl+C, Ctrl+V and
+  Ctrl+Z, or zoom in on clicks. Each effect is optional and off by default.
+- Save up to four named profiles for recording and demo settings.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added

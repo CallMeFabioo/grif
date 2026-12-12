@@ -23,8 +23,10 @@ pub struct Target {
 pub enum Phase {
     Idle,
     Selecting { id: SessionId },
+    Countdown { id: SessionId, target: Target },
     Starting { id: SessionId, target: Target },
     Recording { id: SessionId, target: Target },
+    Paused { id: SessionId, target: Target },
     Finishing { id: SessionId },
     Done { id: SessionId, path: PathBuf },
     Error { message: String },
@@ -38,11 +40,21 @@ pub enum Event {
     RecordAgain(Target),
     /// Explicitly open a recording, including one from the tray.
     Preview(PathBuf),
+
     SelectionConfirmed {
         id: SessionId,
         target: Target,
     },
     SelectionCancelled {
+        id: SessionId,
+    },
+    CountdownElapsed {
+        id: SessionId,
+    },
+    PauseRequested {
+        id: SessionId,
+    },
+    ResumeRequested {
         id: SessionId,
     },
     CaptureStarted {
@@ -81,6 +93,15 @@ pub enum Effect {
         id: SessionId,
     },
     CloseSelector,
+    ShowCountdown {
+        id: SessionId,
+        target: Target,
+        seconds: u32,
+    },
+    SetPaused {
+        id: SessionId,
+        paused: bool,
+    },
     StartCapture {
         id: SessionId,
         target: Target,
@@ -122,6 +143,26 @@ impl Default for Session {
     }
 }
 
+fn start(id: SessionId, target: Target, seconds: u32, close: Effect) -> (Phase, Vec<Effect>) {
+    if matches!(seconds, 3 | 5) {
+        (
+            Phase::Countdown { id, target },
+            vec![
+                close,
+                Effect::ShowCountdown {
+                    id,
+                    target,
+                    seconds,
+                },
+            ],
+        )
+    } else {
+        (
+            Phase::Starting { id, target },
+            vec![close, Effect::StartCapture { id, target }],
+        )
+    }
+}
 impl Session {
     pub fn available(&self) -> bool {
         matches!(
@@ -133,8 +174,10 @@ impl Session {
     pub fn current_id(&self) -> Option<SessionId> {
         match &self.phase {
             Phase::Selecting { id }
+            | Phase::Countdown { id, .. }
             | Phase::Starting { id, .. }
             | Phase::Recording { id, .. }
+            | Phase::Paused { id, .. }
             | Phase::Finishing { id }
             | Phase::Done { id, .. } => Some(*id),
             Phase::Idle | Phase::Error { .. } => None,
@@ -142,6 +185,10 @@ impl Session {
     }
 
     pub fn step(&mut self, event: Event) -> Vec<Effect> {
+        self.step_with_countdown(event, 0)
+    }
+
+    pub fn step_with_countdown(&mut self, event: Event, seconds: u32) -> Vec<Effect> {
         use Effect as E;
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         let (next, effects) = match (phase, event) {
@@ -151,10 +198,7 @@ impl Session {
             ) => {
                 let id = SessionId(self.next_id);
                 self.next_id += 1;
-                (
-                    Phase::Starting { id, target },
-                    vec![E::HideResult, E::StartCapture { id, target }],
-                )
+                start(id, target, seconds, E::HideResult)
             }
             (Phase::Idle | Phase::Done { .. } | Phase::Error { .. }, Event::Preview(path)) => {
                 let id = SessionId(self.next_id);
@@ -181,13 +225,20 @@ impl Session {
             (Phase::Selecting { id }, Event::SelectionConfirmed { id: got, target })
                 if got == id =>
             {
-                (
-                    Phase::Starting { id, target },
-                    vec![E::CloseSelector, E::StartCapture { id, target }],
-                )
+                start(id, target, seconds, E::CloseSelector)
             }
             (Phase::Selecting { id }, Event::SelectionCancelled { id: got }) if got == id => {
                 (Phase::Idle, vec![E::CloseSelector])
+            }
+            (Phase::Countdown { id, target }, Event::CountdownElapsed { id: got }) if got == id => {
+                (
+                    Phase::Starting { id, target },
+                    vec![E::HideIndicator, E::StartCapture { id, target }],
+                )
+            }
+            (Phase::Countdown { .. }, Event::Hotkey) => (Phase::Idle, vec![E::HideIndicator]),
+            (Phase::Countdown { id, .. }, Event::CancelRequested { id: got }) if got == id => {
+                (Phase::Idle, vec![E::HideIndicator])
             }
             (Phase::Starting { id, target }, Event::CaptureStarted { id: got }) if got == id => (
                 Phase::Recording { id, target },
@@ -200,40 +251,50 @@ impl Session {
                     Phase::Error {
                         message: message.clone(),
                     },
-                    vec![E::ShowError { message }],
+                    vec![E::HideIndicator, E::ShowError { message }],
                 )
             }
             // Stop while still starting: discard, nothing recorded yet.
             (Phase::Starting { id, .. }, Event::Hotkey) => {
-                (Phase::Idle, vec![E::CancelCapture { id }])
+                (Phase::Idle, vec![E::HideIndicator, E::CancelCapture { id }])
             }
-            (Phase::Recording { id, .. }, Event::Hotkey) => (
+            (Phase::Recording { id, target }, Event::PauseRequested { id: got }) if got == id => (
+                Phase::Paused { id, target },
+                vec![E::SetPaused { id, paused: true }],
+            ),
+            (Phase::Paused { id, target }, Event::ResumeRequested { id: got }) if got == id => (
+                Phase::Recording { id, target },
+                vec![E::SetPaused { id, paused: false }],
+            ),
+            (Phase::Recording { id, .. } | Phase::Paused { id, .. }, Event::Hotkey) => (
                 Phase::Finishing { id },
                 vec![E::HideIndicator, E::StopCapture { id }],
             ),
             (
-                Phase::Starting { id, .. } | Phase::Recording { id, .. },
+                Phase::Starting { id, .. } | Phase::Recording { id, .. } | Phase::Paused { id, .. },
                 Event::CancelRequested { id: got },
             ) if got == id => (Phase::Idle, vec![E::HideIndicator, E::CancelCapture { id }]),
-            (Phase::Recording { id, .. }, Event::StopRequested { id: got }) if got == id => (
+            (
+                Phase::Recording { id, .. } | Phase::Paused { id, .. },
+                Event::StopRequested { id: got },
+            ) if got == id => (
                 Phase::Finishing { id },
                 vec![E::HideIndicator, E::StopCapture { id }],
             ),
             // Capture may fail during recording (monitor disconnected, for example).
-            (Phase::Recording { id, .. }, Event::CaptureFailed { id: got, message })
-                if got == id =>
-            {
-                (
-                    Phase::Error {
-                        message: message.clone(),
-                    },
-                    vec![
-                        E::HideIndicator,
-                        E::CancelCapture { id },
-                        E::ShowError { message },
-                    ],
-                )
-            }
+            (
+                Phase::Recording { id, .. } | Phase::Paused { id, .. },
+                Event::CaptureFailed { id: got, message },
+            ) if got == id => (
+                Phase::Error {
+                    message: message.clone(),
+                },
+                vec![
+                    E::HideIndicator,
+                    E::CancelCapture { id },
+                    E::ShowError { message },
+                ],
+            ),
             (Phase::Finishing { id }, Event::SavedSilently { id: got }) if got == id => {
                 (Phase::Idle, vec![])
             }
@@ -254,7 +315,13 @@ impl Session {
                 (Phase::Idle, vec![E::HideResult])
             }
             // A capture that started after the session was abandoned is cancelled.
-            (phase, Event::CaptureStarted { id }) => (phase, vec![E::CancelCapture { id }]),
+            (phase, Event::CaptureStarted { id })
+                if !matches!(phase,
+                    Phase::Recording { id: current, .. } | Phase::Paused { id: current, .. } if current == id
+                ) =>
+            {
+                (phase, vec![E::CancelCapture { id }])
+            }
             // Any other combination (late, duplicate, or other-session events) is ignored.
             (phase, _) => (phase, vec![]),
         };
@@ -453,7 +520,10 @@ mod tests {
             target: target(),
         });
         // User pressed the shortcut before capture started.
-        assert_eq!(s.step(Event::Hotkey), vec![Effect::CancelCapture { id }]);
+        assert_eq!(
+            s.step(Event::Hotkey),
+            vec![Effect::HideIndicator, Effect::CancelCapture { id }]
+        );
         assert_eq!(s.phase, Phase::Idle);
         assert_eq!(
             s.step(Event::CaptureStarted { id }),
