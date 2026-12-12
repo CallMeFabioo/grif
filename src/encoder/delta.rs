@@ -107,11 +107,11 @@ fn quantize(width: u16, height: u16, pixels: &mut [u8], speed: i32) -> gif::Fram
             }
             sum[3] += 1;
         }
-        for (color, sum) in palette.chunks_exact_mut(3).zip(sums) {
+        for (color, sum) in palette.as_chunks_mut::<3>().0.iter_mut().zip(sums) {
             let count = sum[3];
-            if count > 0 {
-                for c in 0..3 {
-                    color[c] = ((sum[c] + count / 2) / count) as u8;
+            for c in 0..3 {
+                if let Some(mean) = (sum[c] + count / 2).checked_div(count) {
+                    color[c] = mean as u8;
                 }
             }
         }

@@ -57,7 +57,7 @@ impl Canvas {
             if frame.dispose == DisposalMethod::Previous {
                 self.saved.extend_from_slice(dest);
             }
-            for (&idx, pixel) in row.iter().zip(dest.chunks_exact_mut(4)) {
+            for (&idx, pixel) in row.iter().zip(dest.as_chunks_mut::<4>().0) {
                 if Some(idx) != frame.transparent {
                     let i = usize::from(idx) * 3;
                     let rgb = palette.get(i..i + 3).ok_or("invalid GIF color index")?;
