@@ -19,7 +19,7 @@ cargo test --locked
 
 ## Visual snapshots
 
-The snapshot example uses Rune's real renderer. Set `GRIF_SNAP` to `settings`, `about`, `about-update`, `result`, or `failed`.
+The snapshot example uses Rune's real renderer. Set `GRIF_SNAP` to `settings`, `files`, `demo`, `profiles`, `about`, `about-update`, `result`, `actions`, `editor`, `optimize` or `failed`.
 
 ```powershell
 $env:GRIF_SNAP = "about"
@@ -28,6 +28,12 @@ cargo run --locked --example snap -- --snap proof/ui/about.png
 ```
 
 The `proof` directory is local test output. Do not commit it or upload screenshots from a personal desktop.
+
+## GIF benchmark
+
+Run `cargo run --locked --example bench_gif` for a synthetic comparison of full-frame encoding
+and changed rectangles. It measures byte size and RGB error on text with a cursor, a gradient
+with a cursor and a continuously changing gradient. It uses no desktop pixels.
 
 ## Icon verification
 
@@ -96,9 +102,9 @@ Tear failures and replay data live under `.tear-failures`, which is ignored by G
 
 ## Native Windows end-to-end test
 
-The E2E example drives the application with `SendInput` over a fixture window with known colors. It decodes each GIF and checks dimensions, color segments, duration, static pauses, control exclusion, click-through behavior, temporary-file cleanup, unique names, repeated sessions, memory growth, and the Settings flow.
+The E2E example drives the application with `SendInput` over a fixture window with known colors. It decodes each GIF and checks dimensions, color segments, duration, static pauses, control exclusion, click-through behavior, temporary-file cleanup, unique names, repeated sessions, memory growth, and the Settings flow. It also checks native window selection, countdown cancellation, favorite geometry, masks through zoom, pause and resume, repeating a masked region, saving a 2× edited copy, and an explicit ten-second replay save.
 
-**This test takes over the mouse and keyboard for about a minute.** Quit other Grif instances
+**This test takes over the mouse and keyboard for about two minutes.** Quit other Grif instances
 from the tray before starting and leave the desktop idle during the test. If another copy is
 running, the harness exits with code 2 before sending input. Exit code 1 means a test failed.
 

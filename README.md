@@ -28,21 +28,41 @@ system tray, saves the GIF on your computer and opens a preview so you can share
 4. Demonstrate the steps. Click **Stop** or press the shortcut again to save.
 
 The preview plays your GIF and shows its dimensions, duration and file size. Choose **Copy file**
-to paste it into another app, **Open** to play it elsewhere or **Show in folder** to find it in Explorer.
+to paste it into another app, drag the preview to attach the GIF or choose **File actions → Show in folder** to find it in Explorer.
 
 ## Features
 
-- **Record while you work.** Click inside the outlined area as usual. Grif keeps its controls out of the GIF.
-- **Keep the pauses.** If you wait for a menu or a page to load, the GIF preserves that time, even on a still screen.
-- **Save automatically.** When you reach the time limit, Grif saves the recording. Each GIF gets a unique filename.
+- **Select a window or region.** Click a highlighted window or drag a rectangle. Press **E**
+  before dragging to adjust the area, cover private details with opaque masks or save a favorite.
+- **Record at your pace.** Set a countdown, pause and resume, or use **Record again** for the
+  same area and masks. Grif keeps its controls out of the GIF. A static screen keeps its duration.
+- **Show your steps.** In **Demo**, turn on a cursor halo, click rings, scroll arrows, shortcut
+  badges or zoom. Save up to four combinations of recording and demo settings in **Profiles**.
+- **Save what just happened.** Choose **Start replay…** from the tray and select an area.
+  Press **R** in the selector to cycle through 10, 20 or 30 seconds and off. Once armed, the
+  indicator stays visible. Click **Save** or press the recording shortcut to save the recent
+  interval. Esc discards it. Grif only buffers the area while replay is active.
+- **Edit the timing.** Drag the trim handles or type exact times. Change speed, set a play
+  count, shorten idle time or freeze the last frame. Pick a frame to export a PNG.
+- **Fit a file limit.** **Optimize** tries to fit the GIF into 2, 5, 10 or a custom number of
+  MB. Both editing and optimization save new files and leave the original intact.
+- **Find and share recordings.** Reopen the last five GIFs from the tray. Copy a file or path,
+  rename it or send it to the Recycle Bin. Automatic copying can also skip the preview.
 
 ## Keyboard shortcuts
 
 | When | Default shortcut | Action |
 | --- | --- | --- |
 | Grif is in the tray | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>G</kbd> | Select an area |
-| Recording | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>G</kbd> | Stop and save |
-| Selecting or recording | <kbd>Esc</kbd> | Cancel and discard |
+| Selecting | E, then drag or click | Adjust before recording |
+| Selecting | Shift + drag | Keep a 16∶9 aspect ratio |
+| Selecting | 1 / 2 / 3 | Choose 640 × 360, 800 × 600 or 1280 × 720 |
+| Selecting | R | Change the replay length or switch replay off |
+| Adjusting | Arrows / Shift + arrows | Move / resize by one physical pixel |
+| Adjusting | M, then drag / Ctrl + Z | Cover an area / undo the last mask |
+| Adjusting | F / H / Enter | Toggle favorite / move the controls / confirm |
+| Recording, paused or replaying | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>G</kbd> | Stop and save |
+| Selecting, counting down, recording or paused | <kbd>Esc</kbd> | Cancel and discard |
 
 ## Settings
 
@@ -53,7 +73,9 @@ Open **Settings…** from the Grif tray icon. If you don't see it, expand the hi
 | Shortcut | Ctrl + Alt + G |
 | Frames per second | 15 |
 | Show cursor | On |
-| Maximum duration | 60 seconds |
+| Maximum duration | 60 seconds of active recording |
+| Countdown and demo effects | Off |
+| After saving | Preview |
 | GIF folder | `%USERPROFILE%\Videos\Grif` |
 | Start with Windows | Off unless selected during setup |
 | Check for updates | On |
@@ -62,7 +84,10 @@ The default selection limit is **1920 × 1200 physical pixels**. See [Configurat
 
 ## Privacy & updates
 
-Recording works offline. Grif keeps your GIFs and settings on your computer and sends no telemetry.
+Recording works offline. Grif keeps your files, recent paths and favorite regions on your
+computer and sends no telemetry. A mask covers a fixed area inside the selection. Check its
+position before recording if a window has moved. Shortcut badges recognize only Ctrl+C, Ctrl+V
+and Ctrl+Z while the pointer is inside the active region.
 
 The installed app checks GitHub for updates five seconds after launch and every six hours after that.
 GitHub sees your IP address and the Grif version in the request. To review an update, open **About Grif…**
@@ -73,7 +98,7 @@ it downloads the installer and checks its size and SHA-256 before running it.
 
 <details><summary>Where are my GIFs saved?</summary>
 
-Choose **Open GIF folder** from the tray. To save future recordings somewhere else, go to **Settings… → GIF folder → Change…**.
+Choose **Open GIF folder** from the tray. To save future recordings somewhere else, go to **Settings… → Files & system → GIF folder → Change…**.
 Uninstalling Grif leaves your GIFs and settings in place.
 </details>
 
@@ -110,7 +135,7 @@ For a first install, check that the download comes from the [official releases](
 
 <details><summary>How do I disable update checks?</summary>
 
-Turn off **Check for updates** in **Settings…**. You can still use **About Grif… → Check now** or run a newer installer manually.
+Turn off **Check for updates** in **Settings… → Files & system**. You can still use **About Grif… → Check now** or run a newer installer manually.
 </details>
 
 <details><summary>Does Grif work on Windows 10?</summary>

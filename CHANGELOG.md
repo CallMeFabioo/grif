@@ -7,6 +7,14 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Select a highlighted window or press E to adjust a region. Lock the aspect ratio, use
+  preset sizes, nudge the edges in physical pixels and save favorite regions.
+- Draw opaque privacy masks before capture. Favorites and repeated regions keep their masks.
+- Choose **Start replay…** or press R in the selector to buffer the last 10, 20 or 30 seconds
+  in memory. Save with the shortcut or discard with Esc.
+
 ## [0.5.0] - 2026-12-12
 
 ### Added

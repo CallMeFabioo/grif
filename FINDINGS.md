@@ -498,8 +498,8 @@ The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) i
 - **Output**: `%USERPROFILE%\Videos\Grif`, named `grif-YYYYMMDD-HHMMSS.gif`, with `-2`, `-3`… suffixes
   when the name already exists. Settings live in `%APPDATA%\Grif\config.json`, with English
   property names and no legacy configuration fallback.
-- **Start behavior**: no countdown and no confirmation step — recording begins as soon as the mouse
-  is released and the selector is hidden.
+- Quick recording starts when the selector closes. Users can opt into editing the region first,
+  a 3 or 5 second countdown, or a replay window of 10, 20 or 30 seconds.
 - **Animated preview**: shipped in the MVP, in the result window.
 - **Application identity**: the icon is drawn in code (`src/icon.rs`) and generated as a multi-size
   `assets/grif.ico`, embedded with version details in `grif.exe`; the tray's **About Grif…** window
@@ -532,14 +532,33 @@ The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) i
   folder containing the downloaded public assets. The installed 0.1.5 then queried GitHub and
   reported that it was up to date. A direct upgrade from the public feed needs a newer release.
 
-### 14.2 Still pending
+### 14.2 Capture and editing decisions for 0.6.0
+
+- A favorite saves display geometry, a rectangle and masks together. It must reopen in the
+  selector. Only the current process may reuse a live monitor handle without confirmation.
+- Masks cover pixels inside the crop before demo effects, replay history or encoding. The
+  demo renderer covers the original mask coordinates again after zoom. A mask stays fixed
+  relative to the selection and cannot track moving text.
+- Capture, pause and replay use one active clock. The replay worker keeps independent
+  compressed frames within 64 MiB in addition to the bounded raw queue. Only Save writes a file.
+- The changed-region encoder uses Keep disposal and falls back to an opaque full frame if
+  quantization maps a visible pixel to the transparent index. The synthetic comparison lives in
+  [bench_gif.rs](examples/bench_gif.rs). At 384 × 216 over 24 frames of 70 ms each, text with a
+  moving cursor went from 588,975 to 29,378 bytes and a gradient with a cursor went from
+  324,778 to 21,536 bytes. An animated gradient stayed at 327,384 bytes. RGB root mean square
+  error decreased in each synthetic scene. These are content-specific measurements.
+- Editing and size-limited exports share same-directory, no-replace publication with the
+  recording pipeline. The editor resolves the exact source frame for PNG and scrub requests
+  even when the preview has coalesced images to stay within its memory budget.
+
+### 14.3 Still pending
 
 - Authenticode signing for setup and `grif.exe`. SmartScreen may warn on the first download.
 - A complete upgrade from GitHub on a clean machine, including relaunch and preserved settings.
 - Manual validation at 125%, 150% and 200%, with a secondary display at a negative origin, and on
   Windows 10 x64 version 2004 or later. Native evidence so far covers Windows 11 x64 with two
   1920 × 1080 displays at 100%. A primary-only diagnostic ran with both displays connected.
-- Comparing GIF quality and file size on gradients and antialiased text.
+- Broader real-world quality comparisons, including motion-heavy screens.
 
 See the [roadmap](PLAN.md) for possible improvements and [release procedure](docs/releasing.md)
 for the checks to repeat on each candidate.

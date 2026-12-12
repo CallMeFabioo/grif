@@ -8,11 +8,12 @@ releases and [technical findings](FINDINGS.md#14-decision-status) for evidence a
 
 | Milestone | What works |
 | --- | --- |
-| Selection | A global shortcut opens the selector on the pointer's monitor. Drag to start or press Esc to cancel. |
-| Recording | Windows Graphics Capture supplies cropped frames. A click-through outline and timer show the recording area and let you stop. |
+| Selection | Drag or select a window, adjust a crop in physical pixels, mask private areas and save favorite regions. |
+| Recording | A countdown, pause and resume, input highlights and an optional 10, 20 or 30 second replay share one capture session. |
 | GIF output | The encoder preserves pauses, limits queued memory and publishes a unique file after finalization. |
-| Preview and sharing | The result window plays the GIF, shows its dimensions, duration and size, and lets you copy, open or locate the file. |
-| Settings | Users can change the shortcut, frame rate, cursor capture, duration and folder, start Grif at sign-in and control update checks. |
+| Preview and sharing | Preview, drag, copy, rename, recycle and reopen recent GIFs. Record the last area again with its masks. |
+| Editing | Trim, retime, repeat, shorten holds, freeze the last frame, export PNGs and fit a GIF to a size limit. |
+| Settings | Save recording and demo profiles, choose a clipboard policy and configure system integration. |
 | Distribution | Per-user x64 setup, About window and public GitHub Releases with Ed25519-signed update manifests. |
 | Validation | Windows CI runs Rust checks, Tear models and a release build. The local native suite exercises the desktop from shortcut to decoded GIF. |
 
@@ -30,8 +31,7 @@ releases and [technical findings](FINDINGS.md#14-decision-status) for evidence a
 These are open proposals with no assigned release.
 
 - Sign the installer and executable with Authenticode.
-- Compare file size and visual quality on gradients and antialiased text before changing palette
-  selection, dithering or changed-region encoding.
+- Evaluate dithering against the current changed-region encoder on additional motion-heavy captures.
 - Explore showing a selector on each display while still recording one region on one monitor.
 
 See [Testing](docs/testing.md) for acceptance criteria and [Releasing](docs/releasing.md)

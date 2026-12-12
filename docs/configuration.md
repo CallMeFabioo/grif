@@ -14,6 +14,16 @@ keys or command-line aliases.
   "shortcut": "ctrl+alt+g",
   "fps": 15,
   "cursor": true,
+  "countdown_secs": 0,
+  "after_save": "preview",
+  "demo": {
+    "cursor_highlight": false,
+    "clicks": false,
+    "scroll": false,
+    "shortcuts": false,
+    "zoom": false
+  },
+  "profiles": [],
   "output_dir": "C:\\Users\\you\\Videos\\Grif",
   "max_duration_secs": 60,
   "max_width": 1920,
@@ -28,6 +38,10 @@ keys or command-line aliases.
 | `shortcut` | string | `ctrl+alt+g` | Rune shortcut syntax. An empty value loads as the default. A conflicting replacement keeps the previous registration. |
 | `fps` | integer | `15` | `1..=50` in JSON. The Settings window offers `10`, `15`, `20`, and `30`. |
 | `cursor` | boolean | `true` | Include the cursor in captured monitor frames when true. |
+| `countdown_secs` | integer | `0` | Start after 0, 3 or 5 seconds. |
+| `after_save` | string | `preview` | `preview`, `copy_and_preview` or `copy_only`. Automatic copy applies to new recordings only. |
+| `demo` | object | all off | Enable the pointer halo, click rings, scroll arrows, shortcut badges and zoom independently. |
+| `profiles` | array | `[]` | Up to four named sets of `fps`, `cursor`, `max_duration_secs`, `countdown_secs` and `demo`. |
 | `output_dir` | string path | `%USERPROFILE%\Videos\Grif` | Empty paths load as the default. The folder is created when a recording starts. |
 | `max_duration_secs` | integer | `60` | `1..=600` in JSON. The Settings window offers `30`, `60`, `120`, and `300`. |
 | `max_width` | integer | `1920` | `16..=7680` physical pixels. This is a per-session selection limit. |
@@ -41,20 +55,48 @@ configuration error. Saves write a temporary JSON file and rename it into place.
 
 `max_width` and `max_height` are physical pixel limits. The selection must also be at least 8 px
 wide and 8 px high, fit within one monitor, and stay on the monitor identified at selection time.
-The encoder queue holds at most eight frames. Its 64 MiB budget allows at least one frame even when that frame alone exceeds the budget.
+The encoder queue holds at most eight frames within 64 MiB. A single RGBA crop must fit
+within that budget. A profile name can contain up to 24 characters. Saving under the same
+name updates it. Applying a profile leaves the folder, clipboard, shortcut and update policy alone.
 
 ## Recording controls
 
-- The default global shortcut is **Ctrl+Alt+G**. It opens the selector, then stops and saves while
-  recording.
-- The selector opens on the monitor under the cursor. Drag in any direction. Esc cancels the
-  selection.
-- Recording starts when the mouse is released and the selector has closed. There is no countdown
-  or confirmation step.
-- The indicator's **Stop** button and the recording shortcut finalize the GIF. Esc while recording
-  discards the session without publishing a GIF.
-- Reaching `max_duration_secs` finalizes normally and publishes what was captured.
-- A static screen remains visible until the stop instant. The GIF preserves elapsed time even when frames are dropped or combined.
+The default shortcut **Ctrl+Alt+G** opens the selector on the monitor under the pointer.
+Drag in any direction or click the highlighted part of a window. The selected rectangle stays
+fixed on that display even if the window moves. Hold Shift while dragging for 16∶9, or press
+**1**, **2** or **3** for a centered 640 × 360, 800 × 600 or 1280 × 720 region.
+
+Press **E** before releasing the mouse to adjust the selection first. Drag inside it or move
+it with the arrows. Shift + arrows resize it. Each key moves one physical pixel. **M** toggles
+mask drawing. Drag inside to cover sensitive pixels, and press Ctrl+Z to undo the latest of up
+to 32 masks. **F** toggles a favorite. **H** moves the toolbar. Press Enter to confirm.
+
+Grif keeps the last four favorites in `config.favorites.json` beside the settings file. It records
+the monitor geometry, crop and masks. Select a favorite from the tray to review it before
+recording. A change of display geometry or invalid mask prevents reuse. Unstar and confirm
+to remove a favorite. **Record last region** reuses the last confirmed area and masks in this
+process. Verify that the content is still aligned with the masks before repeating.
+
+**Pause** stops the recording clock. **Resume** continues it. Static intervals still count
+while recording. **Stop**, the shortcut or the time limit saves the GIF. The control panel
+estimates size from encoded bytes, so a pending frame or a busy encoder can delay the estimate.
+Esc cancels selection, countdown or recording, including during a pause. The tray also
+offers **Discard recording** if Esc is unavailable.
+
+The **Demo** tab enables visual effects on the saved pixels. Mouse events are limited to
+the selected area. Shortcut badges sample only Ctrl+C, Ctrl+V and Ctrl+Z while the pointer lies
+inside both the selection and the foreground window. Very brief chords can be missed. The
+observer shuts down while paused. No text or input history is saved separately.
+
+### Replay
+
+Choose **Start replay…** from the tray for a ten-second buffer, or press **R** in the selector
+to cycle through 10, 20, 30 seconds and off. Once the area is confirmed, the visible Replay
+indicator counts up to the selected duration. **Save** or the shortcut ends the session and
+saves at most that much active time. Esc discards it. The normal automatic duration limit
+does not end a replay. Each new recording starts with replay off. The compressed history
+uses up to 64 MiB in addition to the capture queue and working buffers. Grif may reduce
+the number of frames on busy screens.
 
 ## Output files and clipboard behavior
 
@@ -70,10 +112,29 @@ the GIF is complete. Existing files and directories are never overwritten. Cance
 recordings remove the temporary file. Orphaned temporary files from an interrupted run are
 removed at startup.
 
-The result window provides **Open**, **Show in folder**, and **Copy file**. Copy file puts the GIF
-file on the Windows clipboard as a file-list item. It does not place a static image or decoded GIF
-frames on the clipboard. Whether another application pastes that file as an animated GIF depends
-on the destination application.
+**Copy file** puts a file-list item on the Windows clipboard. The destination decides whether
+to animate it. **Copy only** skips the preview after a successful automatic copy. If copying
+fails, the saved file still opens in the preview. Drag the preview to another app to copy
+the file. **File actions** can copy the path, show the GIF in Explorer, rename it or send it
+to the Recycle Bin after confirmation.
+
+The tray stores up to five paths in `config.recent.json` alongside the configuration file.
+Clearing recent files removes those entries and leaves the recordings in place.
+
+### Edit and optimize
+
+**Edit** uses source time in seconds with up to two decimals. The start is inclusive and
+the end exclusive. Grif trims first, then limits idle frames to 1 or 0.5 seconds, or uses
+**Shorten** to reduce holds over 0.5 seconds to 0.1 seconds. It then applies the selected
+speed and adds the final freeze. A custom loop count includes the first play. **PNG**
+exports the image at the source playhead at its original resolution.
+
+**Optimize** uses decimal MB and accepts 0.001 through 4096 MB. If the source fits, the copy
+is byte-for-byte identical. For larger sources, Grif tries lower frame rates, smaller dimensions
+and fewer colors while retaining duration and looping. If none of the profiles fit, no copy is
+published. Optimization accepts up to 4 GiB, 8,847,360 canvas pixels and 30,001 frames.
+Output names end in `-edited.gif`, `-frame.png` or `-optimized.gif` with a number
+added when needed.
 
 ## Start with Windows
 
