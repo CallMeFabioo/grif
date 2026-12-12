@@ -11,6 +11,8 @@ pub mod demo;
 pub mod edit;
 pub mod encoder;
 #[cfg(windows)]
+mod favorites;
+#[cfg(windows)]
 pub mod file_actions;
 pub mod geometry;
 pub mod icon;
@@ -22,6 +24,7 @@ pub mod pipeline;
 pub mod platform;
 #[cfg(windows)]
 mod recent;
+pub mod replay;
 pub mod session;
 pub mod settings;
 pub mod timeline;

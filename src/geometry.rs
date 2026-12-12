@@ -21,7 +21,7 @@ pub struct DesktopRect {
 }
 
 /// Rectangle in physical pixels local to the monitor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MonitorRect {
     pub x: u32,
     pub y: u32,
@@ -30,6 +30,34 @@ pub struct MonitorRect {
 }
 
 impl MonitorRect {
+    pub(crate) fn between((ax, ay): (u32, u32), (bx, by): (u32, u32)) -> Self {
+        Self {
+            x: ax.min(bx),
+            y: ay.min(by),
+            w: ax.abs_diff(bx),
+            h: ay.abs_diff(by),
+        }
+    }
+
+    /// Also safe for untrusted coordinates loaded from disk.
+    pub(crate) fn fits(self, (w, h): (u32, u32)) -> bool {
+        self.w > 0
+            && self.h > 0
+            && self.x.checked_add(self.w).is_some_and(|end| end <= w)
+            && self.y.checked_add(self.h).is_some_and(|end| end <= h)
+    }
+
+    pub(crate) fn validate_size(self, max: (u32, u32)) -> Result<Self, SelectionError> {
+        let Self { w, h, .. } = self;
+        if w < MIN_SIDE || h < MIN_SIDE {
+            return Err(SelectionError::Empty);
+        }
+        if w > max.0 || h > max.1 {
+            return Err(SelectionError::TooLarge { w, h, max });
+        }
+        Ok(self)
+    }
+
     pub fn right(&self) -> u32 {
         self.x + self.w
     }
@@ -39,7 +67,7 @@ impl MonitorRect {
 }
 
 /// Monitor where the selection happens: global physical origin, physical size, and scale.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MonitorGeometry {
     pub origin: (i32, i32),
     pub size: (u32, u32),
@@ -72,7 +100,23 @@ impl std::fmt::Display for SelectionError {
 /// Smallest accepted side, in physical pixels.
 pub const MIN_SIDE: u32 = 8;
 
+/// A crop and every one of its redactions must be valid before capture can start.
+/// Never drop or clip an invalid mask while reloading a favorite.
+pub const MAX_MASKS: usize = 32;
+
+pub(crate) fn validate_masks(rect: MonitorRect, masks: &[MonitorRect]) -> Result<(), String> {
+    if masks.len() > MAX_MASKS || !masks.iter().all(|m| m.fits((rect.w, rect.h))) {
+        return Err("Keep all masks inside the selection or undo them first.".into());
+    }
+    Ok(())
+}
+
 impl MonitorGeometry {
+    pub(crate) fn pixel(&self, p: LogicalPoint) -> (u32, u32) {
+        let px = |v: f32, hi: u32| ((f64::from(v) * self.scale.max(0.01)).round() as u32).min(hi);
+        (px(p.x, self.size.0), px(p.y, self.size.1))
+    }
+
     /// Converts a drag in logical points local to the window covering the monitor
     /// into a rectangle in physical pixels local to the monitor.
     ///
@@ -84,21 +128,7 @@ impl MonitorGeometry {
         b: LogicalPoint,
         max: (u32, u32),
     ) -> Result<MonitorRect, SelectionError> {
-        let s = self.scale.max(0.01);
-        let to_px = |v: f32| f64::from(v) * s;
-        let (x0, x1) = (to_px(a.x.min(b.x)), to_px(a.x.max(b.x)));
-        let (y0, y1) = (to_px(a.y.min(b.y)), to_px(a.y.max(b.y)));
-        let clamp = |v: f64, hi: u32| v.round().clamp(0.0, f64::from(hi)) as u32;
-        let (x0, x1) = (clamp(x0, self.size.0), clamp(x1, self.size.0));
-        let (y0, y1) = (clamp(y0, self.size.1), clamp(y1, self.size.1));
-        let (w, h) = (x1 - x0, y1 - y0);
-        if w < MIN_SIDE || h < MIN_SIDE {
-            return Err(SelectionError::Empty);
-        }
-        if w > max.0 || h > max.1 {
-            return Err(SelectionError::TooLarge { w, h, max });
-        }
-        Ok(MonitorRect { x: x0, y: y0, w, h })
+        MonitorRect::between(self.pixel(a), self.pixel(b)).validate_size(max)
     }
 
     /// Converts a rectangle local to the monitor into global physical desktop pixels.

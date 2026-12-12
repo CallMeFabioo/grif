@@ -17,6 +17,7 @@ use rune::{
 
 use crate::capture::{CaptureOptions, Clock, Recording, local_stamp, monitor_at, monitor_geometry};
 use crate::controller::{Backend, Controller};
+use crate::favorites::{self, Favorite, Favorites};
 use crate::recent::Recent;
 use crate::session::{Event, Phase, SessionId, Target};
 use crate::settings::{AfterSave, Settings, config_path};
@@ -50,6 +51,14 @@ pub struct Ctl {
     recent: Recent,
 }
 
+#[derive(Copy, Clone, Default)]
+enum SelectionRequest {
+    #[default]
+    Region,
+    Replay,
+    Favorite(usize),
+}
+
 /// The session's side of the app: selector, indicator, result window and captures.
 /// The [`Controller`] drives it through [`Backend`].
 struct Shell {
@@ -60,7 +69,9 @@ struct Shell {
     indicator: IndicatorOps,
     result: AppHandle<ResultUi>,
     /// Only the in-process display handle is safe to reuse without reselecting.
-    last_target: Option<Target>,
+    last: Option<selector::Confirmation>,
+    request: SelectionRequest,
+    favorites: Favorites,
     /// Stops the current preview thread.
     playback: Option<Arc<preview::Playback>>,
     export_stop: Option<Arc<AtomicBool>>,
@@ -123,11 +134,51 @@ fn sink_for(me: &AppHandle<Ctl>) -> Sink {
 
 impl Ctl {
     pub fn dispatch(&mut self, event: Event) {
-        let last = self.flow.backend.last_target;
+        let before = std::mem::discriminant(&self.flow.session().phase);
         self.flow.dispatch(event);
-        if last != self.flow.backend.last_target {
+        if before != std::mem::discriminant(&self.flow.session().phase) {
             self.refresh_tray();
         }
+    }
+
+    fn capture_ready(&mut self, id: SessionId, recording: Result<ActiveCapture, String>) {
+        self.flow.capture_ready(id, recording);
+        self.refresh_tray();
+    }
+
+    fn select(&mut self, request: SelectionRequest) {
+        if self.flow.session().available() {
+            self.flow.backend.request = request;
+            self.dispatch(Event::Hotkey);
+        }
+    }
+
+    fn confirm(&mut self, choice: selector::Confirmation) {
+        let id = choice.id;
+        if self.flow.session().phase != (Phase::Selecting { id }) {
+            return;
+        }
+        let target = choice.target;
+        let shell = &mut self.flow.backend;
+        let edited = match shell.request {
+            SelectionRequest::Favorite(i) => Some(i),
+            _ => None,
+        };
+        if choice.favorite || edited.is_some() {
+            let next = choice.favorite.then(|| Favorite {
+                monitor: target.monitor,
+                rect: target.rect,
+                masks: choice.masks.clone(),
+            });
+            if let Err(message) = shell.favorites.update(edited, next) {
+                self.dispatch(Event::SelectionCancelled { id });
+                self.flow.backend.show_error(message);
+                return;
+            }
+        }
+        // Record again always reuses the masks. Replay is armed for this ID alone.
+        shell.last = Some(choice);
+        self.dispatch(Event::SelectionConfirmed { id, target });
     }
 
     fn settings(&self) -> &Settings {
@@ -137,6 +188,7 @@ impl Ctl {
 
 /// The worker owns the native recording. Sending saves it, disconnecting discards it.
 struct ActiveCapture {
+    replay_secs: Option<u32>,
     clock: Arc<Clock>,
     save: std::sync::mpsc::SyncSender<()>,
 }
@@ -145,14 +197,44 @@ impl Backend for Shell {
     type Recording = ActiveCapture;
 
     fn open_selector(&mut self, id: SessionId) -> bool {
-        let (x, y) = crate::platform::cursor_pos();
+        let favorite = if let SelectionRequest::Favorite(i) = self.request {
+            let Some(item) = self.favorites.items.get(i).cloned() else {
+                return false;
+            };
+            Some(item)
+        } else {
+            None
+        };
+        let (x, y) = favorite
+            .as_ref()
+            .map_or_else(crate::platform::cursor_pos, |f| f.monitor.origin);
         let found = monitor_at(x, y).and_then(|h| monitor_geometry(h).map(|g| (h, g)));
         let Some((hmonitor, monitor)) = found else {
+            self.show_error("That display is no longer available. Select another region.".into());
             return false;
         };
         let max = (self.settings.max_width, self.settings.max_height);
-        self.selector
-            .update(move |s: &mut Selector, _| s.reset(id, hmonitor, monitor, max));
+        if let Some(item) = &favorite
+            && let Err(message) = item.validate(monitor, max)
+        {
+            self.show_error(message);
+            return false;
+        }
+        let full = favorite.is_none() && self.favorites.items.len() >= favorites::LIMIT;
+        let replay = matches!(self.request, SelectionRequest::Replay);
+        self.selector.update(move |s: &mut Selector, _| {
+            s.reset(id, hmonitor, monitor, max);
+            s.favorites_full = full;
+            if let Some(f) = favorite
+                && s.load_favorite(f.rect, f.masks).is_err()
+            {
+                s.cancel();
+                return;
+            }
+            if replay {
+                s.replay_secs = Some(10);
+            }
+        });
         self.selector.place(
             DisplayTarget::Native(NativeDisplayId::Windows(hmonitor)),
             OverlayPlacement::FullScreen,
@@ -162,6 +244,7 @@ impl Backend for Shell {
     }
 
     fn close_selector(&mut self) {
+        self.request = SelectionRequest::Region;
         self.selector.hide();
     }
 
@@ -189,7 +272,16 @@ impl Backend for Shell {
         self.arm_escape(id);
         let pending = Arc::downgrade(self.starting.insert(Arc::new(())));
         let slot = self.capture_slot.clone();
-        self.last_target = Some(target);
+        let Some(choice) = self.last.as_ref().filter(|choice| choice.target == target) else {
+            self.me.update(move |c: &mut Ctl, _| {
+                c.dispatch(Event::CaptureFailed {
+                    id,
+                    message: "Select a region before recording.".into(),
+                })
+            });
+            return;
+        };
+        let replay_secs = choice.replay_secs.filter(|_| choice.id == id);
         if target.rect.w > self.settings.max_width || target.rect.h > self.settings.max_height {
             self.me.update(move |c: &mut Ctl, _| {
                 c.dispatch(Event::CaptureFailed {
@@ -208,6 +300,8 @@ impl Backend for Shell {
             fps: self.settings.fps,
             cursor: self.settings.cursor,
             demo: self.settings.demo,
+            masks: choice.masks.clone(),
+            replay_secs,
         };
         let dir = self.settings.output_dir.clone();
         let me = self.me.clone();
@@ -225,7 +319,7 @@ impl Backend for Shell {
             let rec = match Recording::start_limited(target, opts, &dir, unique, notify, max) {
                 Ok(rec) => rec,
                 Err(message) => {
-                    me.update(move |c: &mut Ctl, _| c.flow.capture_ready(id, Err(message)));
+                    me.update(move |c: &mut Ctl, _| c.capture_ready(id, Err(message)));
                     return;
                 }
             };
@@ -234,10 +328,11 @@ impl Backend for Shell {
             }
             let (save, command) = std::sync::mpsc::sync_channel(1);
             let active = ActiveCapture {
+                replay_secs,
                 clock: rec.clock.clone(),
                 save,
             };
-            me.update(move |c: &mut Ctl, _| c.flow.capture_ready(id, Ok(active)));
+            me.update(move |c: &mut Ctl, _| c.capture_ready(id, Ok(active)));
             if command.recv().is_ok() {
                 finish_recording(me, id, rec, mode);
             }
@@ -247,15 +342,20 @@ impl Backend for Shell {
     fn show_indicator(&mut self, id: SessionId, target: Target, rec: &ActiveCapture) {
         self.starting = None;
         let clock = rec.clock.clone();
+        let replay_secs = rec.replay_secs;
         let mode = indicator::Mode::Recording(Arc::new(move || {
             let (elapsed, paused) = clock.progress();
             indicator::Progress {
                 seconds: elapsed.as_secs(),
                 paused,
                 bytes: clock.encoded_bytes(),
+                replay_secs,
             }
         }));
         (self.indicator.show)(id, target.hmonitor, indicator::layout(&target), mode);
+        if replay_secs.is_some() {
+            return;
+        }
         let clock = rec.clock.clone();
         let me = self.me.clone();
         std::thread::spawn(move || {
@@ -433,7 +533,7 @@ impl Shell {
         let view = pixels.clone();
         let playback = Arc::new(preview::Playback::default());
         let control = playback.clone();
-        let can_repeat = self.last_target.is_some();
+        let can_repeat = self.last.is_some();
         self.stop_preview();
         self.result
             .update(move |s: &mut ResultUi, tx: &mut rune::Tx| {
@@ -504,8 +604,10 @@ impl Ctl {
         tray.set_menu(tray_menu(
             &self.settings().shortcut,
             release,
-            self.flow.backend.last_target.is_some(),
+            self.flow.backend.last.is_some(),
             &self.recent,
+            &self.flow.backend.favorites,
+            &self.flow.session().phase,
         ));
         tray.set_tooltip(tray_tooltip(&self.settings().shortcut, release));
     }
@@ -677,12 +779,53 @@ fn tray_menu(
     release: Option<&Release>,
     can_repeat: bool,
     recent: &Recent,
+    favorites: &Favorites,
+    phase: &Phase,
 ) -> Vec<TrayItem> {
+    // Keep an explicit way to discard if Esc is already registered by another app.
+    // A late menu action must never end the next recording.
+    let active = match phase {
+        Phase::Recording { id, .. } | Phase::Paused { id, .. } => Some(vec![
+            TrayItem::action(
+                format!("save-{}", id.0),
+                format!("Stop and save ({shortcut})"),
+            ),
+            TrayItem::action(format!("discard-{}", id.0), "Discard recording"),
+        ]),
+        Phase::Countdown { id, .. } | Phase::Starting { id, .. } => Some(vec![TrayItem::action(
+            format!("discard-{}", id.0),
+            "Cancel recording",
+        )]),
+        Phase::Selecting { id } => Some(vec![TrayItem::action(
+            format!("cancel-selection-{}", id.0),
+            "Cancel selection",
+        )]),
+        Phase::Finishing { .. } => Some(vec![
+            TrayItem::action("finishing", "Saving GIF…").enabled(false),
+        ]),
+        _ => None,
+    };
+    if let Some(mut items) = active {
+        items.extend([TrayItem::Separator, TrayItem::action("quit", "Quit")]);
+        return items;
+    }
     let mut items = vec![TrayItem::action(
         "record",
         format!("Record region ({shortcut})"),
     )];
     items.push(TrayItem::action("again", "Record last region").enabled(can_repeat));
+    items.push(TrayItem::action("replay", "Start replay…"));
+    if !favorites.items.is_empty() {
+        items.push(TrayItem::Separator);
+        items.push(TrayItem::action("favorites", "Favorite regions").enabled(false));
+        for (i, item) in favorites.items.iter().enumerate() {
+            items.push(TrayItem::action(format!("favorite-{i}"), item.label()));
+        }
+        items.push(TrayItem::action(
+            "clear-favorites",
+            "Clear favorite regions",
+        ));
+    }
     if !recent.paths().is_empty() {
         items.push(TrayItem::Separator);
         items.push(TrayItem::action("recent", "Recent GIFs").enabled(false));
@@ -792,8 +935,8 @@ fn watch_updates(me: AppHandle<Ctl>, settings: &Settings) {
 
 impl Ctl {
     fn record_again(&mut self) {
-        if let Some(target) = self.flow.backend.last_target {
-            self.dispatch(Event::RecordAgain(target));
+        if let Some(last) = &self.flow.backend.last {
+            self.dispatch(Event::RecordAgain(last.target));
         }
     }
 
@@ -959,6 +1102,9 @@ pub fn run() {
     };
     let sink = sink_for(&me);
 
+    let confirmed = me.clone();
+    let confirmation: selector::Confirm =
+        Arc::new(move |choice| confirmed.update(move |c: &mut Ctl, _| c.confirm(choice)));
     let (selector, _) = app.window(
         WindowSpec::new(
             "selector",
@@ -973,7 +1119,7 @@ pub fn run() {
                 )
             },
         )
-        .state(Selector::new(sink.clone()))
+        .state(Selector::new(sink.clone()).with_confirmation(confirmation))
         .options(WindowOptions {
             transparent: true,
             borderless: true,
@@ -1122,20 +1268,64 @@ pub fn run() {
         }),
     );
     let recent = Recent::load(&config_path());
+    let favorites = Favorites::load(&config_path());
     let tray_handle = me.clone();
     let tray = Tray::new(
         TraySpec::new("grif", "Grif", tray_icon())
             .tooltip(tray_tooltip(&settings.shortcut, None))
-            .menu(tray_menu(&settings.shortcut, None, false, &recent)),
+            .menu(tray_menu(
+                &settings.shortcut,
+                None,
+                false,
+                &recent,
+                &favorites,
+                &Phase::Idle,
+            )),
         move |event| match event {
             TrayEvent::Activate { .. } => {
                 tray_handle.update(|c: &mut Ctl, _| c.dispatch(Event::Hotkey))
             }
             TrayEvent::Menu(id) if id == "record" => {
-                tray_handle.update(|c: &mut Ctl, _| c.dispatch(Event::Hotkey))
+                tray_handle.update(|c: &mut Ctl, _| c.select(SelectionRequest::Region))
+            }
+            TrayEvent::Menu(key)
+                if key.starts_with("save-")
+                    || key.starts_with("discard-")
+                    || key.starts_with("cancel-selection-") =>
+            {
+                if let Some((action, n)) = key.rsplit_once('-')
+                    && let Ok(n) = n.parse()
+                {
+                    let id = SessionId(n);
+                    let event = match action {
+                        "save" => Event::StopRequested { id },
+                        "discard" => Event::CancelRequested { id },
+                        _ => Event::SelectionCancelled { id },
+                    };
+                    tray_handle.update(move |c: &mut Ctl, _| c.dispatch(event));
+                }
             }
             TrayEvent::Menu(id) if id == "again" => {
                 tray_handle.update(|c: &mut Ctl, _| c.record_again())
+            }
+            TrayEvent::Menu(id) if id == "replay" => {
+                tray_handle.update(|c: &mut Ctl, _| c.select(SelectionRequest::Replay))
+            }
+            TrayEvent::Menu(id) if id.starts_with("favorite-") => {
+                if let Ok(i) = id["favorite-".len()..].parse() {
+                    tray_handle
+                        .update(move |c: &mut Ctl, _| c.select(SelectionRequest::Favorite(i)));
+                }
+            }
+            TrayEvent::Menu(id) if id == "clear-favorites" => {
+                tray_handle.update(|c: &mut Ctl, _| {
+                    if c.flow.session().available() {
+                        if let Err(e) = c.flow.backend.favorites.update(None, None) {
+                            c.flow.backend.show_error(e);
+                        }
+                        c.refresh_tray();
+                    }
+                })
             }
             TrayEvent::Menu(id) if id == "clear-recent" => tray_handle.update(|c: &mut Ctl, _| {
                 c.recent.update(None, None);
@@ -1176,7 +1366,9 @@ pub fn run() {
             selector,
             indicator,
             result,
-            last_target: None,
+            last: None,
+            request: SelectionRequest::Region,
+            favorites,
             playback: None,
             export_stop: None,
             capture_slot: Arc::new(Mutex::new(())),

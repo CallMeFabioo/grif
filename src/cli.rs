@@ -65,6 +65,8 @@ fn record(args: &[String], rect: &str) -> Result<(), String> {
         fps,
         cursor: !args.iter().any(|a| a == "--no-cursor"),
         demo: Default::default(),
+        masks: Vec::new(),
+        replay_secs: None,
     };
     let notify = std::sync::Arc::new(|msg: String| eprintln!("capture: {msg}"));
     let rec = Recording::start(target, opts, &dir, 1, notify)?;

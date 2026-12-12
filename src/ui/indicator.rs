@@ -41,6 +41,7 @@ pub struct Progress {
     pub seconds: u64,
     pub paused: bool,
     pub bytes: u64,
+    pub replay_secs: Option<u32>,
 }
 
 pub enum Mode {
@@ -57,6 +58,7 @@ impl Mode {
                     seconds: left.as_secs() + u64::from(left.subsec_nanos() > 0),
                     paused: false,
                     bytes: 0,
+                    replay_secs: None,
                 }
             }
             Self::Recording(read) => read(),
@@ -141,8 +143,11 @@ fn pill(s: &Indicator) -> El {
         seconds,
         paused,
         bytes,
+        replay_secs,
     } = s.progress;
-    let hint = text(if bytes == 0 {
+    let hint = text(if let Some(n) = replay_secs {
+        format!("Replay {n}s")
+    } else if bytes == 0 {
         "Esc cancels".into()
     } else {
         format!("≈ {}", super::preview::human_bytes(bytes))
@@ -174,6 +179,7 @@ fn pill(s: &Indicator) -> El {
                 ),
             );
     }
+    let seconds = replay_secs.map_or(seconds, |n| seconds.min(u64::from(n)));
     let clock = format!("{:02}:{:02}", seconds / 60, seconds % 60);
     let (key, label, caption) = if paused {
         ("resume", "Resume recording", "Resume")
@@ -208,7 +214,21 @@ fn pill(s: &Indicator) -> El {
         }),
     )
     .child(
-        button("stop", "Stop recording", "■ Stop", RED).on_press(move |s: &mut Indicator| {
+        button(
+            "stop",
+            if replay_secs.is_some() {
+                "Save replay"
+            } else {
+                "Stop recording"
+            },
+            if replay_secs.is_some() {
+                "Save"
+            } else {
+                "■ Stop"
+            },
+            RED,
+        )
+        .on_press(move |s: &mut Indicator| {
             if s.id == Some(id) {
                 s.id = None;
                 (s.sink)(Event::StopRequested { id });

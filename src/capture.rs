@@ -29,9 +29,10 @@ use windows_capture::settings::{
 
 use crate::demo::{Demo, DemoOptions};
 use crate::encoder::RgbaFrame;
-use crate::geometry::{MonitorGeometry, MonitorRect};
+use crate::geometry::{MonitorGeometry, MonitorRect, validate_masks};
 use crate::output::Stamp;
 use crate::pipeline::{Finished, Pipeline, PipelineConfig};
+use crate::replay::Replay;
 use crate::session::Target;
 
 /// System clock in 100 ns units, the same base as the frames' `SystemRelativeTime`.
@@ -160,7 +161,7 @@ impl Timing {
 /// readback, a pipeline operation or an update to the UI.
 pub(crate) struct Clock {
     written: Arc<AtomicU64>,
-    timing: Mutex<Timing>,
+    timing: Arc<Mutex<Timing>>,
     changed: Condvar,
 }
 
@@ -209,8 +210,71 @@ impl Clock {
     }
 }
 
+enum Destination {
+    Gif(Pipeline),
+    Replay(Replay),
+}
+
+impl Destination {
+    fn push(&mut self, frame: RgbaFrame, at: Duration) -> Result<(), String> {
+        match self {
+            Self::Gif(p) => p.push(frame, at),
+            Self::Replay(r) => r.push(frame, at),
+        }
+    }
+
+    fn finish(self, stop: Duration, stamp: Stamp) -> Result<Finished, String> {
+        match self {
+            Self::Gif(p) => p.finish(stop, stamp),
+            Self::Replay(r) => r.finish(stop, stamp),
+        }
+    }
+}
+
+/// Rectangles have already been checked against the crop. Apply them before
+/// sharing a frame with the effects worker, the encoder or the replay history.
+fn redact(frame: &mut RgbaFrame, masks: &[MonitorRect]) {
+    let stride = frame.width as usize;
+    let pixels = frame.data.as_chunks_mut::<4>().0;
+    for mask in masks {
+        for y in mask.y..mask.bottom() {
+            let start = y as usize * stride + mask.x as usize;
+            pixels[start..start + mask.w as usize].fill([0, 0, 0, 255]);
+        }
+    }
+}
+
+/// The borrowed, padded GPU readback never leaves this call. No raw scratch
+/// buffer survives the callback, even when the crop width is unaligned.
+fn owned_crop(
+    r: MonitorRect,
+    src: &[u8],
+    pitch: usize,
+    masks: &[MonitorRect],
+) -> Result<RgbaFrame, String> {
+    let row = r.w as usize * 4;
+    if pitch < row || pitch == 0 || src.len() / pitch < r.h as usize {
+        return Err("Windows returned an incomplete frame".into());
+    }
+    let mut data = Vec::with_capacity(row * r.h as usize);
+    for line in src.chunks_exact(pitch).take(r.h as usize) {
+        data.extend_from_slice(&line[..row]);
+    }
+    for px in data.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+    let mut frame = RgbaFrame {
+        width: r.w,
+        height: r.h,
+        data,
+    };
+    redact(&mut frame, masks);
+    Ok(frame)
+}
+
 struct Shared {
-    pipeline: Option<Pipeline>,
+    pipeline: Option<Destination>,
+    masks: Vec<MonitorRect>,
     /// When effects are enabled, a timer samples the latest owned crop.
     /// Plain recordings keep using the original frame timestamps directly.
     with_effects: bool,
@@ -219,7 +283,6 @@ struct Shared {
     clock: Arc<Clock>,
     error: Option<String>,
     frames: u64,
-    scratch: Vec<u8>,
     notify: Notify,
 }
 
@@ -266,27 +329,24 @@ impl GraphicsCaptureApiHandler for Handler {
         let Some(t) = s.clock.timing.lock().unwrap().frame_time(ts) else {
             return Ok(());
         };
-        let buf = match frame.buffer_crop(r.x, r.y, r.right(), r.bottom()) {
+        let mut buf = match frame.buffer_crop(r.x, r.y, r.right(), r.bottom()) {
             Ok(b) => b,
             Err(e) => {
                 s.fail(format!("failed to read frame: {e}"));
                 return Ok(());
             }
         };
-        let mut scratch = std::mem::take(&mut s.scratch);
-        let mut data = buf.as_nopadding_buffer(&mut scratch).to_vec();
-        s.scratch = scratch;
-        // The desktop may have undefined alpha; the GIF is opaque.
-        for px in data.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
+        let pitch = buf.row_pitch() as usize;
+        let crop = owned_crop(r, buf.as_raw_buffer(), pitch, &s.masks);
         drop(buf);
-        s.frames += 1;
-        let frame = RgbaFrame {
-            width: r.w,
-            height: r.h,
-            data,
+        let frame = match crop {
+            Ok(frame) => frame,
+            Err(e) => {
+                s.fail(e);
+                return Ok(());
+            }
         };
+        s.frames += 1;
         if s.with_effects {
             s.latest = Some(Arc::new(frame));
             return Ok(());
@@ -306,11 +366,13 @@ impl GraphicsCaptureApiHandler for Handler {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct CaptureOptions {
     pub fps: u32,
     pub cursor: bool,
     pub demo: DemoOptions,
+    pub masks: Vec<MonitorRect>,
+    pub replay_secs: Option<u32>,
 }
 
 /// A recording in progress.
@@ -344,17 +406,40 @@ impl Recording {
     ) -> Result<Self, String> {
         let current = monitor_geometry(target.hmonitor)
             .ok_or("the selected monitor is no longer available")?;
-        if current.size != target.monitor.size || current.origin != target.monitor.origin {
+        if current != target.monitor {
             return Err("monitor configuration changed; select again".into());
         }
         let r = target.rect;
-        if r.w == 0 || r.h == 0 || r.right() > current.size.0 || r.bottom() > current.size.1 {
+        if !r.fits(current.size) {
             return Err("the selection is outside the monitor".into());
         }
-        let pipeline = Pipeline::new(dir, unique, PipelineConfig::new(r.w, r.h, opts.fps))?;
+        validate_masks(r, &opts.masks)?;
+        let cfg = PipelineConfig::new(r.w, r.h, opts.fps);
+        if u64::from(r.w) * u64::from(r.h) * 4 > cfg.queue_budget as u64 {
+            return Err(
+                "The selection exceeds the capture memory budget. Select a smaller area.".into(),
+            );
+        }
+        let limit = if opts.replay_secs.is_some() {
+            Duration::MAX
+        } else {
+            limit
+        };
+        let timing = Arc::new(Mutex::new(Timing::new(qpc_100ns(), limit)));
+        let (pipeline, written) = if let Some(seconds) = opts.replay_secs {
+            let timer = timing.clone();
+            let r = Replay::with_clock(dir, unique, cfg, seconds, move || {
+                timer.lock().unwrap().elapsed(qpc_100ns())
+            })?;
+            (Destination::Replay(r), Arc::default())
+        } else {
+            let p = Pipeline::new(dir, unique, cfg)?;
+            let written = p.written();
+            (Destination::Gif(p), written)
+        };
         let clock = Arc::new(Clock {
-            written: pipeline.written(),
-            timing: Mutex::new(Timing::new(qpc_100ns(), limit)),
+            written,
+            timing,
             changed: Condvar::new(),
         });
         let shared = Arc::new(Mutex::new(Shared {
@@ -365,7 +450,7 @@ impl Recording {
             clock: clock.clone(),
             error: None,
             frames: 0,
-            scratch: Vec::new(),
+            masks: opts.masks,
             notify,
         }));
         let monitor = Monitor::from_raw_hmonitor(target.hmonitor as *mut _);
@@ -515,6 +600,8 @@ fn paint_recording(shared: Arc<Mutex<Shared>>, clock: Arc<Clock>, mut demo: Demo
         if clock.timing.lock().unwrap().interval != interval {
             continue;
         }
+        // Effects may move pixels during zoom. Keep the original screen area covered too.
+        redact(&mut rendered, &state.masks);
         let Some(pipe) = state.pipeline.as_mut() else {
             return;
         };
@@ -541,6 +628,38 @@ mod tests {
     use super::*;
 
     const SECOND: i64 = 10_000_000;
+
+    #[test]
+    fn redactions_precede_both_outputs_and_do_not_include_row_padding() {
+        let rect = MonitorRect {
+            x: 25,
+            y: 50,
+            w: 13,
+            h: 12,
+        };
+        let masks = [MonitorRect {
+            x: 8,
+            y: 7,
+            w: 5,
+            h: 5,
+        }];
+        validate_masks(rect, &masks).unwrap();
+        let row = [&[120u8, 100, 3, 0].repeat(13)[..], &[255u8; 12]].concat();
+        let mut private = row.repeat(12);
+        let first = owned_crop(rect, &private, 64, &masks).unwrap();
+        for y in 7..12 {
+            private[y * 64 + 32..y * 64 + 52].fill(194);
+        }
+        let second = owned_crop(rect, &private, 64, &masks).unwrap();
+        assert_eq!(
+            first, second,
+            "secret changes must not affect captured data"
+        );
+        assert_eq!(&second.data[second.bytes() - 4..], &[0, 0, 0, 255]);
+        assert_eq!(&second.data[52..56], &[120, 100, 3, 255]);
+        assert!(owned_crop(rect, &private, 51, &masks).is_err());
+        assert!(validate_masks(rect, &[MonitorRect { x: 9, ..masks[0] }]).is_err());
+    }
 
     #[test]
     fn paused_and_delayed_frames_never_enter_the_gif() {
