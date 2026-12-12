@@ -30,8 +30,8 @@ use tear_host::{
 };
 
 const HOST: &str = "grif";
-/// Big enough that every encoded frame overflows the encoder's 8 KiB write buffer, so a locked
-/// `.part` makes the very drain that encodes a frame fail.
+/// High-entropy changes overflow the encoder's 8 KiB buffer and exercise write failures.
+/// An unchanged image may emit only a small transparent hold.
 const W: u32 = 224;
 const H: u32 = 160;
 const FRAME_BYTES: usize = (W * H * 4) as usize;
@@ -749,17 +749,31 @@ fn check_outcome(o: &Outcome) -> Result<(), Failure> {
 fn decode(path: &Path) -> Result<Vec<Shown>, String> {
     let mut opts = gif::DecodeOptions::new();
     opts.set_color_output(gif::ColorOutput::RGBA);
+    opts.check_frame_consistency(true);
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut d = opts.read_info(file).map_err(|e| e.to_string())?;
     if (d.width(), d.height()) != (W as u16, H as u16) {
         return Err(format!("{}×{}", d.width(), d.height()));
     }
     let mut out = Vec::new();
+    let mut canvas = vec![0u8; FRAME_BYTES];
     while let Some(f) = d.read_next_frame().map_err(|e| e.to_string())? {
-        if (f.left, f.top, f.width, f.height) != (0, 0, W as u16, H as u16) {
-            return Err(format!("frame {} is not full size", out.len()));
+        if f.dispose != gif::DisposalMethod::Keep {
+            return Err(format!("unexpected frame disposal at {}", out.len()));
         }
-        out.push((f.delay, identify(&f.buffer)));
+        for y in 0..usize::from(f.height) {
+            for x in 0..usize::from(f.width) {
+                let src = (y * usize::from(f.width) + x) * 4;
+                if f.buffer[src + 3] != 0 {
+                    let dst = ((y + usize::from(f.top)) * W as usize + x + usize::from(f.left)) * 4;
+                    canvas[dst..dst + 4].copy_from_slice(&f.buffer[src..src + 4]);
+                }
+            }
+        }
+        if out.is_empty() && canvas.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+            return Err("first frame does not cover the canvas".into());
+        }
+        out.push((f.delay, identify(&canvas)));
     }
     if out.is_empty() {
         return Err("no frames".into());

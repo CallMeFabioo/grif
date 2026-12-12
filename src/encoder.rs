@@ -11,7 +11,9 @@ use std::thread::{self, JoinHandle};
 
 use crate::timeline::Timed;
 
-/// Owned RGBA pixels (already cropped), without stride.
+mod delta;
+
+/// Owned opaque RGBA pixels (already cropped), without stride.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RgbaFrame {
     pub width: u32,
@@ -208,10 +210,15 @@ fn encode(
         u16::try_from(width).map_err(|_| "width exceeds the GIF limit")?,
         u16::try_from(height).map_err(|_| "height exceeds the GIF limit")?,
     );
+    if w == 0 || h == 0 {
+        return Err("empty GIF dimensions".into());
+    }
+    let frame_bytes = usize::from(w) * usize::from(h) * 4;
     let err = |e: gif::EncodingError| format!("error writing GIF: {e}");
     let mut enc = gif::Encoder::new(BufWriter::new(file), w, h, &[]).map_err(err)?;
     enc.set_repeat(gif::Repeat::Infinite).map_err(err)?;
     let mut stats = EncodeStats::default();
+    let mut previous = None;
     let next = || match gate {
         None => rx.recv().ok(),
         Some(g) => g.next(&rx),
@@ -228,10 +235,14 @@ fn encode(
                 frame.width, frame.height
             ));
         }
-        let mut f = gif::Frame::from_rgba_speed(w, h, &mut frame.data, speed.clamp(1, 30));
+        if frame.data.len() != frame_bytes {
+            return Err("incorrect RGBA frame length".into());
+        }
+        let mut f = delta::encode(w, h, &mut frame.data, previous.take(), speed.clamp(1, 30));
         f.delay = delay_cs;
         f.dispose = gif::DisposalMethod::Keep;
         enc.write_frame(&f).map_err(err)?;
+        previous = Some(frame.data);
         stats.frames += 1;
         stats.total_cs += u64::from(delay_cs);
         if let Some(g) = gate {
@@ -319,6 +330,119 @@ mod tests {
             assert!(diff.unwrap() <= 8, "frame {i}: {:?} vs {c:?}", &px[..4]);
         }
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn cursor_motion_erasure_and_loop_restart_compose_with_exact_timing() {
+        let (temp, file) = crate::output::TempGif::create(&std::env::temp_dir(), 1).unwrap();
+        let worker = EncoderWorker::spawn(file, 12, 8, 1, 10);
+        let mut background = solid(12, 8, [30, 45, 60]);
+        for (i, px) in background
+            .data
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            px[0] = i as u8;
+        }
+        let cursor = |x: usize, y: usize| {
+            let mut frame = background.clone();
+            for i in [y * 12 + x, (y + 1) * 12 + x, (y + 1) * 12 + x + 1] {
+                frame.data[i * 4..i * 4 + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+            frame
+        };
+        let steps = [
+            (cursor(2, 1), 7, (0, 0, 12, 8)),
+            (cursor(10, 6), 2, (2, 1, 10, 7)),
+            (background.clone(), 39, (10, 6, 2, 2)),
+            (background.clone(), 60000, (0, 0, 1, 1)),
+            (cursor(0, 0), 11, (0, 0, 2, 2)),
+        ];
+        let mut start_cs = 0;
+        for (frame, delay_cs, _) in &steps {
+            worker
+                .tx
+                .send(Timed {
+                    frame: frame.clone(),
+                    start_cs,
+                    delay_cs: *delay_cs,
+                })
+                .unwrap();
+            start_cs += u64::from(*delay_cs);
+        }
+        let stats = worker.finish().unwrap();
+        assert_eq!(stats.frames, 5);
+        assert_eq!(stats.total_cs, 60059);
+
+        // Restart playback over the final canvas, without clearing it.
+        let mut canvas = vec![[0; 4]; 12 * 8];
+        for _ in 0..2 {
+            let mut opts = gif::DecodeOptions::new();
+            opts.set_color_output(gif::ColorOutput::RGBA);
+            let mut dec = opts.read_info(File::open(temp.path()).unwrap()).unwrap();
+            assert_eq!(dec.repeat(), gif::Repeat::Infinite);
+            for (expected, delay, rect) in &steps {
+                let f = dec.read_next_frame().unwrap().unwrap();
+                assert_eq!(f.delay, *delay);
+                assert_eq!(f.dispose, gif::DisposalMethod::Keep);
+                assert_eq!((f.left, f.top, f.width, f.height), *rect);
+                for (y, row) in f
+                    .buffer
+                    .as_chunks::<4>()
+                    .0
+                    .chunks(f.width as usize)
+                    .enumerate()
+                {
+                    for (x, &px) in row.iter().enumerate() {
+                        let i = (y + f.top as usize) * 12 + x + f.left as usize;
+                        if px[3] != 0 {
+                            canvas[i] = px;
+                        }
+                    }
+                }
+                assert_eq!(canvas.as_flattened(), expected.data);
+            }
+            assert!(dec.read_next_frame().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn sparse_changes_do_not_requantize_the_gradient_between_them() {
+        let (temp, file) = crate::output::TempGif::create(&std::env::temp_dir(), 2).unwrap();
+        let worker = EncoderWorker::spawn(file, 64, 32, 1, 10);
+        let mut frame = solid(64, 32, [0, 0, 120]);
+        for (i, px) in frame.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[0] = (i % 64 * 4) as u8;
+            px[1] = (i / 64 * 8) as u8;
+        }
+        worker
+            .tx
+            .send(Timed {
+                frame: frame.clone(),
+                start_cs: 0,
+                delay_cs: 5,
+            })
+            .unwrap();
+        let pixels = frame.data.as_chunks_mut::<4>().0;
+        pixels[0] = [255; 4];
+        pixels[64 * 32 - 1] = [0, 0, 0, 255];
+        worker
+            .tx
+            .send(Timed {
+                frame,
+                start_cs: 5,
+                delay_cs: 5,
+            })
+            .unwrap();
+        worker.finish().unwrap();
+        let frames = decode(temp.path());
+        let patch = frames[1].1.as_chunks::<4>().0;
+        assert_eq!(frames[1].2, (64, 32));
+        assert_eq!(patch[0], [255; 4]);
+        assert_eq!(patch[patch.len() - 1], [0, 0, 0, 255]);
+        assert!(patch[1..patch.len() - 1].iter().all(|px| px[3] == 0));
     }
 
     #[test]
