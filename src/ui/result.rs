@@ -9,8 +9,9 @@ use rune::{
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
+use super::editor::{self, EditAction, Editor};
 use super::kit;
-use super::preview::{GifInfo, human_bytes, human_duration};
+use super::preview::{GifInfo, Playback, human_bytes, human_duration};
 use super::selector::Sink;
 use crate::session::Event;
 
@@ -49,9 +50,11 @@ pub enum ShellAction {
     Export(PathBuf, Export),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Export {
     Optimize(u64),
+    Gif(crate::edit::EditOptions),
+    Png(u64),
 }
 
 /// Preview state of the saved GIF.
@@ -71,10 +74,13 @@ pub enum Panel {
     Recycle,
     Working,
     Optimize,
+    Edit,
 }
 
 pub struct ResultUi {
     pub panel: Panel,
+    pub editor: Editor,
+    pub playback: std::sync::Arc<Playback>,
     pub notice: Option<String>,
     pub can_repeat: bool,
     pub name: TextEdit,
@@ -93,6 +99,8 @@ impl ResultUi {
         Self {
             outcome: None,
             panel: Panel::Main,
+            editor: Editor::new(0),
+            playback: Default::default(),
             notice: None,
             can_repeat: false,
             copied_path: false,
@@ -116,6 +124,27 @@ impl ResultUi {
         self.preview_state = PreviewState::Loading;
         // Do not show the previous GIF's frame while the new one loads.
         self.preview.set(1, 1, vec![0, 0, 0, 0]);
+    }
+
+    pub fn begin_edit(&mut self) {
+        if let PreviewState::Ready(info) = self.preview_state {
+            self.editor = Editor::new(u64::from(info.total_cs));
+            self.panel = Panel::Edit;
+            self.submit_edit(EditAction::Seek(0));
+        }
+    }
+
+    pub(crate) fn submit_edit(&mut self, action: EditAction) {
+        self.notice = None;
+        match action {
+            EditAction::Seek(at) => self.playback.seek(Some(at)),
+            EditAction::Save(options) => self.request_export(Export::Gif(options)),
+            EditAction::Png(at) => self.request_export(Export::Png(at)),
+            EditAction::Back => {
+                self.panel = Panel::Main;
+                self.playback.seek(None);
+            }
+        }
     }
 
     fn request_export(&mut self, job: Export) {
@@ -161,9 +190,18 @@ fn fact(k: &Kit, label: String) -> El {
 }
 
 fn stage(s: &ResultUi, k: &Kit) -> El {
+    let height = if s.panel == Panel::Edit {
+        SIZE.1 - editor::HEIGHT
+    } else {
+        STAGE_H
+    };
     let mut stage = el()
         .key("preview")
-        .label("Drag the GIF to another app")
+        .label(if s.panel == Panel::Main {
+            "Drag the GIF to another app"
+        } else {
+            "GIF preview"
+        })
         .on_drag(|s: &mut ResultUi, d: &mut Drag, _: &mut Tx| {
             if d.phase == Phase::Move
                 && d.data == 0.0
@@ -176,7 +214,7 @@ fn stage(s: &ResultUi, k: &Kit) -> El {
             }
         })
         .w_full()
-        .h(STAGE_H)
+        .h(height)
         .fill(k.c.black)
         .child(
             el().absolute(0.0, 0.0)
@@ -191,13 +229,13 @@ fn stage(s: &ResultUi, k: &Kit) -> El {
     };
     if let Some(caption) = caption {
         stage = stage.child(
-            el().absolute(12.0, STAGE_H - 30.0)
+            el().absolute(12.0, height - 30.0)
                 .key("preview-caption")
                 .child(text(caption).font(k.ty.small).color(k.c.text_faint)),
         );
     }
     stage.child(
-        el().absolute(0.0, STAGE_H - 1.0)
+        el().absolute(0.0, height - 1.0)
             .w_full()
             .h(1.0)
             .fill(k.c.border_muted)
@@ -279,13 +317,17 @@ fn optimize_panel(s: &ResultUi, k: &Kit) -> El {
 }
 
 fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
-    if s.panel == Panel::Optimize {
+    if matches!(s.panel, Panel::Optimize | Panel::Edit) {
         return col()
             .w_full()
             .h_full()
             .fill(k.c.bg_deep)
             .child(stage(s, k))
-            .child(optimize_panel(s, k));
+            .child(if s.panel == Panel::Edit {
+                editor::controls(s, k)
+            } else {
+                optimize_panel(s, k)
+            });
     }
     let name = path
         .file_name()
@@ -345,11 +387,22 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
         )
         .child(el().grow(1.0));
     if s.panel == Panel::Main {
-        heading = heading.child(
-            text("Drag the preview to share")
-                .font(k.ty.small)
-                .color(k.c.text_muted),
-        );
+        if s.can_repeat {
+            heading = heading.child(action(
+                "again",
+                Button::new("Record again")
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Neutral)
+                    .on_press(|s: &mut ResultUi| (s.shell)(ShellAction::RecordAgain))
+                    .build(k),
+            ));
+        } else {
+            heading = heading.child(
+                text("Drag the preview to share")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            );
+        }
     }
     controls = controls.child(heading);
     if s.panel == Panel::Rename {
@@ -400,6 +453,13 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
                 .child(action("copy", copy))
                 .child(action("open", open))
                 .child(action(
+                    "edit",
+                    Button::new("Edit")
+                        .disabled(!matches!(s.preview_state, PreviewState::Ready(_)))
+                        .on_press(|s: &mut ResultUi| s.begin_edit())
+                        .build(k),
+                ))
+                .child(action(
                     "files",
                     Button::new("File actions")
                         .on_press(|s: &mut ResultUi| {
@@ -417,16 +477,6 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
                     })
                     .build(k),
             ));
-            if s.can_repeat {
-                bar = bar.child(action(
-                    "again",
-                    Button::new("Record again")
-                        .on_press(|s: &mut ResultUi| {
-                            (s.shell)(ShellAction::RecordAgain);
-                        })
-                        .build(k),
-                ));
-            }
             bar.child(el().grow(1.0)).child(close(k))
         }
         Panel::Files => buttons
@@ -497,7 +547,7 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
                 .build(k),
             ))
         }
-        Panel::Optimize => unreachable!(),
+        Panel::Optimize | Panel::Edit => unreachable!(),
         Panel::Working => buttons.child(el().grow(1.0)).child(close(k)),
     };
     col()
@@ -666,6 +716,48 @@ mod tests {
         assert_eq!(
             *actions.lock().unwrap(),
             vec![ShellAction::Export(path, Export::Optimize(1_250_000))]
+        );
+    }
+
+    #[test]
+    fn edit_seeks_the_source_and_exports_only_the_selected_frame() {
+        let actions = Arc::new(Mutex::new(vec![]));
+        let out = actions.clone();
+        let mut s = ResultUi::new(
+            Arc::new(|_| {}),
+            Arc::new(move |a| out.lock().unwrap().push(a)),
+        );
+        let path = PathBuf::from("input.gif");
+        s.set(Outcome::Saved(path.clone()));
+        s.can_repeat = true;
+        s.preview_state = PreviewState::Ready(GifInfo {
+            width: 240,
+            height: 100,
+            total_cs: 400,
+            frames: 10,
+            bytes: 1400,
+        });
+        let mut rt = Runtime::new(s, view, SIZE, env());
+        rt.frame(0.);
+        let click = |rt: &mut Runtime<ResultUi>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+            assert!(x < SIZE.0 && y < SIZE.1);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.1);
+        };
+        click(&mut rt, "edit");
+        assert_eq!(rt.state.playback.position(), Some(0));
+        click(&mut rt, "back");
+        assert_eq!(rt.state.playback.position(), None);
+        click(&mut rt, "edit");
+        click(&mut rt, "timeline");
+        assert_eq!(rt.state.playback.position(), Some(200));
+        click(&mut rt, "png");
+        assert_eq!(rt.state.panel, Panel::Working);
+        assert_eq!(
+            *actions.lock().unwrap(),
+            vec![ShellAction::Export(path, Export::Png(200))]
         );
     }
 

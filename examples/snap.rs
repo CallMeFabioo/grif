@@ -1,6 +1,6 @@
 //! Renders the settings, About, and result windows for visual review with the real Rune
 //! renderer (`--snap FILE.png`). Select the window with
-//! `GRIF_SNAP=settings|about|about-update|result|failed`.
+//! `GRIF_SNAP=settings|files|demo|profiles|about|about-update|result|actions|optimize|editor|failed`.
 //!
 //! ```powershell
 //! $env:GRIF_SNAP="result"; cargo run --example snap -- --snap proof/ui/result.png
@@ -22,7 +22,20 @@ fn settings_state() -> SettingsUi {
         output_dir: PathBuf::from(r"C:\Users\you\Videos\Grif"),
         ..Default::default()
     };
-    SettingsUi::new(s, std::rc::Rc::new(|_| Ok(())), Arc::new(|_| {}))
+    let mut state = SettingsUi::new(s, std::rc::Rc::new(|_| Ok(())), Arc::new(|_| {}));
+    state.tab = match std::env::var("GRIF_SNAP").as_deref() {
+        Ok("files") => 1,
+        Ok("demo") => 2,
+        Ok("profiles") => {
+            state.settings.save_profile("Screen recordings");
+            state.settings.demo.clicks = true;
+            state.settings.countdown_secs = 3;
+            state.settings.save_profile("Product demo");
+            3
+        }
+        _ => 0,
+    };
+    state
 }
 
 /// A frame with the fixture's color bands and a gradient, in place of a real GIF.
@@ -64,6 +77,13 @@ fn result_state(failed: bool) -> ResultUi {
             total_cs: 578,
             bytes: 1_258_291,
         });
+        s.can_repeat = true;
+        match std::env::var("GRIF_SNAP").as_deref() {
+            Ok("editor") => s.begin_edit(),
+            Ok("actions") => s.panel = result::Panel::Files,
+            Ok("optimize") => s.panel = result::Panel::Optimize,
+            _ => {}
+        }
     }
     s
 }
@@ -104,7 +124,7 @@ fn main() {
             families: kit::FAMILIES,
             ..AppSpec::new("Grif — About", about::SIZE, about_update_state, about::view)
         }),
-        "result" | "failed" => {
+        "result" | "actions" | "editor" | "optimize" | "failed" => {
             let failed = which == "failed";
             let size = if failed {
                 result::SIZE_FAILED

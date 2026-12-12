@@ -62,7 +62,7 @@ struct Shell {
     /// Only the in-process display handle is safe to reuse without reselecting.
     last_target: Option<Target>,
     /// Stops the current preview thread.
-    preview_stop: Option<Arc<AtomicBool>>,
+    playback: Option<Arc<preview::Playback>>,
     export_stop: Option<Arc<AtomicBool>>,
     /// Only workers acquire this lock. A new capture waits for a cancelled one to exit.
     capture_slot: Arc<Mutex<()>>,
@@ -373,16 +373,19 @@ impl Shell {
         if let Some(stop) = self.export_stop.take() {
             stop.store(true, Ordering::Relaxed);
         }
-        if let Some(stop) = self.preview_stop.take() {
-            stop.store(true, Ordering::Relaxed);
+        if let Some(playback) = self.playback.take() {
+            playback.close();
         }
     }
 
     /// Decodes and plays the preview outside the UI; the window receives the file facts.
-    fn start_preview(&mut self, path: PathBuf, pixels: rune::Pixels) {
-        self.stop_preview();
-        let stop = Arc::new(AtomicBool::new(false));
-        self.preview_stop = Some(stop.clone());
+    fn start_preview(
+        &mut self,
+        path: PathBuf,
+        pixels: rune::Pixels,
+        playback: Arc<preview::Playback>,
+    ) {
+        self.playback = Some(playback.clone());
 
         let window = self.result.clone();
         std::thread::spawn(move || {
@@ -391,27 +394,27 @@ impl Shell {
                 &path,
                 preview::MAX_PX,
                 preview::BUDGET,
-                &stop,
+                &playback.stop,
                 |w, h, px| first.set(w, h, px.to_vec()),
             );
-            if stop.load(Ordering::Relaxed) {
+            if playback.stop.load(Ordering::Relaxed) {
                 return;
             }
             match decoded {
                 Ok(p) => {
                     let info = p.info;
-                    let cancelled = stop.clone();
+                    let cancelled = playback.clone();
                     window.update(move |s: &mut ResultUi, _| {
-                        if !cancelled.load(Ordering::Relaxed) {
+                        if !cancelled.stop.load(Ordering::Relaxed) {
                             s.preview_state = PreviewState::Ready(info);
                         }
                     });
-                    preview::play(p, pixels, stop);
+                    preview::play(p, &path, pixels, playback);
                 }
                 Err(e) => {
                     eprintln!("ERROR preview: {e}");
                     window.update(move |s: &mut ResultUi, _| {
-                        if !stop.load(Ordering::Relaxed) {
+                        if !playback.stop.load(Ordering::Relaxed) {
                             s.preview_state = PreviewState::Unavailable;
                         }
                     });
@@ -428,17 +431,20 @@ impl Shell {
         };
         let pixels = rune::Pixels::new();
         let view = pixels.clone();
+        let playback = Arc::new(preview::Playback::default());
+        let control = playback.clone();
         let can_repeat = self.last_target.is_some();
         self.stop_preview();
         self.result
             .update(move |s: &mut ResultUi, tx: &mut rune::Tx| {
                 s.set(outcome);
                 s.preview = view;
+                s.playback = control;
                 s.can_repeat = can_repeat;
                 tx.resize_window_instant(size);
             });
         if let Some(path) = path {
-            self.start_preview(path, pixels);
+            self.start_preview(path, pixels, playback);
         }
         self.result.place(
             DisplayTarget::UnderPointer,
@@ -843,9 +849,13 @@ impl Ctl {
                 result::Export::Optimize(max_bytes) => {
                     crate::optimize::optimize(&input, max_bytes, &cancel)
                 }
+                result::Export::Gif(options) => crate::edit::edit(&input, &options, &cancel),
+                result::Export::Png(at) => crate::edit::extract_png(&input, at, &cancel),
             };
             me.update(move |c: &mut Ctl, _| {
-                if let Ok(path) = &result {
+                if let Ok(path) = &result
+                    && !matches!(job, result::Export::Png(_))
+                {
                     c.recent.update(None, Some(path));
                     c.refresh_tray();
                 }
@@ -854,9 +864,20 @@ impl Ctl {
                 }
                 c.flow.backend.export_stop = None;
                 match result {
+                    Ok(path) if matches!(job, result::Export::Png(_)) => {
+                        c.flow
+                            .backend
+                            .result
+                            .update(|s: &mut ResultUi, _| s.panel = result::Panel::Edit);
+                        crate::platform::reveal_path(&path);
+                    }
                     Ok(path) => c.dispatch(Event::Preview(path)),
                     Err(e) => c.flow.backend.result.update(move |s: &mut ResultUi, _| {
-                        s.panel = result::Panel::Main;
+                        s.panel = if matches!(job, result::Export::Optimize(_)) {
+                            result::Panel::Main
+                        } else {
+                            result::Panel::Edit
+                        };
                         s.notice = Some(e);
                     }),
                 }
@@ -1156,7 +1177,7 @@ pub fn run() {
             indicator,
             result,
             last_target: None,
-            preview_stop: None,
+            playback: None,
             export_stop: None,
             capture_slot: Arc::new(Mutex::new(())),
             starting: None,

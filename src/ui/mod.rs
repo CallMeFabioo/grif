@@ -1,6 +1,7 @@
 //! Rune UI: selector, recording indicator, and result.
 
 pub mod about;
+pub mod editor;
 pub mod indicator;
 pub mod kit;
 pub mod preview;

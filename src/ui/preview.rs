@@ -8,8 +8,8 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// Largest preview in pixels (the window area at 150% fits in this).
@@ -31,6 +31,7 @@ pub struct GifInfo {
 
 pub struct Preview {
     pub info: GifInfo,
+    repeat: gif::Repeat,
     pub width: u32,
     pub height: u32,
     /// Reduced RGBA frames and how long each lasts (centiseconds).
@@ -128,11 +129,11 @@ pub fn decode(
         }
         let delay = u32::from(frame.delay).max(1);
         total_cs = total_cs.checked_add(delay).ok_or("GIF is too long")?;
-        let small = downscale(&canvas, w, h, ow, oh);
-        if count == 0 {
-            first(ow, oh, &small);
-        }
         if (count as usize).is_multiple_of(stride) {
+            let small = downscale(&canvas, w, h, ow, oh);
+            if count == 0 {
+                first(ow, oh, &small);
+            }
             frames.push((small, delay));
         } else if let Some(last) = frames.last_mut() {
             last.1 += delay;
@@ -170,6 +171,7 @@ pub fn decode(
         return Err("GIF contains no frames".into());
     }
     Ok(Preview {
+        repeat: dec.repeat(),
         info: GifInfo {
             width: w,
             height: h,
@@ -183,26 +185,101 @@ pub fn decode(
     })
 }
 
-/// Plays the preview in a loop until `stop`. A single frame is shown and the thread exits.
-pub fn play(preview: Preview, pixels: rune::Pixels, stop: Arc<AtomicBool>) {
+/// One playback controller per file. A new seek replaces any pending request.
+/// Pausing on a frame or reaching a finite loop count consumes no CPU.
+#[derive(Default)]
+pub struct Playback {
+    pub(crate) stop: AtomicBool,
+    position: Mutex<Option<u64>>,
+    changed: Condvar,
+}
+
+impl Playback {
+    pub fn seek(&self, at: Option<u64>) {
+        *self.position.lock().unwrap() = at;
+        self.changed.notify_all();
+    }
+
+    pub fn close(&self) {
+        let _guard = self.position.lock().unwrap();
+        self.stop.store(true, Ordering::Relaxed);
+        self.changed.notify_all();
+    }
+
+    pub fn position(&self) -> Option<u64> {
+        *self.position.lock().unwrap()
+    }
+
+    fn wait(&self, current: Option<u64>, timeout: Option<Duration>) {
+        let position = self.position.lock().unwrap();
+        let unchanged =
+            |value: &mut Option<u64>| *value == current && !self.stop.load(Ordering::Relaxed);
+        if let Some(delay) = timeout {
+            let _result = self
+                .changed
+                .wait_timeout_while(position, delay, unchanged)
+                .unwrap();
+        } else {
+            let _guard = self.changed.wait_while(position, unchanged).unwrap();
+        }
+    }
+}
+
+impl Preview {
+    fn seek_frame(&self, path: &Path, cs: u64, control: &Playback) -> Option<Vec<u8>> {
+        if self.frames.len() != self.info.frames as usize && cs > 0 {
+            let frame = crate::edit::frame_at(path, cs, || {
+                control.stop.load(Ordering::Relaxed) || control.position() != Some(cs)
+            })
+            .ok()?;
+            return Some(downscale(
+                &frame.data,
+                frame.width,
+                frame.height,
+                self.width,
+                self.height,
+            ));
+        }
+        let mut end = 0u64;
+        self.frames.iter().find_map(|(data, delay)| {
+            end += u64::from(*delay);
+            (cs < end).then(|| data.clone())
+        })
+    }
+}
+
+pub fn play(preview: Preview, path: &Path, pixels: rune::Pixels, control: Arc<Playback>) {
     let (w, h) = (preview.width, preview.height);
-    if preview.frames.len() == 1 {
+    if preview.info.frames == 1 {
         pixels.set(w, h, preview.frames[0].0.clone());
         return;
     }
-    while !stop.load(Ordering::Relaxed) {
-        for (px, cs) in &preview.frames {
-            if stop.load(Ordering::Relaxed) {
-                return;
+    let (mut index, mut completed) = (0, 0u64);
+    while !control.stop.load(Ordering::Relaxed) {
+        if let Some(at) = control.position() {
+            if let Some(px) = preview.seek_frame(path, at, &control)
+                && control.position() == Some(at)
+            {
+                pixels.set(w, h, px);
             }
-            pixels.set(w, h, px.clone());
-            // Sleeps in short slices to close quickly.
-            let mut left = Duration::from_millis(u64::from(*cs) * 10);
-            while !left.is_zero() && !stop.load(Ordering::Relaxed) {
-                let step = left.min(Duration::from_millis(50));
-                std::thread::sleep(step);
-                left -= step;
-            }
+            control.wait(Some(at), None);
+            index = 0;
+            completed = 0;
+            continue;
+        }
+        if let gif::Repeat::Finite(n) = preview.repeat
+            && completed > u64::from(n)
+        {
+            control.wait(None, None);
+            continue;
+        }
+        let (px, delay) = &preview.frames[index];
+        pixels.set(w, h, px.clone());
+        control.wait(None, Some(Duration::from_millis(u64::from(*delay) * 10)));
+        index += 1;
+        if index == preview.frames.len() {
+            index = 0;
+            completed += 1;
         }
     }
 }
@@ -313,6 +390,13 @@ mod tests {
         let total: u32 = p.frames.iter().map(|f| f.1).sum();
         assert_eq!(total, 200, "total duration preserved");
         assert_eq!(p.info.frames, 20);
+        // Seek a frame that did not fit the playback cache.
+        let control = Playback::default();
+        control.seek(Some(193));
+        let exact = p.seek_frame(&path, 193, &control).unwrap();
+        assert_eq!(&exact[..4], &[190, 0, 0, 255]);
+        control.seek(Some(5));
+        assert!(p.seek_frame(&path, 193, &control).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -7,6 +7,13 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Open **Edit** in the preview to trim a range, change playback speed, set a play count,
+  shorten inactive sections or hold the final frame. Edits always save a new GIF.
+- Scrub the timeline or type a time in seconds and export the selected frame as a
+  full-resolution PNG.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added
