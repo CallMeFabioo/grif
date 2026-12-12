@@ -284,20 +284,20 @@ pub fn play(preview: Preview, path: &Path, pixels: rune::Pixels, control: Arc<Pl
     }
 }
 
-/// "1,2 MB", "840 KB".
+/// Decimal units match the maximum file size used by the exporter.
 pub fn human_bytes(b: u64) -> String {
-    if b >= 1 << 20 {
-        format!("{:.1} MB", b as f64 / f64::from(1u32 << 20)).replace('.', ",")
+    if b >= 1_000_000 {
+        format!("{:.2} MB", b as f64 / 1_000_000.0)
     } else {
-        format!("{} KB", b.div_ceil(1024))
+        format!("{} KB", b.div_ceil(1000))
     }
 }
 
-/// "5,8 s", "1 min 04 s".
+/// "5.8 s", "1 min 04 s".
 pub fn human_duration(cs: u32) -> String {
     let secs = f64::from(cs) / 100.0;
     if secs < 60.0 {
-        format!("{secs:.1} s").replace('.', ",")
+        format!("{secs:.1} s")
     } else {
         let s = (secs.round()) as u32;
         format!("{} min {:02} s", s / 60, s % 60)
@@ -432,9 +432,9 @@ mod tests {
 
     #[test]
     fn size_and_duration_text() {
-        assert_eq!(human_bytes(1_258_291), "1,2 MB");
+        assert_eq!(human_bytes(1_258_291), "1.26 MB");
         assert_eq!(human_bytes(5000), "5 KB");
-        assert_eq!(human_duration(578), "5,8 s");
+        assert_eq!(human_duration(578), "5.8 s");
         assert_eq!(human_duration(6400), "1 min 04 s");
     }
 }

@@ -260,6 +260,8 @@ fn optimize_panel(s: &ResultUi, k: &Kit) -> El {
         .child(
             row().w(100.0).child(
                 TextInput::new(&s.size_limit)
+                    .width(Some(100.0))
+                    .label("Maximum size in MB")
                     .placeholder("Custom")
                     .on_edit(|s: &mut ResultUi| &mut s.size_limit)
                     .build(k),
@@ -387,6 +389,12 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
         )
         .child(el().grow(1.0));
     if s.panel == Panel::Main {
+        heading = heading.child(
+            text("Drag the preview to share")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .mx(12.0),
+        );
         if s.can_repeat {
             heading = heading.child(action(
                 "again",
@@ -396,12 +404,6 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
                     .on_press(|s: &mut ResultUi| (s.shell)(ShellAction::RecordAgain))
                     .build(k),
             ));
-        } else {
-            heading = heading.child(
-                text("Drag the preview to share")
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
-            );
         }
     }
     controls = controls.child(heading);
@@ -409,6 +411,8 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
         controls = controls.child(
             row().w_full().child(
                 TextInput::new(&s.name)
+                    .width(Some(484.0))
+                    .label("File name")
                     .placeholder("File name")
                     .on_edit(|s: &mut ResultUi| &mut s.name)
                     .build(k),

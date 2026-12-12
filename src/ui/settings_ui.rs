@@ -365,6 +365,8 @@ fn demo_settings(s: &SettingsUi, k: &rune_kit::Kit, root: El) -> El {
 
 fn profiles(s: &SettingsUi, k: &rune_kit::Kit, root: El) -> El {
     let input = TextInput::new(&s.profile_name)
+        .width(Some(180.0))
+        .label("Profile name")
         .placeholder("Profile name")
         .on_edit(|s: &mut SettingsUi| &mut s.profile_name)
         .build(k);
@@ -442,7 +444,7 @@ fn files_and_system(s: &SettingsUi, k: &rune_kit::Kit, root: El) -> El {
         AFTER_SAVE.iter().position(|&v| v == s.settings.after_save),
     )
     .label("After saving a recording")
-    .width(Some(318.0))
+    .width(Some(378.0))
     .on_pick(|s: &mut SettingsUi, i: usize, _: &mut Tx| {
         s.settings.after_save = AFTER_SAVE[i];
         s.commit();
@@ -489,7 +491,7 @@ fn files_and_system(s: &SettingsUi, k: &rune_kit::Kit, root: El) -> El {
                 k,
                 "row-after-save",
                 "After saving",
-                Some("Copy only skips the preview"),
+                Some("Copy only skips preview"),
                 el().key("after-save").child(after_save),
             ),
             setting_row(
