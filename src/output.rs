@@ -1,9 +1,11 @@
 //! Output files: temp file in the same folder, publish with a unique name without overwriting,
 //! cleanup on error/cancellation, and recovery of orphaned temp files.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const TEMP_PREFIX: &str = ".grif-";
 const TEMP_SUFFIX: &str = ".gif.part";
@@ -63,40 +65,90 @@ impl TempGif {
 
     /// Moves the temp file to `grif-<date>.gif` (or `-2`, `-3`…) without overwriting anything.
     /// The file must already be closed and complete.
-    pub fn publish(mut self, stamp: Stamp) -> io::Result<PathBuf> {
-        let base = stamp.base_name();
-        for n in 1..10_000u32 {
-            let name = if n == 1 {
-                format!("{base}.gif")
-            } else {
-                format!("{base}-{n}.gif")
-            };
-            let target = self.dir.join(name);
-            // Reserve the name atomically; if it exists, try the next one.
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&target)
-            {
-                Ok(reserved) => drop(reserved),
+    pub fn publish(self, stamp: Stamp) -> io::Result<PathBuf> {
+        self.publish_as(OsStr::new(&stamp.base_name()), "gif", None)
+    }
+
+    /// Reserve distinct temporary IDs for edits and optimizations, even if
+    /// a recording is still draining its encoder in the same folder.
+    pub(crate) fn export(input: &Path) -> io::Result<(Self, File)> {
+        let dir = input.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
+        loop {
+            match Self::create(dir, NEXT.fetch_add(1, Ordering::Relaxed)) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                // Windows reports an existing directory as "access denied": the name is taken.
+                result => return result,
+            }
+        }
+    }
+
+    pub(crate) fn publish_export(
+        self,
+        input: &Path,
+        suffix: &str,
+        extension: &str,
+        cancel: &AtomicBool,
+    ) -> Result<PathBuf, String> {
+        let mut stem = input.file_stem().ok_or("Missing file name")?.to_owned();
+        stem.push(format!("-{suffix}"));
+        self.publish_as(&stem, extension, Some(cancel))
+            .map_err(|e| e.to_string())
+    }
+
+    fn publish_as(
+        mut self,
+        base: &OsStr,
+        extension: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> io::Result<PathBuf> {
+        for n in 1..10_000u32 {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+            let mut name = base.to_owned();
+            if n > 1 {
+                name.push(format!("-{n}"));
+            }
+            name.push(format!(".{extension}"));
+            let target = self.dir.join(name);
+            match move_new(&self.path, &target) {
+                Ok(()) => {
+                    self.published = true;
+                    return Ok(target);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(_) if fs::symlink_metadata(&target).is_ok() => continue,
                 Err(e) => return Err(e),
             }
-            // Replace only the empty reservation just created.
-            if let Err(e) = fs::rename(&self.path, &target) {
-                let _ = fs::remove_file(&target);
-                return Err(e);
-            }
-            self.published = true;
-            return Ok(target);
         }
         Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "no available name for the GIF",
+            "no available file name",
         ))
     }
+}
+
+/// Atomic same-directory rename. Refuse to replace an existing entry, including
+/// one created concurrently. Does not require hard link support on Windows.
+#[cfg(windows)]
+pub(crate) fn move_new(source: &Path, target: &Path) -> io::Result<()> {
+    use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
+    use windows::core::HSTRING;
+    // SAFETY: live UTF-16 buffers, no replace or copy flags.
+    unsafe {
+        MoveFileExW(
+            &HSTRING::from(source),
+            &HSTRING::from(target),
+            MOVE_FILE_FLAGS::default(),
+        )
+    }
+    .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xffff))
+}
+
+#[cfg(not(windows))]
+fn move_new(source: &Path, target: &Path) -> io::Result<()> {
+    fs::hard_link(source, target)?;
+    fs::remove_file(source)
 }
 
 impl Drop for TempGif {

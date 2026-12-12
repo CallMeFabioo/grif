@@ -7,6 +7,16 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Choose 2, 5, 10 MB or a custom size in **Optimize**. Grif saves a new GIF only if it
+  meets the limit, preserving the original, duration and repeat setting.
+
+### Changed
+
+- The encoder writes only the changed part of each frame and keeps unchanged pixels
+  transparent within that area. Palette refinement helps smooth gradients and text edges.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

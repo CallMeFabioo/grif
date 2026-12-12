@@ -13,6 +13,7 @@ pub mod file_actions;
 pub mod geometry;
 pub mod icon;
 pub mod net;
+pub mod optimize;
 pub mod output;
 pub mod pipeline;
 #[cfg(windows)]

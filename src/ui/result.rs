@@ -46,6 +46,12 @@ pub enum ShellAction {
     RecordAgain,
     Rename(PathBuf, String),
     Recycle(PathBuf),
+    Export(PathBuf, Export),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Export {
+    Optimize(u64),
 }
 
 /// Preview state of the saved GIF.
@@ -64,6 +70,7 @@ pub enum Panel {
     Rename,
     Recycle,
     Working,
+    Optimize,
 }
 
 pub struct ResultUi {
@@ -71,6 +78,7 @@ pub struct ResultUi {
     pub notice: Option<String>,
     pub can_repeat: bool,
     pub name: TextEdit,
+    size_limit: TextEdit,
     copied_path: bool,
     pub outcome: Option<Outcome>,
     pub copied: bool,
@@ -89,6 +97,7 @@ impl ResultUi {
             can_repeat: false,
             copied_path: false,
             name: TextEdit::default(),
+            size_limit: TextEdit::new("5"),
             copied: false,
             preview: Pixels::new(),
             preview_state: PreviewState::Loading,
@@ -109,6 +118,27 @@ impl ResultUi {
         self.preview.set(1, 1, vec![0, 0, 0, 0]);
     }
 
+    fn request_export(&mut self, job: Export) {
+        if let Some(path) = self.path() {
+            self.panel = Panel::Working;
+            self.notice = None;
+            (self.shell)(ShellAction::Export(path, job));
+        }
+    }
+
+    fn target(&self) -> Option<u64> {
+        let mb = self
+            .size_limit
+            .text
+            .trim()
+            .replace(',', ".")
+            .parse::<f64>()
+            .ok()?;
+        (0.001..=4096.0)
+            .contains(&mb)
+            .then_some((mb * 1_000_000.0).floor() as u64)
+    }
+
     pub fn path(&self) -> Option<PathBuf> {
         match &self.outcome {
             Some(Outcome::Saved(p)) => Some(p.clone()),
@@ -117,8 +147,8 @@ impl ResultUi {
     }
 }
 
-fn action(key: &'static str, button: El) -> El {
-    el().key(key).child(button)
+fn action(key: &str, button: El) -> El {
+    el().key(key.to_owned()).child(button)
 }
 
 /// File detail (dimensions, duration, size): subtle label, never clickable.
@@ -175,7 +205,88 @@ fn stage(s: &ResultUi, k: &Kit) -> El {
     )
 }
 
+fn optimize_panel(s: &ResultUi, k: &Kit) -> El {
+    let mut choices = row().center_y().gap(7.0);
+    for mb in [2, 5, 10] {
+        choices = choices.child(action(
+            &format!("limit-{mb}"),
+            Button::new(format!("{mb} MB"))
+                .on_press(move |s: &mut ResultUi| {
+                    s.size_limit = TextEdit::new(mb.to_string());
+                })
+                .build(k),
+        ));
+    }
+    choices = choices
+        .child(el().grow(1.0))
+        .child(
+            row().w(100.0).child(
+                TextInput::new(&s.size_limit)
+                    .placeholder("Custom")
+                    .on_edit(|s: &mut ResultUi| &mut s.size_limit)
+                    .build(k),
+            ),
+        )
+        .child(text("MB").font(k.ty.ui_medium).color(k.c.text_base));
+    let message = if s.target().is_none() {
+        "Enter a size between 0.001 and 4096 MB.".to_string()
+    } else if let PreviewState::Ready(info) = s.preview_state {
+        format!(
+            "Original {:.2} MB. Grif saves a separate copy.",
+            info.bytes as f64 / 1_000_000.0
+        )
+    } else {
+        "Grif saves a separate copy and keeps the original.".into()
+    };
+    col()
+        .w_full()
+        .grow(1.0)
+        .px(18.0)
+        .py(14.0)
+        .gap(10.0)
+        .child(
+            text("Maximum file size")
+                .font(rune::TextStyle::new(15.0, 600.0).lh(20.0))
+                .color(k.c.text_base),
+        )
+        .child(text(message).font(k.ty.ui).color(k.c.text_muted))
+        .child(choices)
+        .child(el().grow(1.0))
+        .child(
+            row()
+                .w_full()
+                .child(action(
+                    "back",
+                    Button::new("Back")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut ResultUi| s.panel = Panel::Main)
+                        .build(k),
+                ))
+                .child(el().grow(1.0))
+                .child(action(
+                    "optimize-save",
+                    Button::new("Save optimized copy")
+                        .variant(ButtonVariant::Contrast)
+                        .disabled(s.target().is_none())
+                        .on_press(|s: &mut ResultUi| {
+                            if let Some(limit) = s.target() {
+                                s.request_export(Export::Optimize(limit));
+                            }
+                        })
+                        .build(k),
+                )),
+        )
+}
+
 fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
+    if s.panel == Panel::Optimize {
+        return col()
+            .w_full()
+            .h_full()
+            .fill(k.c.bg_deep)
+            .child(stage(s, k))
+            .child(optimize_panel(s, k));
+    }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -297,6 +408,15 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
                         })
                         .build(k),
                 ));
+            bar = bar.child(action(
+                "optimize",
+                Button::new("Optimize")
+                    .on_press(|s: &mut ResultUi| {
+                        s.panel = Panel::Optimize;
+                        s.notice = None;
+                    })
+                    .build(k),
+            ));
             if s.can_repeat {
                 bar = bar.child(action(
                     "again",
@@ -377,6 +497,7 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
                 .build(k),
             ))
         }
+        Panel::Optimize => unreachable!(),
         Panel::Working => buttons.child(el().grow(1.0)).child(close(k)),
     };
     col()
@@ -512,6 +633,40 @@ mod tests {
             rt.frame(0.2);
         }
         assert_eq!(actions.lock().unwrap()[1], ShellAction::Recycle(path));
+    }
+
+    #[test]
+    fn custom_export_checks_limits_and_passes_an_exact_byte_budget() {
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let out = actions.clone();
+        let mut s = ResultUi::new(
+            Arc::new(|_| {}),
+            Arc::new(move |a| out.lock().unwrap().push(a)),
+        );
+        let path = PathBuf::from("recording.gif");
+        s.set(Outcome::Saved(path.clone()));
+        s.size_limit = TextEdit::new("NaN");
+        let mut rt = Runtime::new(s, view, SIZE, env());
+        rt.frame(0.0);
+        for key in ["optimize", "optimize-save"] {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.1);
+        }
+        assert!(actions.lock().unwrap().is_empty());
+        rt.update(|s, _| s.size_limit = TextEdit::new("1,25"));
+        rt.frame(0.1);
+        let (x, y) = rt.find("optimize-save").unwrap();
+        assert_eq!(rt.state.target(), Some(1_250_000));
+        assert!(x < SIZE.0 && y < SIZE.1, "save button at {x},{y}");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        assert_eq!(
+            *actions.lock().unwrap(),
+            vec![ShellAction::Export(path, Export::Optimize(1_250_000))]
+        );
     }
 
     #[test]

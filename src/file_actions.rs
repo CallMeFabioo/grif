@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::{
     CF_HDROP, DROPEFFECT_COPY, OleFlushClipboard, OleInitialize, OleSetClipboard, OleUninitialize,
@@ -80,16 +79,8 @@ pub fn rename_gif(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     let target = path.with_file_name(gif_name(new_name)?);
     check_gif(path)?;
     if path != target {
-        // SAFETY: both strings live through the call. No REPLACE_EXISTING flag:
-        // Windows checks for a collision as part of the rename itself.
-        unsafe {
-            MoveFileExW(
-                &HSTRING::from(path),
-                &HSTRING::from(target.as_path()),
-                MOVE_FILE_FLAGS::default(),
-            )
-        }
-        .map_err(|e| format!("Could not rename the GIF: {e}"))?;
+        crate::output::move_new(path, &target)
+            .map_err(|e| format!("Could not rename the GIF: {e}"))?;
     }
     Ok(target)
 }

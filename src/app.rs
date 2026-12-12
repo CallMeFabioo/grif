@@ -63,6 +63,7 @@ struct Shell {
     last_target: Option<Target>,
     /// Stops the current preview thread.
     preview_stop: Option<Arc<AtomicBool>>,
+    export_stop: Option<Arc<AtomicBool>>,
     /// Global Esc, registered only while the indicator is on screen.
     escape: Option<ShortcutId>,
 }
@@ -299,6 +300,9 @@ impl Shell {
     }
 
     fn stop_preview(&mut self) {
+        if let Some(stop) = self.export_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
         if let Some(stop) = self.preview_stop.take() {
             stop.store(true, Ordering::Relaxed);
         }
@@ -739,6 +743,7 @@ impl Ctl {
             ShellAction::Open(p) => crate::platform::open_path(&p),
             ShellAction::Reveal(p) => crate::platform::reveal_path(&p),
             ShellAction::RecordAgain => self.record_again(),
+            ShellAction::Export(input, job) => self.export_file(input, job),
             ShellAction::Drag(path) => {
                 if let Err(e) = crate::file_actions::drag_file(&path) {
                     self.flow
@@ -750,6 +755,43 @@ impl Ctl {
             ShellAction::Rename(p, name) => self.change_file(p, Some(name)),
             ShellAction::Recycle(p) => self.change_file(p, None),
         }
+    }
+
+    fn export_file(&mut self, input: PathBuf, job: result::Export) {
+        let Phase::Done { id, path } = &self.flow.session().phase else {
+            return;
+        };
+        if path != &input || self.flow.backend.export_stop.is_some() {
+            return;
+        }
+        let id = *id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.flow.backend.export_stop = Some(cancel.clone());
+        let me = self.me.clone();
+        std::thread::spawn(move || {
+            let result = match job {
+                result::Export::Optimize(max_bytes) => {
+                    crate::optimize::optimize(&input, max_bytes, &cancel)
+                }
+            };
+            me.update(move |c: &mut Ctl, _| {
+                if let Ok(path) = &result {
+                    c.recent.update(None, Some(path));
+                    c.refresh_tray();
+                }
+                if c.flow.session().current_id() != Some(id) || cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                c.flow.backend.export_stop = None;
+                match result {
+                    Ok(path) => c.dispatch(Event::Preview(path)),
+                    Err(e) => c.flow.backend.result.update(move |s: &mut ResultUi, _| {
+                        s.panel = result::Panel::Main;
+                        s.notice = Some(e);
+                    }),
+                }
+            });
+        });
     }
 
     fn change_file(&mut self, old: PathBuf, name: Option<String>) {
@@ -1045,6 +1087,7 @@ pub fn run() {
             result,
             last_target: None,
             preview_stop: None,
+            export_stop: None,
             escape: None,
         }),
         me: me2,
