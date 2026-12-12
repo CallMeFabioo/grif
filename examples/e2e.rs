@@ -4,10 +4,13 @@
 //!
 //! `cargo build --examples && cargo build && target/debug/examples/e2e.exe`
 //!
-//! Moves the mouse and presses `ctrl+alt+g`/Esc: do not use the computer while it runs (~1 min).
+//! Moves the mouse and presses `ctrl+alt+g`/Esc: do not use the computer while it runs (~2 min).
 //! Quit any other Grif first. The main suite needs one display. Section 3 repeats on
 //! a secondary display when available, unless --primary-only is passed.
 //! Results are in `proof/e2e/` (GIFs, screenshots, and `REPORT.md`).
+
+#[path = "e2e/advanced.rs"]
+mod advanced;
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -869,8 +872,7 @@ fn main() {
         ));
         r.check(
             middle.is_some_and(|w| w.click_through) && on_button.is_some_and(|w| !w.click_through),
-            "outline does not block the mouse inside the area; only the Stop button receives clicks"
-                .into(),
+            "outline passes clicks through while the Stop button accepts them".into(),
         );
         if r.failures != before {
             // Never click through a missing or misplaced Stop button into another app.
@@ -1098,6 +1100,11 @@ fn main() {
         }
     }
     drop(app);
+    if r.failures == 0
+        && let Err(error) = advanced::run(&app_exe, &fixture_exe, &out, primary, &mut log, &mut r)
+    {
+        r.check(false, error);
+    }
     unsafe {
         let _ = SetCursorPos(original.x, original.y);
     }
