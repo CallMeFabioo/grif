@@ -17,8 +17,9 @@ use rune::{
 
 use crate::capture::{CaptureOptions, Recording, local_stamp, monitor_at, monitor_geometry};
 use crate::controller::{Backend, Controller};
+use crate::recent::Recent;
 use crate::session::{Event, Phase, SessionId, Target};
-use crate::settings::{Settings, config_path};
+use crate::settings::{AfterSave, Settings, config_path};
 use crate::ui::about::{self, About, Status};
 use crate::ui::indicator::{self, Indicator};
 use crate::ui::kit;
@@ -46,6 +47,7 @@ pub struct Ctl {
     update: Option<AvailableUpdate>,
     installing_update: bool,
     tray: Option<Tray>,
+    recent: Recent,
 }
 
 /// The session's side of the app: selector, indicator, result window and captures.
@@ -57,8 +59,8 @@ struct Shell {
     selector: AppHandle<Selector>,
     indicator: IndicatorOps,
     result: AppHandle<ResultUi>,
-    /// Preview frames (written by the preview thread, drawn by the result window).
-    preview: rune::Pixels,
+    /// Only the in-process display handle is safe to reuse without reselecting.
+    last_target: Option<Target>,
     /// Stops the current preview thread.
     preview_stop: Option<Arc<AtomicBool>>,
     /// Global Esc, registered only while the indicator is on screen.
@@ -116,7 +118,11 @@ fn sink_for(me: &AppHandle<Ctl>) -> Sink {
 
 impl Ctl {
     pub fn dispatch(&mut self, event: Event) {
+        let last = self.flow.backend.last_target;
         self.flow.dispatch(event);
+        if last != self.flow.backend.last_target {
+            self.refresh_tray();
+        }
     }
 
     fn settings(&self) -> &Settings {
@@ -149,6 +155,17 @@ impl Backend for Shell {
     }
 
     fn start_capture(&mut self, id: SessionId, target: Target) {
+        self.last_target = Some(target);
+        if target.rect.w > self.settings.max_width || target.rect.h > self.settings.max_height {
+            self.me.update(move |c: &mut Ctl, _| {
+                c.dispatch(Event::CaptureFailed {
+                    id,
+                    message: "The last area exceeds the current size limit. Select another area."
+                        .into(),
+                })
+            });
+            return;
+        }
         self.unique += 1;
         let unique = self.unique;
         let opts = CaptureOptions {
@@ -191,23 +208,51 @@ impl Backend for Shell {
 
     fn finish(&mut self, id: SessionId, rec: Recording) {
         let me = self.me.clone();
+        let mode = self.settings.after_save;
         std::thread::spawn(move || {
-            let event = match rec.stop(local_stamp()) {
-                Ok(done) => {
-                    println!(
-                        "RESULT {} frames={} duration_cs={}",
-                        done.path.display(),
-                        done.stats.frames,
-                        done.stats.total_cs
-                    );
-                    Event::Finished {
-                        id,
-                        path: done.path,
-                    }
+            let done = match rec.stop(local_stamp()) {
+                Ok(done) => done,
+                Err(message) => {
+                    me.update(move |c: &mut Ctl, _| {
+                        c.dispatch(Event::FinishFailed { id, message })
+                    });
+                    return;
                 }
-                Err(message) => Event::FinishFailed { id, message },
             };
-            me.update(move |c: &mut Ctl, _| c.dispatch(event));
+            println!(
+                "RESULT {} frames={} duration_cs={}",
+                done.path.display(),
+                done.stats.frames,
+                done.stats.total_cs
+            );
+            let copied =
+                (mode != AfterSave::Preview).then(|| crate::file_actions::copy_file(&done.path));
+            me.update(move |c: &mut Ctl, _| {
+                if c.flow.session().phase != (Phase::Finishing { id }) {
+                    return;
+                }
+                c.recent.update(None, Some(&done.path));
+                c.refresh_tray();
+                if mode == AfterSave::CopyOnly && matches!(copied, Some(Ok(()))) {
+                    c.dispatch(Event::SavedSilently { id });
+                    return;
+                }
+                c.dispatch(Event::Finished {
+                    id,
+                    path: done.path,
+                });
+                if let Some(result) = copied {
+                    c.flow
+                        .backend
+                        .result
+                        .update(move |s: &mut ResultUi, _| match result {
+                            Ok(()) => s.copied = true,
+                            Err(e) => {
+                                s.notice = Some(format!("Saved. Couldn't copy the file. {e}"))
+                            }
+                        });
+                }
+            });
         });
     }
 
@@ -260,11 +305,11 @@ impl Shell {
     }
 
     /// Decodes and plays the preview outside the UI; the window receives the file facts.
-    fn start_preview(&mut self, path: std::path::PathBuf) {
+    fn start_preview(&mut self, path: PathBuf, pixels: rune::Pixels) {
         self.stop_preview();
         let stop = Arc::new(AtomicBool::new(false));
         self.preview_stop = Some(stop.clone());
-        let pixels = self.preview.clone();
+
         let window = self.result.clone();
         std::thread::spawn(move || {
             let first = pixels.clone();
@@ -281,15 +326,21 @@ impl Shell {
             match decoded {
                 Ok(p) => {
                     let info = p.info;
+                    let cancelled = stop.clone();
                     window.update(move |s: &mut ResultUi, _| {
-                        s.preview_state = PreviewState::Ready(info)
+                        if !cancelled.load(Ordering::Relaxed) {
+                            s.preview_state = PreviewState::Ready(info);
+                        }
                     });
                     preview::play(p, pixels, stop);
                 }
                 Err(e) => {
                     eprintln!("ERROR preview: {e}");
-                    window
-                        .update(|s: &mut ResultUi, _| s.preview_state = PreviewState::Unavailable);
+                    window.update(move |s: &mut ResultUi, _| {
+                        if !stop.load(Ordering::Relaxed) {
+                            s.preview_state = PreviewState::Unavailable;
+                        }
+                    });
                 }
             }
         });
@@ -297,15 +348,24 @@ impl Shell {
 
     fn show_outcome(&mut self, outcome: Outcome) {
         let size = outcome.size();
-        match &outcome {
-            Outcome::Saved(path) => self.start_preview(path.clone()),
-            Outcome::Failed(_) => self.stop_preview(),
-        }
+        let path = match &outcome {
+            Outcome::Saved(path) => Some(path.clone()),
+            Outcome::Failed(_) => None,
+        };
+        let pixels = rune::Pixels::new();
+        let view = pixels.clone();
+        let can_repeat = self.last_target.is_some();
+        self.stop_preview();
         self.result
             .update(move |s: &mut ResultUi, tx: &mut rune::Tx| {
                 s.set(outcome);
+                s.preview = view;
+                s.can_repeat = can_repeat;
                 tx.resize_window_instant(size);
             });
+        if let Some(path) = path {
+            self.start_preview(path, pixels);
+        }
         self.result.place(
             DisplayTarget::UnderPointer,
             OverlayPlacement::Edge {
@@ -361,7 +421,12 @@ impl Ctl {
     fn refresh_tray(&self) {
         let Some(tray) = &self.tray else { return };
         let release = self.update.as_ref().map(|update| &update.release);
-        tray.set_menu(tray_menu(&self.settings().shortcut, release));
+        tray.set_menu(tray_menu(
+            &self.settings().shortcut,
+            release,
+            self.flow.backend.last_target.is_some(),
+            &self.recent,
+        ));
         tray.set_tooltip(tray_tooltip(&self.settings().shortcut, release));
     }
 
@@ -527,11 +592,34 @@ fn on_link(_: &mut Ctl, url: &str, tx: &mut rune::Tx) {
 }
 
 /// The tray menu, with the update item when the feed offers one.
-fn tray_menu(shortcut: &str, release: Option<&Release>) -> Vec<TrayItem> {
+fn tray_menu(
+    shortcut: &str,
+    release: Option<&Release>,
+    can_repeat: bool,
+    recent: &Recent,
+) -> Vec<TrayItem> {
     let mut items = vec![TrayItem::action(
         "record",
         format!("Record region ({shortcut})"),
     )];
+    items.push(TrayItem::action("again", "Record last region").enabled(can_repeat));
+    if !recent.paths().is_empty() {
+        items.push(TrayItem::Separator);
+        items.push(TrayItem::action("recent", "Recent GIFs").enabled(false));
+        for (index, path) in recent.paths().iter().enumerate() {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .replace('&', "&&");
+            items.push(TrayItem::action(
+                format!("recent-{index}"),
+                settings_ui::shorten(&name, 52),
+            ));
+        }
+        items.push(TrayItem::action("clear-recent", "Clear recent list"));
+        items.push(TrayItem::Separator);
+    }
     if let Some(release) = release {
         items.push(TrayItem::action(
             "update",
@@ -622,10 +710,80 @@ fn watch_updates(me: AppHandle<Ctl>, settings: &Settings) {
     });
 }
 
-fn run_shell(action: ShellAction) {
-    match action {
-        ShellAction::Open(p) => crate::platform::open_path(&p),
-        ShellAction::Reveal(p) => crate::platform::reveal_path(&p),
+impl Ctl {
+    fn record_again(&mut self) {
+        if let Some(target) = self.flow.backend.last_target {
+            self.dispatch(Event::RecordAgain(target));
+        }
+    }
+
+    fn open_recent(&mut self, index: usize) {
+        if !self.flow.session().available() {
+            return;
+        }
+        if let Some(path) = self.recent.paths().get(index).cloned() {
+            if !path.is_file() {
+                self.recent.update(Some(&path), None);
+                self.refresh_tray();
+                self.flow
+                    .backend
+                    .show_error("That recording is no longer available.".into());
+            } else {
+                self.dispatch(Event::Preview(path));
+            }
+        }
+    }
+
+    fn run_shell(&mut self, action: ShellAction) {
+        match action {
+            ShellAction::Open(p) => crate::platform::open_path(&p),
+            ShellAction::Reveal(p) => crate::platform::reveal_path(&p),
+            ShellAction::RecordAgain => self.record_again(),
+            ShellAction::Drag(path) => {
+                if let Err(e) = crate::file_actions::drag_file(&path) {
+                    self.flow
+                        .backend
+                        .result
+                        .update(move |s: &mut ResultUi, _| s.notice = Some(e));
+                }
+            }
+            ShellAction::Rename(p, name) => self.change_file(p, Some(name)),
+            ShellAction::Recycle(p) => self.change_file(p, None),
+        }
+    }
+
+    fn change_file(&mut self, old: PathBuf, name: Option<String>) {
+        let Phase::Done { id, path } = &self.flow.session().phase else {
+            return;
+        };
+        if *path != old {
+            return;
+        }
+        let id = *id;
+        let me = self.me.clone();
+        std::thread::spawn(move || {
+            let result = match name {
+                Some(name) => crate::file_actions::rename_gif(&old, &name).map(Some),
+                None => crate::file_actions::recycle_gif(&old).map(|()| None),
+            };
+            me.update(move |c: &mut Ctl, _| {
+                if let Ok(new) = &result {
+                    c.recent.update(Some(&old), new.as_deref());
+                    c.refresh_tray();
+                }
+                if c.flow.session().current_id() != Some(id) {
+                    return;
+                }
+                match result {
+                    Ok(Some(new)) => c.dispatch(Event::Preview(new)),
+                    Ok(None) => c.dispatch(Event::Dismiss),
+                    Err(message) => c.flow.backend.result.update(move |s: &mut ResultUi, _| {
+                        s.notice = Some(message);
+                        s.panel = result::Panel::Files;
+                    }),
+                }
+            });
+        });
     }
 }
 
@@ -739,17 +897,23 @@ pub fn run() {
         }),
     };
 
-    let result_state = ResultUi::new(sink.clone(), Arc::new(run_shell));
-    let preview_pixels = result_state.preview.clone();
+    let shell_handle = me.clone();
+    let result_state = ResultUi::new(
+        sink.clone(),
+        Arc::new(move |action| {
+            shell_handle.update(move |c: &mut Ctl, _| c.run_shell(action));
+        }),
+    );
     let (result, _) = app.window(
-        WindowSpec::new(
+        WindowSpec::from_app(
             "result",
-            AppSpec {
+            App::new(AppSpec {
                 min_size: Some(result::SIZE_FAILED),
                 fonts: kit::FONTS,
                 families: kit::FAMILIES,
                 ..AppSpec::new("Grif", result::SIZE, || unreachable!(), result::view)
-            },
+            })
+            .on_close(|s: &mut ResultUi, _| (s.sink)(Event::Dismiss)),
         )
         .state(result_state)
         .options(WindowOptions {
@@ -824,17 +988,30 @@ pub fn run() {
             ..Default::default()
         }),
     );
+    let recent = Recent::load(&config_path());
     let tray_handle = me.clone();
     let tray = Tray::new(
         TraySpec::new("grif", "Grif", tray_icon())
             .tooltip(tray_tooltip(&settings.shortcut, None))
-            .menu(tray_menu(&settings.shortcut, None)),
+            .menu(tray_menu(&settings.shortcut, None, false, &recent)),
         move |event| match event {
             TrayEvent::Activate { .. } => {
                 tray_handle.update(|c: &mut Ctl, _| c.dispatch(Event::Hotkey))
             }
             TrayEvent::Menu(id) if id == "record" => {
                 tray_handle.update(|c: &mut Ctl, _| c.dispatch(Event::Hotkey))
+            }
+            TrayEvent::Menu(id) if id == "again" => {
+                tray_handle.update(|c: &mut Ctl, _| c.record_again())
+            }
+            TrayEvent::Menu(id) if id == "clear-recent" => tray_handle.update(|c: &mut Ctl, _| {
+                c.recent.update(None, None);
+                c.refresh_tray();
+            }),
+            TrayEvent::Menu(id) if id.starts_with("recent-") => {
+                if let Ok(i) = id["recent-".len()..].parse() {
+                    tray_handle.update(move |c: &mut Ctl, _| c.open_recent(i));
+                }
             }
             // The folder as the settings are now, not as they were at startup.
             TrayEvent::Menu(id) if id == "output-folder" => tray_handle.update(|c: &mut Ctl, _| {
@@ -866,7 +1043,7 @@ pub fn run() {
             selector,
             indicator,
             result,
-            preview: preview_pixels,
+            last_target: None,
             preview_stop: None,
             escape: None,
         }),
@@ -877,6 +1054,7 @@ pub fn run() {
         update: None,
         installing_update: false,
         tray,
+        recent,
     });
 
     let open_settings = first_run || std::env::args().any(|a| a == "--settings");

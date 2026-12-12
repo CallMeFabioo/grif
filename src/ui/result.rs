@@ -4,8 +4,10 @@
 
 use std::path::PathBuf;
 
-use rune::{ClipboardContent, Cx, El, Pixels, SurfaceFit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune::{
+    ClipboardContent, Cx, Drag, El, Phase, Pixels, SurfaceFit, TextEdit, Tx, col, el, row, text,
+};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use super::kit;
 use super::preview::{GifInfo, human_bytes, human_duration};
@@ -13,8 +15,8 @@ use super::selector::Sink;
 use crate::session::Event;
 
 /// Window sizes with preview (saved GIF) and without preview (error).
-pub const SIZE: (f32, f32) = (480.0, 396.0);
-pub const SIZE_FAILED: (f32, f32) = (480.0, 150.0);
+pub const SIZE: (f32, f32) = (520.0, 424.0);
+pub const SIZE_FAILED: (f32, f32) = (520.0, 166.0);
 /// Height of the preview area.
 pub const STAGE_H: f32 = 252.0;
 
@@ -40,6 +42,10 @@ pub type Shell = std::sync::Arc<dyn Fn(ShellAction) + Send + Sync>;
 pub enum ShellAction {
     Open(PathBuf),
     Reveal(PathBuf),
+    Drag(PathBuf),
+    RecordAgain,
+    Rename(PathBuf, String),
+    Recycle(PathBuf),
 }
 
 /// Preview state of the saved GIF.
@@ -50,7 +56,22 @@ pub enum PreviewState {
     Unavailable,
 }
 
+#[derive(Debug, Default, PartialEq)]
+pub enum Panel {
+    #[default]
+    Main,
+    Files,
+    Rename,
+    Recycle,
+    Working,
+}
+
 pub struct ResultUi {
+    pub panel: Panel,
+    pub notice: Option<String>,
+    pub can_repeat: bool,
+    pub name: TextEdit,
+    copied_path: bool,
     pub outcome: Option<Outcome>,
     pub copied: bool,
     pub preview: Pixels,
@@ -63,6 +84,11 @@ impl ResultUi {
     pub fn new(sink: Sink, shell: Shell) -> Self {
         Self {
             outcome: None,
+            panel: Panel::Main,
+            notice: None,
+            can_repeat: false,
+            copied_path: false,
+            name: TextEdit::default(),
             copied: false,
             preview: Pixels::new(),
             preview_state: PreviewState::Loading,
@@ -74,12 +100,16 @@ impl ResultUi {
     pub fn set(&mut self, outcome: Outcome) {
         self.outcome = Some(outcome);
         self.copied = false;
+        self.copied_path = false;
+        self.panel = Panel::Main;
+        self.notice = None;
+        self.name = TextEdit::default();
         self.preview_state = PreviewState::Loading;
         // Do not show the previous GIF's frame while the new one loads.
         self.preview.set(1, 1, vec![0, 0, 0, 0]);
     }
 
-    fn path(&self) -> Option<PathBuf> {
+    pub fn path(&self) -> Option<PathBuf> {
         match &self.outcome {
             Some(Outcome::Saved(p)) => Some(p.clone()),
             _ => None,
@@ -103,6 +133,18 @@ fn fact(k: &Kit, label: String) -> El {
 fn stage(s: &ResultUi, k: &Kit) -> El {
     let mut stage = el()
         .key("preview")
+        .label("Drag the GIF to another app")
+        .on_drag(|s: &mut ResultUi, d: &mut Drag, _: &mut Tx| {
+            if d.phase == Phase::Move
+                && d.data == 0.0
+                && d.dx.hypot(d.dy) > rune::drag_out::DRAG_THRESHOLD
+                && s.panel == Panel::Main
+                && let Some(path) = s.path()
+            {
+                d.data = 1.0;
+                (s.shell)(ShellAction::Drag(path));
+            }
+        })
         .w_full()
         .h(STAGE_H)
         .fill(k.c.black)
@@ -152,6 +194,7 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
             if let Some(p) = s.path() {
                 tx.copy_rich(ClipboardContent::default().with_files([p]));
                 s.copied = true;
+                s.copied_path = false;
             }
         })
         .build(k);
@@ -171,51 +214,177 @@ fn saved(s: &ResultUi, k: &Kit, path: &std::path::Path) -> El {
             }
         })
         .build(k);
+    let mut controls = col().w_full().grow(1.0).px(18.0).py(14.0).gap(10.0);
+    let title = match s.panel {
+        Panel::Rename => "Rename GIF",
+        Panel::Recycle => "Move this GIF to the Recycle Bin?",
+        Panel::Working => "Working…",
+        _ => "GIF saved",
+    };
+    let mut heading = row()
+        .w_full()
+        .center_y()
+        .child(
+            text(title)
+                .key("title")
+                .role("heading")
+                .level(1)
+                .font(rune::TextStyle::new(15.0, 600.0).lh(20.0))
+                .color(k.c.text_base),
+        )
+        .child(el().grow(1.0));
+    if s.panel == Panel::Main {
+        heading = heading.child(
+            text("Drag the preview to share")
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        );
+    }
+    controls = controls.child(heading);
+    if s.panel == Panel::Rename {
+        controls = controls.child(
+            row().w_full().child(
+                TextInput::new(&s.name)
+                    .placeholder("File name")
+                    .on_edit(|s: &mut ResultUi| &mut s.name)
+                    .build(k),
+            ),
+        );
+    } else {
+        controls = controls.child(
+            text(name)
+                .key("detail")
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .truncate(),
+        );
+    }
+    if let Some(note) = &s.notice {
+        controls = controls.child(
+            text(note.clone())
+                .key("notice")
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .truncate(),
+        );
+    } else if matches!(s.panel, Panel::Main | Panel::Files) {
+        controls = controls.child(facts);
+    }
+    let back = || {
+        action(
+            "back",
+            Button::new("Back")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut ResultUi| {
+                    s.panel = Panel::Main;
+                    s.notice = None;
+                })
+                .build(k),
+        )
+    };
+    let buttons = row().gap(7.0).center_y().w_full();
+    let buttons = match s.panel {
+        Panel::Main => {
+            let mut bar = buttons
+                .child(action("copy", copy))
+                .child(action("open", open))
+                .child(action(
+                    "files",
+                    Button::new("File actions")
+                        .on_press(|s: &mut ResultUi| {
+                            s.panel = Panel::Files;
+                            s.notice = None;
+                        })
+                        .build(k),
+                ));
+            if s.can_repeat {
+                bar = bar.child(action(
+                    "again",
+                    Button::new("Record again")
+                        .on_press(|s: &mut ResultUi| {
+                            (s.shell)(ShellAction::RecordAgain);
+                        })
+                        .build(k),
+                ));
+            }
+            bar.child(el().grow(1.0)).child(close(k))
+        }
+        Panel::Files => buttons
+            .child(back())
+            .child(action("reveal", reveal))
+            .child(action(
+                "copy-path",
+                Button::new(if s.copied_path { "Copied" } else { "Copy path" })
+                    .on_press_tx(|s: &mut ResultUi, tx: &mut Tx| {
+                        if let Some(path) = s.path() {
+                            tx.copy(path.to_string_lossy().to_string());
+                            s.copied_path = true;
+                            s.copied = false;
+                        }
+                    })
+                    .build(k),
+            ))
+            .child(action(
+                "rename",
+                Button::new("Rename")
+                    .on_press(|s: &mut ResultUi| {
+                        s.name = TextEdit::new(
+                            s.path()
+                                .and_then(|p| {
+                                    p.file_stem().map(|n| n.to_string_lossy().to_string())
+                                })
+                                .unwrap_or_default(),
+                        );
+                        s.name.set_selection(0, s.name.text.len());
+                        s.panel = Panel::Rename;
+                    })
+                    .build(k),
+            ))
+            .child(el().grow(1.0))
+            .child(action(
+                "delete",
+                Button::new("Delete…")
+                    .variant(ButtonVariant::Danger)
+                    .on_press(|s: &mut ResultUi| s.panel = Panel::Recycle)
+                    .build(k),
+            )),
+        Panel::Rename | Panel::Recycle => {
+            let rename = s.panel == Panel::Rename;
+            buttons.child(back()).child(el().grow(1.0)).child(action(
+                "confirm",
+                Button::new(if rename {
+                    "Save name"
+                } else {
+                    "Move to Recycle Bin"
+                })
+                .variant(if rename {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::Danger
+                })
+                .disabled(rename && s.name.text.trim().is_empty())
+                .on_press(move |s: &mut ResultUi| {
+                    if let Some(path) = s.path() {
+                        s.panel = Panel::Working;
+                        s.notice = None;
+                        (s.shell)(if rename {
+                            ShellAction::Rename(path, s.name.text.clone())
+                        } else {
+                            ShellAction::Recycle(path)
+                        });
+                    }
+                })
+                .build(k),
+            ))
+        }
+        Panel::Working => buttons.child(el().grow(1.0)).child(close(k)),
+    };
     col()
         .w_full()
         .h_full()
         .fill(k.c.bg_deep)
         .child(stage(s, k))
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .px(20.0)
-                .pt(16.0)
-                .pb(18.0)
-                .gap(12.0)
-                .child(
-                    col()
-                        .gap(4.0)
-                        .child(
-                            text("GIF saved")
-                                .key("title")
-                                .role("heading")
-                                .level(1)
-                                .font(rune::TextStyle::new(15.0, 600.0).lh(20.0))
-                                .color(k.c.text_base),
-                        )
-                        .child(
-                            text(name)
-                                .key("detail")
-                                .font(k.ty.ui)
-                                .color(k.c.text_muted)
-                                .truncate(),
-                        ),
-                )
-                .child(facts)
-                .child(el().grow(1.0))
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(action("copy", copy))
-                        .child(action("open", open))
-                        .child(action("reveal", reveal))
-                        .child(el().grow(1.0))
-                        .child(close(k)),
-                ),
-        )
+        .child(controls.child(el().grow(1.0)).child(buttons))
 }
 
 fn close(k: &Kit) -> El {
@@ -246,7 +415,7 @@ fn failed(k: &Kit, message: &str) -> El {
                 .center_y()
                 .child(el().size(8.0, 8.0).radius(4.0).fill(k.c.danger.fg))
                 .child(
-                    text("Could not generate the GIF")
+                    text("Grif needs your attention")
                         .key("title")
                         .role("heading")
                         .level(1)
@@ -299,7 +468,7 @@ mod tests {
         s.set(Outcome::Saved(p.clone()));
         let mut rt = Runtime::new(s, view, SIZE, env());
         rt.frame(0.0);
-        for key in ["open", "reveal", "copy", "close"] {
+        for key in ["open", "files", "reveal", "back", "copy", "close"] {
             let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key}"));
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
@@ -311,6 +480,38 @@ mod tests {
         );
         assert!(rt.state.copied);
         assert_eq!(*events.lock().unwrap(), vec![Event::Dismiss]);
+    }
+
+    #[test]
+    fn deleting_needs_a_second_click_and_dragging_sends_a_single_file() {
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let out = actions.clone();
+        let mut s = ResultUi::new(
+            Arc::new(|_| {}),
+            Arc::new(move |a| out.lock().unwrap().push(a)),
+        );
+        let path = PathBuf::from("sample.gif");
+        s.set(Outcome::Saved(path.clone()));
+        let mut rt = Runtime::new(s, view, SIZE, env());
+        rt.frame(0.0);
+        let (x, y) = rt.find("preview").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + 10.0, y);
+        rt.pointer_move(x + 20.0, y);
+        rt.pointer_up(x + 20.0, y);
+        rt.frame(0.1);
+        assert_eq!(
+            *actions.lock().unwrap(),
+            vec![ShellAction::Drag(path.clone())]
+        );
+        for key in ["files", "delete", "back", "files", "delete", "confirm"] {
+            assert_eq!(actions.lock().unwrap().len(), 1);
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.2);
+        }
+        assert_eq!(actions.lock().unwrap()[1], ShellAction::Recycle(path));
     }
 
     #[test]

@@ -34,6 +34,10 @@ pub enum Phase {
 pub enum Event {
     /// Global shortcut or "Record" tray item.
     Hotkey,
+    /// Record the last confirmed crop again, after checking its display.
+    RecordAgain(Target),
+    /// Explicitly open a recording, including one from the tray.
+    Preview(PathBuf),
     SelectionConfirmed {
         id: SessionId,
         target: Target,
@@ -59,6 +63,9 @@ pub enum Event {
     Finished {
         id: SessionId,
         path: PathBuf,
+    },
+    SavedSilently {
+        id: SessionId,
     },
     FinishFailed {
         id: SessionId,
@@ -116,6 +123,13 @@ impl Default for Session {
 }
 
 impl Session {
+    pub fn available(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Idle | Phase::Done { .. } | Phase::Error { .. }
+        )
+    }
+
     pub fn current_id(&self) -> Option<SessionId> {
         match &self.phase {
             Phase::Selecting { id }
@@ -131,6 +145,28 @@ impl Session {
         use Effect as E;
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         let (next, effects) = match (phase, event) {
+            (
+                Phase::Idle | Phase::Done { .. } | Phase::Error { .. },
+                Event::RecordAgain(target),
+            ) => {
+                let id = SessionId(self.next_id);
+                self.next_id += 1;
+                (
+                    Phase::Starting { id, target },
+                    vec![E::HideResult, E::StartCapture { id, target }],
+                )
+            }
+            (Phase::Idle | Phase::Done { .. } | Phase::Error { .. }, Event::Preview(path)) => {
+                let id = SessionId(self.next_id);
+                self.next_id += 1;
+                (
+                    Phase::Done {
+                        id,
+                        path: path.clone(),
+                    },
+                    vec![E::ShowResult { path }],
+                )
+            }
             // Start a new session (from idle, result, or error).
             (Phase::Idle | Phase::Done { .. } | Phase::Error { .. }, Event::Hotkey) => {
                 let id = SessionId(self.next_id);
@@ -198,6 +234,9 @@ impl Session {
                     ],
                 )
             }
+            (Phase::Finishing { id }, Event::SavedSilently { id: got }) if got == id => {
+                (Phase::Idle, vec![])
+            }
             (Phase::Finishing { id }, Event::Finished { id: got, path }) if got == id => (
                 Phase::Done {
                     id,
@@ -255,6 +294,35 @@ mod tests {
         });
         s.step(Event::CaptureStarted { id });
         (s, id)
+    }
+
+    #[test]
+    fn replay_and_history_cannot_interrupt_a_recording_or_reuse_its_callbacks() {
+        let (mut s, id) = started();
+        let path = PathBuf::from("recent.gif");
+        for event in [Event::RecordAgain(target()), Event::Preview(path.clone())] {
+            assert!(s.step(event).is_empty());
+        }
+        s.step(Event::Hotkey);
+        s.step(Event::SavedSilently { id });
+        assert_eq!(s.phase, Phase::Idle);
+        s.step(Event::Preview(path.clone()));
+        assert!(matches!(s.phase, Phase::Done { path: ref p, .. } if p == &path));
+        let effects = s.step(Event::RecordAgain(target()));
+        let next = s.current_id().unwrap();
+        assert_ne!(next, id);
+        assert_eq!(
+            effects,
+            vec![
+                Effect::HideResult,
+                Effect::StartCapture {
+                    id: next,
+                    target: target()
+                }
+            ]
+        );
+        assert!(s.step(Event::SavedSilently { id }).is_empty());
+        assert!(matches!(s.phase, Phase::Starting { id: cur, .. } if cur == next));
     }
 
     #[test]

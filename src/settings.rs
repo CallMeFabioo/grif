@@ -4,6 +4,17 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// What to do after a recording is safely on disk. Manual preview and export
+/// actions never replace the clipboard automatically.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterSave {
+    #[default]
+    Preview,
+    CopyAndPreview,
+    CopyOnly,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -11,6 +22,7 @@ pub struct Settings {
     pub shortcut: String,
     pub fps: u32,
     pub cursor: bool,
+    pub after_save: AfterSave,
     pub output_dir: PathBuf,
     pub max_duration_secs: u32,
     pub max_width: u32,
@@ -27,6 +39,7 @@ impl Default for Settings {
             shortcut: "ctrl+alt+g".into(),
             fps: 15,
             cursor: true,
+            after_save: AfterSave::Preview,
             output_dir: default_output_dir(),
             max_duration_secs: 60,
             max_width: 1920,
@@ -171,6 +184,7 @@ mod tests {
         assert!(p.exists());
         let mut changed = s.clone();
         changed.fps = 10;
+        changed.after_save = AfterSave::CopyOnly;
         changed.shortcut = "ctrl+shift+f9".into();
         changed.output_dir = p.parent().unwrap().join("gifs");
         changed.max_duration_secs = 120;
@@ -185,6 +199,7 @@ mod tests {
                 "shortcut": "ctrl+shift+f9",
                 "fps": 10,
                 "cursor": true,
+                "after_save": "copy_only",
                 "output_dir": changed.output_dir,
                 "max_duration_secs": 120,
                 "max_width": 1280,

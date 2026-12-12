@@ -8,6 +8,8 @@ pub mod capture;
 pub mod cli;
 pub mod controller;
 pub mod encoder;
+#[cfg(windows)]
+pub mod file_actions;
 pub mod geometry;
 pub mod icon;
 pub mod net;
@@ -15,6 +17,8 @@ pub mod output;
 pub mod pipeline;
 #[cfg(windows)]
 pub mod platform;
+#[cfg(windows)]
+mod recent;
 pub mod session;
 pub mod settings;
 pub mod timeline;

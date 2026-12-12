@@ -16,6 +16,8 @@ use std::time::Duration;
 pub const MAX_PX: (u32, u32) = (640, 360);
 /// Maximum memory for the reduced frames.
 pub const BUDGET: usize = 48 << 20;
+// A file reopened from history may have changed since Grif wrote it.
+const MAX_CANVAS: u32 = 7680 * 4320;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GifInfo {
@@ -91,10 +93,14 @@ pub fn decode(
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut opts = gif::DecodeOptions::new();
     opts.set_color_output(gif::ColorOutput::RGBA);
+    opts.check_frame_consistency(true);
     let mut dec = opts
         .read_info(BufReader::new(file))
         .map_err(|e| e.to_string())?;
     let (w, h) = (u32::from(dec.width()), u32::from(dec.height()));
+    if w == 0 || h == 0 || w * h > MAX_CANVAS {
+        return Err("Invalid or oversized GIF canvas".into());
+    }
     let (ow, oh) = fit(w, h, max);
     let per_frame = (ow * oh * 4) as usize;
     let cap = (budget / per_frame.max(1)).max(1);
@@ -121,7 +127,7 @@ pub fn decode(
             }
         }
         let delay = u32::from(frame.delay).max(1);
-        total_cs += delay;
+        total_cs = total_cs.checked_add(delay).ok_or("GIF is too long")?;
         let small = downscale(&canvas, w, h, ow, oh);
         if count == 0 {
             first(ow, oh, &small);

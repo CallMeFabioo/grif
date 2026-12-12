@@ -17,9 +17,14 @@ use rune_kit::{
 
 use super::kit::{self, page, section, setting_row};
 
-use crate::settings::Settings;
+use crate::settings::{AfterSave, Settings};
+const AFTER_SAVE: [AfterSave; 3] = [
+    AfterSave::Preview,
+    AfterSave::CopyAndPreview,
+    AfterSave::CopyOnly,
+];
 
-pub const SIZE: (f32, f32) = (620.0, 640.0);
+pub const SIZE: (f32, f32) = (620.0, 464.0);
 
 pub const FPS: [u32; 4] = [10, 15, 20, 30];
 pub const MAX_SECS: [u32; 4] = [30, 60, 120, 300];
@@ -51,6 +56,7 @@ impl Autostart for NoAutostart {
 }
 
 pub struct SettingsUi {
+    pub tab: usize,
     pub settings: Settings,
     pub recorder: ShortcutRecorderState,
     pub register: Register,
@@ -69,6 +75,7 @@ impl SettingsUi {
     pub fn new(settings: Settings, register: Register, save: Save) -> Self {
         let recorder = ShortcutRecorderState::new(settings.shortcut.parse().ok());
         Self {
+            tab: 0,
             settings,
             recorder,
             register,
@@ -176,6 +183,15 @@ pub fn shorten(path: &str, max: usize) -> String {
 
 pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
     let k = kit::kit(cx.system_dark());
+    let tabs = SegmentedControl::new(&["Recording", "Files & system"], Some(s.tab))
+        .label("Settings category")
+        .width(Some(300.0))
+        .on_pick(|s: &mut SettingsUi, i: usize, _: &mut Tx| s.tab = i)
+        .build(k);
+    let root = page(k, "Settings").child(el().key("tabs").mx(kit::ROW_PX).child(tabs));
+    if s.tab == 1 {
+        return files_and_system(s, k, root);
+    }
     let recorder = ShortcutRecorder::new("shortcut", &s.recorder, |s: &mut SettingsUi| {
         &mut s.recorder
     })
@@ -204,6 +220,55 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
         .hide_label()
         .on_toggle(|s: &mut SettingsUi| s.set_cursor(!s.settings.cursor))
         .build(k);
+    root.child(section(
+        k,
+        "recording",
+        "Recording",
+        vec![
+            setting_row(
+                k,
+                "row-shortcut",
+                "Shortcut",
+                Some("Select a region or stop and save"),
+                recorder,
+            ),
+            setting_row(
+                k,
+                "row-fps",
+                "Frames per second",
+                Some("More frames give smoother motion and larger files"),
+                el().key("fps").child(fps),
+            ),
+            setting_row(
+                k,
+                "row-cursor",
+                "Show cursor",
+                None,
+                el().key("cursor").child(cursor),
+            ),
+            setting_row(
+                k,
+                "row-max",
+                "Maximum duration",
+                Some("Recording stops automatically at the limit"),
+                el().key("max").child(max),
+            ),
+        ],
+    ))
+}
+
+fn files_and_system(s: &SettingsUi, k: &rune_kit::Kit, root: El) -> El {
+    let after_save = SegmentedControl::new(
+        &["Preview", "Copy + preview", "Copy only"],
+        AFTER_SAVE.iter().position(|&v| v == s.settings.after_save),
+    )
+    .label("After saving a recording")
+    .width(Some(318.0))
+    .on_pick(|s: &mut SettingsUi, i: usize, _: &mut Tx| {
+        s.settings.after_save = AFTER_SAVE[i];
+        s.commit();
+    })
+    .build(k);
     let change = Button::new("Change…")
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Small)
@@ -236,47 +301,19 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
         .as_deref()
         .unwrap_or("Grif waits in the tray after you sign in");
 
-    page(k, "Settings")
-        .child(section(
-            k,
-            "recording",
-            "Recording",
-            vec![
-                setting_row(
-                    k,
-                    "row-shortcut",
-                    "Shortcut",
-                    Some("Opens the selector; stops recording and saves the GIF"),
-                    recorder,
-                ),
-                setting_row(
-                    k,
-                    "row-fps",
-                    "Frames per second",
-                    Some("More frames: smoother motion, larger file"),
-                    el().key("fps").child(fps),
-                ),
-                setting_row(
-                    k,
-                    "row-cursor",
-                    "Show cursor",
-                    None,
-                    el().key("cursor").child(cursor),
-                ),
-                setting_row(
-                    k,
-                    "row-max",
-                    "Maximum duration",
-                    Some("Recording stops automatically at the limit"),
-                    el().key("max").child(max),
-                ),
-            ],
-        ))
-        .child(section(
-            k,
-            "files",
-            "Files",
-            vec![setting_row(
+    root.child(section(
+        k,
+        "files",
+        "Files",
+        vec![
+            setting_row(
+                k,
+                "row-after-save",
+                "After saving",
+                Some("Copy only skips the preview"),
+                el().key("after-save").child(after_save),
+            ),
+            setting_row(
                 k,
                 "row-output-folder",
                 "GIF folder",
@@ -286,29 +323,30 @@ pub fn view(s: &SettingsUi, cx: &mut Cx<SettingsUi>) -> El {
                     .center_y()
                     .child(el().key("change-output-folder").child(change))
                     .child(el().key("open-output-folder").child(open)),
-            )],
-        ))
-        .child(section(
-            k,
-            "system",
-            "System",
-            vec![
-                setting_row(
-                    k,
-                    "row-autostart",
-                    "Start with Windows",
-                    Some(autostart_note),
-                    el().key("autostart").child(autostart),
-                ),
-                setting_row(
-                    k,
-                    "row-updates",
-                    "Check for updates",
-                    Some("Asks GitHub for a newer release every few hours"),
-                    el().key("updates").child(updates),
-                ),
-            ],
-        ))
+            ),
+        ],
+    ))
+    .child(section(
+        k,
+        "system",
+        "System",
+        vec![
+            setting_row(
+                k,
+                "row-autostart",
+                "Start with Windows",
+                Some(autostart_note),
+                el().key("autostart").child(autostart),
+            ),
+            setting_row(
+                k,
+                "row-updates",
+                "Check for updates",
+                Some("Asks GitHub for a newer release every few hours"),
+                el().key("updates").child(updates),
+            ),
+        ],
+    ))
 }
 
 #[cfg(test)]
@@ -389,12 +427,13 @@ mod tests {
 
     #[test]
     fn every_row_fits_in_the_window() {
-        let (rt, _, _) = setup(false);
+        let (mut rt, _, _) = setup(false);
         for key in [
             "row-shortcut",
             "row-fps",
             "row-cursor",
             "row-max",
+            "row-after-save",
             "row-output-folder",
             "change-output-folder",
             "open-output-folder",
@@ -403,6 +442,9 @@ mod tests {
             "row-updates",
             "updates",
         ] {
+            if key == "row-after-save" {
+                press(&mut rt, "tabs/segment1");
+            }
             let ([x, y, w, h], _) = rt.presented(key).unwrap_or_else(|| panic!("no {key}"));
             assert!(
                 x >= 0.0 && y >= 0.0 && x + w <= SIZE.0 && y + h <= SIZE.1,
@@ -413,8 +455,22 @@ mod tests {
     }
 
     #[test]
+    fn copy_only_is_an_explicit_choice_and_survives_navigation() {
+        let (mut rt, saved, _) = setup(false);
+        press(&mut rt, "tabs/segment1");
+        press(&mut rt, "after-save/segment2");
+        press(&mut rt, "tabs/segment0");
+        press(&mut rt, "cursor");
+        assert_eq!(
+            saved.lock().unwrap().last().unwrap().after_save,
+            AfterSave::CopyOnly
+        );
+    }
+
+    #[test]
     fn changing_the_folder_asks_for_a_folder_and_saves_it() {
         let (mut rt, saved, _) = setup(false);
+        press(&mut rt, "tabs/segment1");
         press(&mut rt, "change-output-folder");
         let (kind, options) = rt.file_dialog().expect("a folder dialog");
         assert_eq!(kind, FileDialogKind::Folder);
@@ -460,6 +516,7 @@ mod tests {
         let fake = Rc::new(FakeAutostart::default());
         fake.on.set(true);
         let (mut rt, saved, _) = setup_with(false, Some(fake.clone()));
+        press(&mut rt, "tabs/segment1");
         assert!(
             rt.state.start_with_windows,
             "it starts from the current value"
@@ -482,6 +539,7 @@ mod tests {
             ..Default::default()
         });
         let (mut rt, _, _) = setup_with(false, Some(fake));
+        press(&mut rt, "tabs/segment1");
         press(&mut rt, "autostart");
         assert!(!rt.state.start_with_windows);
         assert_eq!(rt.state.autostart_error.as_deref(), Some("access denied"));
@@ -513,6 +571,7 @@ mod tests {
     #[test]
     fn checking_for_updates_can_be_turned_off_and_on() {
         let (mut rt, saved, _) = setup(false);
+        press(&mut rt, "tabs/segment1");
         assert!(rt.state.settings.check_for_updates, "on by default");
         press(&mut rt, "updates");
         assert!(!saved.lock().unwrap().last().unwrap().check_for_updates);

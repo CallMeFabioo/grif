@@ -7,6 +7,14 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Record the same region again from the preview or the tray. Grif checks the display before starting.
+- Open the last five GIFs from the tray and clear the list without deleting the files.
+- Drag a GIF out of its preview, copy its path, rename it or move it to the Recycle Bin.
+- Choose **Preview**, **Copy + preview** or **Copy only** after saving. If automatic copying
+  fails, the preview still opens with the saved file.
+
 ## [0.1.5] - 2026-12-11
 
 ### Added
