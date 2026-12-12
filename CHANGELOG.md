@@ -7,6 +7,8 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
 ### Added
 
 - Open **Edit** in the preview to trim a range, change playback speed, set a play count,
