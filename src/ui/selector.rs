@@ -274,11 +274,17 @@ mod tests {
             r#gen::i32_range(-4320..=4320),
             r#gen::u32_range(4..=8),
         ));
+        // The real selector has one long-lived Rune runtime. Reset the session,
+        // but avoid rebuilding the font system in every trial.
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut rt = runtime(events.clone(), 1.5);
+        let initial = rt.state.monitor;
         property(
             (display, r#gen::u32_range(20..=500)),
             |_cx, ((x, y, dpi), w)| {
-                let events = Arc::new(Mutex::new(Vec::new()));
-                let mut rt = runtime(events.clone(), 1.5);
+                events.lock().unwrap().clear();
+                rt.state.reset(SessionId(9), 77, initial, (1920, 1200));
+                rt.frame(0.0);
                 rt.pointer_down(30.0, 40.0);
                 rt.pointer_move(80.0, 90.0);
                 rt.frame(1.0 / 60.0);
