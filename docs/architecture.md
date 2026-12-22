@@ -161,10 +161,12 @@ Startup removes orphaned `.grif-*.gif.part` files in the configured GIF folder. 
 files are never overwritten.
 
 The preview caches at most 48 MiB of reduced frames and preserves their combined delays.
-Scrubbing a coalesced preview decodes the precise source composition on the worker. The
-editor uses source centiseconds and writes a new GIF or PNG. Optimization tries up to eight
-profiles with an output byte limit, then checks the file size before publication. Closing the
-preview cancels pending work and prevents a late response from updating the next result.
+While loading, it re-averages only the preview pixels whose source area changed since the last
+cached frame, including changes made by frame disposal. Scrubbing a coalesced preview decodes
+the precise source composition on the worker. The editor uses source centiseconds and writes a
+new GIF or PNG. Optimization tries up to eight profiles with an output byte limit, then checks
+the file size before publication. Closing the preview cancels pending work and prevents a late
+response from updating the next result.
 
 ## UI and capture exclusion
 
