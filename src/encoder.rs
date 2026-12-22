@@ -13,6 +13,7 @@ use std::thread::{self, JoinHandle};
 use crate::timeline::Timed;
 
 mod delta;
+mod palette;
 
 /// Owned opaque RGBA pixels (already cropped), without stride.
 #[derive(Clone, Debug, PartialEq, Eq)]

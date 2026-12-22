@@ -9,6 +9,7 @@ components, whose licenses are reproduced in their source distributions:
 | Inter | SIL Open Font License 1.1 | https://github.com/rsms/inter |
 | IBM Plex Mono | SIL Open Font License 1.1 | https://github.com/IBM/plex |
 | gif | MIT OR Apache-2.0 | https://github.com/image-rs/image-gif |
+| color_quant | MIT | https://github.com/image-rs/color_quant |
 | windows-capture | MIT | https://github.com/NiiightmareXD/windows-capture |
 | rfd (folder dialog, through Rune) | MIT | https://github.com/PolyMeilex/rfd |
 | windows | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |

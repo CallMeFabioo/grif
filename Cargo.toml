@@ -7,6 +7,8 @@ publish = false
 
 [dependencies]
 gif = "0.14.2"
+# The quantizer gif uses, called directly by the encoder (src/encoder/palette.rs).
+color_quant = "1.1.0"
 png = "0.18"
 # Rune and rune-kit pinned to the same `dev` revision (see FINDINGS.md, section 13).
 rune = { git = "https://github.com/anomalyco/rune", rev = "29aacb688883a9712bc27175bdafd99fc6edb421", default-features = false, features = ["embedded-fonts", "native-file-dialog"] }

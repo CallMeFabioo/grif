@@ -94,7 +94,7 @@ fn changes(stride: usize, old: &[Pixel], new: &[Pixel]) -> Option<Rect> {
 }
 
 fn quantize(width: u16, height: u16, pixels: &mut [u8], speed: i32) -> gif::Frame<'static> {
-    let mut f = gif::Frame::from_rgba_speed(width, height, pixels, speed);
+    let mut f = super::palette::from_rgba(width, height, pixels, speed);
     let palette = f.palette.as_mut().unwrap();
     if palette.len() == 256 * 3 {
         // For fixed indices, the rounded mean minimizes squared RGB error.
