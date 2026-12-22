@@ -7,6 +7,8 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-21
+
 ### Changed
 
 - Recordings keep closer to the chosen frame rate when much of the region changes, such as while
