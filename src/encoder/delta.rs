@@ -6,17 +6,13 @@ type Pixel = [u8; 4];
 pub(super) fn encode(
     width: u16,
     height: u16,
-    current: &mut [u8],
-    previous: Option<Vec<u8>>,
+    current: &[u8],
+    previous: Option<&[u8]>,
     speed: i32,
 ) -> gif::Frame<'static> {
-    // The desktop is opaque. Only the encoder may introduce transparency.
-    for px in current.as_chunks_mut::<4>().0 {
-        px[3] = 255;
-    }
-    if let Some(mut previous) = previous {
+    if let Some(previous) = previous {
         let stride = usize::from(width);
-        let old = previous.as_chunks_mut::<4>().0;
+        let old = previous.as_chunks::<4>().0;
         let new = current.as_chunks::<4>().0;
         let Some(rect) = changes(stride, old, new) else {
             // Coalescing can take us back to the last encoded image. Preserve
@@ -24,17 +20,20 @@ pub(super) fn encode(
             return gif::Frame::from_palette_pixels(1, 1, [0], [0, 0, 0], Some(0));
         };
 
-        // Pack into the old frame, always writing at or behind the read
-        // position. Transparent holes keep static text and gradients stable.
-        let mut len = 0;
+        // Pack the changed rectangle. Transparent holes keep static text and
+        // gradients stable.
+        let mut packed: Vec<Pixel> =
+            Vec::with_capacity((rect.right - rect.left) * (rect.bottom - rect.top));
         for y in rect.top..rect.bottom {
-            for x in rect.left..rect.right {
-                let i = y * stride + x;
-                old[len] = if old[i] == new[i] { [0; 4] } else { new[i] };
-                len += 1;
-            }
+            let row = y * stride + rect.left..y * stride + rect.right;
+            packed.extend(
+                old[row.clone()]
+                    .iter()
+                    .zip(&new[row])
+                    .map(|(old, &new)| if *old == new { [0; 4] } else { new }),
+            );
         }
-        let pixels = &mut previous[..len * 4];
+        let pixels = packed.as_flattened_mut();
         let mut patch = quantize(
             (rect.right - rect.left) as u16,
             (rect.bottom - rect.top) as u16,
@@ -57,7 +56,8 @@ pub(super) fn encode(
         }
     }
     // A complete, opaque first image also clears the final image on repeat.
-    quantize(width, height, current, speed)
+    // `current` stays untouched: the next frame is compared with it.
+    quantize(width, height, &mut current.to_vec(), speed)
 }
 
 struct Rect {

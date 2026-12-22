@@ -1,13 +1,18 @@
-//! GIF encoding in a dedicated worker, fed by a bounded queue.
+//! GIF encoding on a few worker threads, fed by a bounded queue.
 //!
-//! The queue capacity is computed from the byte budget: there are never more
-//! than `budget` bytes of RGBA frames waiting to be encoded.
+//! The queue capacity is computed from the byte budget, and frames being encoded count
+//! against it.
+//!
+//! A frame's patch depends only on the source frame before it, so identical workers take
+//! frames in turn, encode them in parallel and write them back in order. The file is the
+//! same, byte for byte, with any number of workers.
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::{BufWriter, ErrorKind, Write};
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use crate::timeline::Timed;
@@ -32,6 +37,21 @@ impl RgbaFrame {
 /// Queue capacity in frames: fits the budget, between 1 and `max_frames`.
 pub fn queue_capacity(frame_bytes: usize, budget: usize, max_frames: usize) -> usize {
     (budget / frame_bytes.max(1)).clamp(1, max_frames.max(1))
+}
+
+/// Threads that encode. Each one takes a slot of the queue's `capacity`, so the queue holds
+/// `workers - 1` frames less. On top of that, every worker can keep the previous source frame,
+/// a scratch copy of the changed rectangle (with the quantizer's working data) and its
+/// compressed patch, which is why there are at most four.
+fn worker_count(capacity: usize) -> usize {
+    let cores = thread::available_parallelism().map_or(1, |n| n.get());
+    (cores / 2).min(4).min(capacity).max(1)
+}
+
+const PANICKED: &str = "the GIF encoder panicked";
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +83,23 @@ impl EncoderWorker {
         speed: i32,
         gate: Option<Arc<Gate>>,
     ) -> Self {
-        let (tx, rx) = mpsc::sync_channel(capacity);
+        // A gate steps one frame at a time.
+        let workers = if gate.is_some() {
+            1
+        } else {
+            worker_count(capacity)
+        };
+        let config = Config {
+            width,
+            height,
+            speed,
+            workers,
+        };
+        Self::start(file, config, capacity, gate)
+    }
+
+    fn start(file: File, config: Config, capacity: usize, gate: Option<Arc<Gate>>) -> Self {
+        let (tx, rx) = mpsc::sync_channel(capacity.saturating_sub(config.workers - 1));
         let worker_gate = gate.clone();
         let written = Arc::new(AtomicU64::new(0));
         let progress = written.clone();
@@ -71,15 +107,7 @@ impl EncoderWorker {
             .name("grif-encoder".into())
             .spawn(move || {
                 let _exit = worker_gate.as_deref().map(GateExit);
-                encode(
-                    rx,
-                    file,
-                    width,
-                    height,
-                    speed,
-                    worker_gate.as_deref(),
-                    &progress,
-                )
+                encode(rx, file, config, worker_gate.as_deref(), &progress)
             })
             .expect("create encoder thread");
         Self {
@@ -101,9 +129,7 @@ impl EncoderWorker {
     pub fn finish(self) -> Result<EncodeStats, String> {
         self.open_gate();
         drop(self.tx);
-        self.handle
-            .join()
-            .map_err(|_| "the GIF encoder panicked".to_string())?
+        self.handle.join().map_err(|_| PANICKED.to_string())?
     }
 }
 
@@ -144,8 +170,8 @@ impl Gate {
         Arc::default()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        lock(&self.state)
     }
 
     /// Lets the worker take one frame and waits until it has encoded it, found the queue empty,
@@ -220,11 +246,20 @@ impl Drop for GateExit<'_> {
 struct Metered {
     output: BufWriter<File>,
     bytes: u64,
+    /// Discard everything from now on. `gif::Encoder` writes its trailer when dropped and
+    /// panics if that fails, which would hide the error that made us drop it.
+    broken: bool,
 }
 
 impl Write for Metered {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.output.write(buf)?;
+        if self.broken {
+            return Ok(buf.len());
+        }
+        let n = self
+            .output
+            .write(buf)
+            .inspect_err(|e| self.broken = e.kind() != ErrorKind::Interrupted)?;
         self.bytes += n as u64;
         Ok(n)
     }
@@ -233,72 +268,251 @@ impl Write for Metered {
     }
 }
 
-fn encode(
-    rx: Receiver<Timed<RgbaFrame>>,
-    file: File,
+#[derive(Clone, Copy)]
+struct Config {
     width: u32,
     height: u32,
     speed: i32,
+    workers: usize,
+}
+
+/// What the workers share. No thread holds both locks at once.
+struct Shared<'a> {
+    input: Mutex<Input>,
+    output: Mutex<Output>,
+    /// Signalled when `output` advances or fails.
+    turn: Condvar,
+    /// Set under the `output` lock: no more frames will be written.
+    failed: AtomicBool,
+    width: u16,
+    height: u16,
+    speed: i32,
+    gate: Option<&'a Gate>,
+    written: &'a AtomicU64,
+}
+
+struct Input {
+    /// `None` once no more frames may be taken, so that senders see the disconnection.
+    rx: Option<Receiver<Timed<RgbaFrame>>>,
+    /// Sequence number of the next frame taken.
+    seq: u64,
+    previous: Option<Arc<Vec<u8>>>,
+}
+
+struct Output {
+    gif: gif::Encoder<Metered>,
+    /// Sequence number of the next frame to write.
+    seq: u64,
+    stats: EncodeStats,
+    /// The first error in frame order.
+    error: Option<String>,
+}
+
+/// A validated frame and the one it is compared with.
+struct Source {
+    current: Arc<Vec<u8>>,
+    previous: Option<Arc<Vec<u8>>>,
+    delay_cs: u16,
+}
+
+fn write_error(e: gif::EncodingError) -> String {
+    format!("error writing GIF: {e}")
+}
+
+/// Turns a panic into an error, so that it takes its turn like any other frame.
+fn caught<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    panic::catch_unwind(AssertUnwindSafe(work)).map_err(|_| PANICKED.to_string())
+}
+
+impl Shared<'_> {
+    fn work(&self) {
+        while let Some((seq, source)) = self.take() {
+            let patch = source.and_then(|source| caught(move || self.patch(source)));
+            if !self.commit(seq, patch) {
+                break;
+            }
+        }
+        if self.failed.load(Ordering::Acquire) {
+            // Waits for a worker that is receiving, at most until the next frame arrives.
+            lock(&self.input).rx = None;
+        }
+    }
+
+    /// The next frame and its place in the file. An invalid frame gets a place too, so the
+    /// frames before it are written first.
+    fn take(&self) -> Option<(u64, Result<Source, String>)> {
+        let mut input = lock(&self.input);
+        let rx = input.rx.as_ref()?;
+        let received = match self.gate {
+            None => rx.recv().ok(),
+            Some(g) => g.next(rx),
+        };
+        if self.failed.load(Ordering::Acquire) {
+            input.rx = None;
+            return None;
+        }
+        let Timed {
+            mut frame,
+            delay_cs,
+            ..
+        } = received?;
+        let seq = input.seq;
+        input.seq += 1;
+        let (width, height) = (u32::from(self.width), u32::from(self.height));
+        let invalid = if frame.width != width || frame.height != height {
+            Some(format!(
+                "frame {}×{} differs from GIF {width}×{height}",
+                frame.width, frame.height
+            ))
+        } else if frame.data.len() != width as usize * height as usize * 4 {
+            Some("incorrect RGBA frame length".into())
+        } else {
+            None
+        };
+        if let Some(error) = invalid {
+            input.rx = None;
+            return Some((seq, Err(error)));
+        }
+        // The desktop is opaque. Only the encoder may introduce transparency.
+        for px in frame.data.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
+        let current = Arc::new(frame.data);
+        let previous = input.previous.replace(current.clone());
+        Some((
+            seq,
+            Ok(Source {
+                current,
+                previous,
+                delay_cs,
+            }),
+        ))
+    }
+
+    /// Quantizes and compresses one frame, without holding any lock.
+    fn patch(&self, source: Source) -> gif::Frame<'static> {
+        let previous = source.previous.as_ref().map(|p| p.as_slice());
+        let mut f = delta::encode(
+            self.width,
+            self.height,
+            &source.current,
+            previous,
+            self.speed,
+        );
+        f.delay = source.delay_cs;
+        f.dispose = gif::DisposalMethod::Keep;
+        f.make_lzw_pre_encoded();
+        f
+    }
+
+    /// Writes frame `seq` after every earlier one. False once the recording has failed.
+    fn commit(&self, seq: u64, patch: Result<gif::Frame<'static>, String>) -> bool {
+        let mut out = lock(&self.output);
+        loop {
+            if self.failed.load(Ordering::Acquire) {
+                return false;
+            }
+            if out.seq == seq {
+                break;
+            }
+            out = self.turn.wait(out).unwrap_or_else(PoisonError::into_inner);
+        }
+        let written = patch.and_then(|f| {
+            caught(|| out.gif.write_lzw_pre_encoded_frame(&f))?.map_err(write_error)?;
+            Ok(f.delay)
+        });
+        let ok = written.is_ok();
+        match written {
+            Ok(delay_cs) => {
+                self.written
+                    .store(out.gif.get_ref().bytes, Ordering::Relaxed);
+                out.seq += 1;
+                out.stats.frames += 1;
+                out.stats.total_cs += u64::from(delay_cs);
+                if let Some(g) = self.gate {
+                    g.report(Step::Encoded);
+                }
+            }
+            Err(error) => {
+                out.error = Some(error);
+                self.failed.store(true, Ordering::Release);
+            }
+        }
+        self.turn.notify_all();
+        ok
+    }
+}
+
+fn encode(
+    rx: Receiver<Timed<RgbaFrame>>,
+    file: File,
+    config: Config,
     gate: Option<&Gate>,
     written: &AtomicU64,
 ) -> Result<EncodeStats, String> {
     let (w, h) = (
-        u16::try_from(width).map_err(|_| "width exceeds the GIF limit")?,
-        u16::try_from(height).map_err(|_| "height exceeds the GIF limit")?,
+        u16::try_from(config.width).map_err(|_| "width exceeds the GIF limit")?,
+        u16::try_from(config.height).map_err(|_| "height exceeds the GIF limit")?,
     );
     if w == 0 || h == 0 {
         return Err("empty GIF dimensions".into());
     }
-    let frame_bytes = usize::from(w) * usize::from(h) * 4;
-    let err = |e: gif::EncodingError| format!("error writing GIF: {e}");
     let mut enc = gif::Encoder::new(
         Metered {
             output: BufWriter::new(file),
             bytes: 0,
+            broken: false,
         },
         w,
         h,
         &[],
     )
-    .map_err(err)?;
-    enc.set_repeat(gif::Repeat::Infinite).map_err(err)?;
-    let mut stats = EncodeStats::default();
-    let mut previous = None;
-    let next = || match gate {
-        None => rx.recv().ok(),
-        Some(g) => g.next(&rx),
+    .map_err(write_error)?;
+    enc.set_repeat(gif::Repeat::Infinite).map_err(write_error)?;
+    let shared = Shared {
+        input: Mutex::new(Input {
+            rx: Some(rx),
+            seq: 0,
+            previous: None,
+        }),
+        output: Mutex::new(Output {
+            gif: enc,
+            seq: 0,
+            stats: EncodeStats::default(),
+            error: None,
+        }),
+        turn: Condvar::new(),
+        failed: AtomicBool::new(false),
+        width: w,
+        height: h,
+        speed: config.speed.clamp(1, 30),
+        gate,
+        written,
     };
-    while let Some(Timed {
-        mut frame,
-        delay_cs,
+    thread::scope(|scope| {
+        for _ in 1..config.workers {
+            // A helper that can't start only costs speed: this thread encodes too.
+            let _ = thread::Builder::new()
+                .name("grif-encoder".into())
+                .spawn_scoped(scope, || shared.work());
+        }
+        shared.work();
+    });
+    let Output {
+        mut gif,
+        stats,
+        error,
         ..
-    }) = next()
-    {
-        if frame.width != width || frame.height != height {
-            return Err(format!(
-                "frame {}×{} differs from GIF {width}×{height}",
-                frame.width, frame.height
-            ));
-        }
-        if frame.data.len() != frame_bytes {
-            return Err("incorrect RGBA frame length".into());
-        }
-        let mut f = delta::encode(w, h, &mut frame.data, previous.take(), speed.clamp(1, 30));
-        f.delay = delay_cs;
-        f.dispose = gif::DisposalMethod::Keep;
-        enc.write_frame(&f).map_err(err)?;
-        written.store(enc.get_ref().bytes, Ordering::Relaxed);
-        previous = Some(frame.data);
-        stats.frames += 1;
-        stats.total_cs += u64::from(delay_cs);
-        if let Some(g) = gate {
-            g.report(Step::Encoded);
-        }
+    } = shared
+        .output
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    let error = error.or_else(|| (stats.frames == 0).then(|| "no frames were captured".into()));
+    if let Some(error) = error {
+        gif.get_mut().broken = true;
+        return Err(error);
     }
-    if stats.frames == 0 {
-        return Err("no frames were captured".into());
-    }
-    let mut out = enc.into_inner().map_err(err)?.output;
+    let mut out = gif.into_inner().map_err(write_error)?.output;
     out.flush().map_err(|e| format!("error saving GIF: {e}"))?;
     let file = out
         .into_inner()
@@ -311,6 +525,7 @@ fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     fn solid(w: u32, h: u32, rgb: [u8; 3]) -> RgbaFrame {
         let data = (0..w * h)
@@ -510,5 +725,121 @@ mod tests {
         });
         assert!(w.finish().is_err());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Frame `n` of a repeating mix: a full change of many colors, a small cursor move and
+    /// an exact repeat, so that workers finish out of order.
+    fn mixed(w: u32, h: u32, n: u32, last: &RgbaFrame) -> RgbaFrame {
+        let mut frame = last.clone();
+        match n % 4 {
+            0 => {
+                for (i, px) in (0..).zip(frame.data.as_chunks_mut::<4>().0) {
+                    let v = (i + n * 977).wrapping_mul(0x9e37_79b9);
+                    *px = [(v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, 0];
+                }
+            }
+            1 | 2 => {
+                let i = ((n * 37 % h) * w + n * 53 % w) as usize * 4;
+                frame.data[i..i + 4].copy_from_slice(&[255, n as u8, 0, 255]);
+            }
+            _ => {}
+        }
+        frame
+    }
+
+    fn start(file: File, size: (u32, u32), workers: usize) -> EncoderWorker {
+        let config = Config {
+            width: size.0,
+            height: size.1,
+            speed: 10,
+            workers,
+        };
+        EncoderWorker::start(file, config, 8, None)
+    }
+
+    /// `finish()`, failing the test instead of hanging it.
+    fn finish_in_time(worker: EncoderWorker) -> Result<EncodeStats, String> {
+        let (done, result) = mpsc::channel();
+        thread::spawn(move || done.send(worker.finish()));
+        result
+            .recv_timeout(Duration::from_secs(60))
+            .expect("finish() hung")
+    }
+
+    #[test]
+    fn several_workers_write_the_same_bytes_as_one() {
+        let record = |workers: usize, unique: u64| {
+            let (temp, file) =
+                crate::output::TempGif::create(&std::env::temp_dir(), unique).unwrap();
+            let worker = start(file, (96, 64), workers);
+            let mut frame = solid(96, 64, [20, 40, 60]);
+            for n in 0..80 {
+                frame = mixed(96, 64, n, &frame);
+                worker
+                    .tx
+                    .send(Timed {
+                        frame: frame.clone(),
+                        start_cs: u64::from(n) * 7,
+                        delay_cs: 2 + n as u16 % 5,
+                    })
+                    .unwrap();
+            }
+            let stats = finish_in_time(worker).unwrap();
+            (stats, std::fs::read(temp.path()).unwrap())
+        };
+        let (stats, bytes) = record(1, 101);
+        assert_eq!(stats.frames, 80);
+        for (workers, unique) in [(2, 102), (4, 103)] {
+            let (s, b) = record(workers, unique);
+            assert_eq!(s, stats);
+            assert!(b == bytes, "{workers} workers wrote a different file");
+        }
+    }
+
+    #[test]
+    fn invalid_frame_mid_stream_fails_with_several_workers() {
+        let (_temp, file) = crate::output::TempGif::create(&std::env::temp_dir(), 104).unwrap();
+        let worker = start(file, (96, 64), 4);
+        let mut frame = solid(96, 64, [20, 40, 60]);
+        for n in 0..40 {
+            frame = mixed(96, 64, n, &frame);
+            let frame = if n == 20 {
+                solid(5, 5, [0, 0, 0])
+            } else {
+                frame.clone()
+            };
+            // Fails once the encoder has dropped the queue.
+            let _ = worker.tx.send(Timed {
+                frame,
+                start_cs: 0,
+                delay_cs: 5,
+            });
+        }
+        let error = finish_in_time(worker).unwrap_err();
+        assert!(error.contains("differs from GIF"), "{error}");
+    }
+
+    #[test]
+    fn write_failure_disconnects_and_fails_with_several_workers() {
+        let (temp, file) = crate::output::TempGif::create(&std::env::temp_dir(), 105).unwrap();
+        drop(file);
+        let worker = start(File::open(temp.path()).unwrap(), (96, 64), 4);
+        let mut frame = solid(96, 64, [20, 40, 60]);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        for n in 0.. {
+            frame = mixed(96, 64, n, &frame);
+            let sent = worker.tx.try_send(Timed {
+                frame: frame.clone(),
+                start_cs: 0,
+                delay_cs: 5,
+            });
+            if let Err(mpsc::TrySendError::Disconnected(_)) = sent {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the queue was never dropped");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let error = finish_in_time(worker).unwrap_err();
+        assert!(error.starts_with("error writing GIF"), "{error}");
     }
 }

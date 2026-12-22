@@ -50,7 +50,7 @@ for publication.
 | [`src/replay.rs`](../src/replay.rs) | Bounded rolling history of self-contained compressed GIF frames |
 | [`src/pipeline.rs`](../src/pipeline.rs) | Timeline, backpressure, encoder ownership, finalization, and publication |
 | [`src/timeline.rs`](../src/timeline.rs) | Timestamped content to GIF centisecond durations |
-| [`src/encoder.rs`](../src/encoder.rs) | Dedicated GIF worker, NeuQuant conversion, and encoding statistics |
+| [`src/encoder.rs`](../src/encoder.rs) | GIF worker threads, NeuQuant conversion, ordered writing, and encoding statistics |
 | [`src/output.rs`](../src/output.rs) | Temporary files, unique names, atomic publication, and orphan cleanup |
 | [`src/settings.rs`](../src/settings.rs) | JSON settings defaults, validation, and atomic save |
 | [`src/update.rs`](../src/update.rs) | Feed parsing, Ed25519 verification, installer hashing, and update outcome notes |
@@ -117,7 +117,8 @@ the monitor, so capture exclusion and cropping are separate concerns.
 
 `Pipeline::push` is non-blocking. It ignores identical pending content and coalesces content when
 the configured frame interval has not elapsed. The queue has an 8-frame ceiling and a 64 MiB RGBA
-byte budget. Capture rejects a single raw crop larger than that budget. If the
+byte budget. Frames held by the encoder threads count against them, apart from the one frame a
+single thread would hold anyway. Capture rejects a single raw crop larger than that budget. If the
 encoder falls behind, the pending timeline retains its start time and the latest content replaces
 older content without shortening the GIF.
 
@@ -126,12 +127,21 @@ pending frame extends to the stop instant. GIF delays are at least 2 centisecond
 delays are not consistently respected by players. Duplicate frames do not create extra GIF frames
 and do not remove their elapsed time.
 
-The encoder runs on `grif-encoder`. It writes a full opaque first frame and compares subsequent
-crops with the last encoded source pixels. The smallest changed rectangle uses transparent
-indices for unchanged pixels and Keep disposal. A transparency collision falls back to a full
-opaque image. A repeated queued image can carry its delay in a transparent 1 × 1 frame. At
-256 colors the encoder refines each palette entry using the mean of its assigned pixels.
-The indicator reads a relaxed atomic byte counter after each encoded frame.
+The encoder runs on up to four threads named `grif-encoder`: half the logical processors, and
+no more than the queue holds. Each thread takes the next frame and keeps its source pixels as the
+reference for the one after it. It then quantizes and LZW-compresses its patch without a lock, and
+waits for its turn to write. A patch depends only on two source frames, so the file is the same,
+byte for byte, with any number of threads. Besides its queued frame, each thread can hold the
+previous source frame, a copy of the changed rectangle with the quantizer's working data, and
+its compressed patch. An error or a panic is reported for the first frame, in order, that failed.
+The queue is then dropped, at the latest when the next frame arrives.
+
+The encoder writes a full opaque first frame and compares each subsequent crop with the source
+pixels of the one before it. The smallest changed rectangle uses transparent indices for
+unchanged pixels and Keep disposal. A transparency collision falls back to a full opaque image.
+A repeated queued image can carry its delay in a transparent 1 × 1 frame. At 256 colors the
+encoder refines each palette entry using the mean of its assigned pixels. The indicator reads a
+relaxed atomic byte counter, updated after each written frame.
 
 Replay keeps an independent LZW-compressed history of up to 64 MiB, alongside its bounded
 RGBA queue, pending crop and working buffers. The worker trims on active time even during
