@@ -7,6 +7,13 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Recordings keep closer to the chosen frame rate when much of the region changes, such as while
+  scrolling or playing a video. Grif now encodes frames on up to four processor threads.
+- Large recordings finish saving sooner after you stop.
+- The preview loads faster when only a small part of the screen changes.
+
 ## [0.6.0] - 2026-12-12
 
 ### Added
