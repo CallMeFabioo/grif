@@ -1,0 +1,281 @@
+//! GIF encoding in Blood: a delta encoder over `gif_writer`.
+//!
+//! A frame's patch depends only on the source frame before it, so the file is the same with
+//! any number of workers. This module holds the sequential core (rect detection, packing,
+//! quantization and frame writing); the bounded worker queue builds on it.
+namespace grif
+
+/// Changed bounding box of one frame against the previous one, in pixels.
+@derive(Copy, Eq, std.Show)
+pub struct DeltaRect {
+    pub left: u64
+    pub top: u64
+    pub right: u64
+    pub bottom: u64
+}
+
+/// Statistics of a written animation.
+@derive(Copy, Eq, std.Show)
+pub struct EncodeStats {
+    pub frames: u64
+    pub total_cs: u64
+}
+
+priv fn pixel_eq(a: [u8], b: [u8], row: u64, x: u64) -> bool {
+    let at = (row + x) * 4u64
+    a[at] == b[at] && a[at + 1u64] == b[at + 1u64] && a[at + 2u64] == b[at + 2u64] && a[at + 3u64] == b[at + 3u64]
+}
+
+/// Bounding box of every changed pixel, or `None` when the frames are identical.
+pub fn changed_rect(stride: u64, old: [u8], new: [u8]) -> Option<DeltaRect> {
+    if stride == 0u64 || old.len() != new.len() || old.len() % (stride * 4u64) != 0u64 {
+        return .None
+    }
+    let rows = old.len() / (stride * 4u64)
+    let rect = DeltaRect { left: stride, top: rows, right: 0u64, bottom: 0u64 }
+    for y in 0..rows {
+        let row = y * stride
+        let row_at = row * 4u64
+        let row_len = stride * 4u64
+        if std.bytes.eq(old[row_at..row_at + row_len], new[row_at..row_at + row_len]) {
+            continue
+        }
+        let left = loop (x: u64 = 0u64) {
+            if x >= stride { break stride }
+            if !pixel_eq(old, new, row, x) { break x }
+            continue(x + 1u64)
+        }
+        let right = loop (x: u64 = stride) {
+            if x <= left { break left }
+            if !pixel_eq(old, new, row, x - 1u64) { break x }
+            continue(x - 1u64)
+        }
+        rect.left = std.num.min<u64>(rect.left, left)
+        rect.right = std.num.max<u64>(rect.right, right)
+        rect.top = std.num.min<u64>(rect.top, y)
+        rect.bottom = y + 1u64
+    }
+    if rect.bottom > 0u64 { .Some(rect) } else { .None }
+}
+
+/// A 1x1 fully transparent patch: carries only the new delay when nothing changed.
+pub fn delay_only_frame(delay_cs: u16) -> GifFrameData {
+    let palette: Vec<u8> = [0u8, 0u8, 0u8]
+    let indices: Vec<u8> = [0u8]
+    GifFrameData {
+        width: 1u16,
+        height: 1u16,
+        left: 0u16,
+        top: 0u16,
+        delay_cs,
+        transparent: .Some(0u8),
+        disposal: 1u8,
+        palette,
+        indices,
+    }
+}
+
+/// Packs the changed rectangle with transparent holes so unchanged pixels keep the canvas.
+pub fn pack_patch(old: [u8], new: [u8], stride: u64, rect: DeltaRect) -> Vec<u8> {
+    let w = rect.right - rect.left
+    let h = rect.bottom - rect.top
+    let packed: Vec<u8> = Vec.with_capacity_u8(w * h * 4u64)
+    for y in rect.top..rect.bottom {
+        for x in rect.left..rect.right {
+            let at = (y * stride + x) * 4u64
+            if pixel_eq(old, new, y * stride, x) {
+                packed.push(0u8)
+                packed.push(0u8)
+                packed.push(0u8)
+                packed.push(0u8)
+            } else {
+                packed.push(new[at])
+                packed.push(new[at + 1u64])
+                packed.push(new[at + 2u64])
+                packed.push(new[at + 3u64])
+            }
+        }
+    }
+    packed
+}
+
+/// Quantizes a whole RGBA frame into a writable GIF frame.
+pub fn full_frame(width: u16, height: u16, rgba: [u8], delay_cs: u16) -> GifFrameData fails { GifError } {
+    let indexed = quantize_rgba(rgba, width.to_u32(), height.to_u32())?
+    GifFrameData {
+        width,
+        height,
+        left: 0u16,
+        top: 0u16,
+        delay_cs,
+        transparent: indexed.transparent,
+        disposal: 1u8,
+        palette: indexed.palette,
+        indices: indexed.indices,
+    }
+}
+
+/// Encodes one frame against the previous one: a delta patch when it changed, else a delay-only
+/// patch; falls back to a full frame when the patch cannot be represented.
+pub fn delta_frame(
+    width: u16,
+    height: u16,
+    current: [u8],
+    previous: Option<[u8]>,
+    delay_cs: u16,
+) -> GifFrameData fails { GifError } {
+    if previous is .Some(prev) {
+        let stride = width.to_u64()
+        if prev.len() == current.len() {
+            match changed_rect(stride, prev, current) {
+                .None => return delay_only_frame(delay_cs),
+                .Some(rect) => {
+                    let packed = pack_patch(prev, current, stride, rect)
+                    let w = rect.right - rect.left
+                    let h = rect.bottom - rect.top
+                    let indexed = quantize_rgba(packed.view_of(), w.to_u32(), h.to_u32())?
+                    // A patch whose holes did not get a transparent index would repaint them.
+                    if indexed.transparent is .Some(index) {
+                        return GifFrameData {
+                            width: w.to_u16(),
+                            height: h.to_u16(),
+                            left: rect.left.to_u16(),
+                            top: rect.top.to_u16(),
+                            delay_cs,
+                            transparent: .Some(index),
+                            disposal: 1u8,
+                            palette: indexed.palette,
+                            indices: indexed.indices,
+                        }
+                    }
+                }
+            }
+        }
+    }
+    full_frame(width, height, current, delay_cs)?
+}
+
+/// Sequential encoder: keeps the previous frame and appends frames to one GIF stream.
+pub struct GifEncoder {
+    priv width: u16
+    priv height: u16
+    priv previous: Option<Vec<u8>>
+    priv writer: GifWriter
+    pub stats: EncodeStats
+}
+
+/// Starts an animation of `width` x `height` pixels.
+pub fn GifEncoder.new(width: u32, height: u32) -> GifEncoder fails { GifError } {
+    if width == 0u32 || height == 0u32 || width > 65535u32 || height > 65535u32 {
+        fail GifError.BadIndices
+    }
+    GifEncoder {
+        width: width.to_u16(),
+        height: height.to_u16(),
+        previous: .None,
+        writer: GifWriter.new(width.to_u16(), height.to_u16()),
+        stats: EncodeStats { frames: 0u64, total_cs: 0u64 },
+    }
+}
+
+/// Encodes and appends one RGBA frame. The desktop is opaque, so only the encoder may
+/// introduce transparency.
+pub fn GifEncoder.push(mut e: GifEncoder, move frame: RgbaFrame, delay_cs: u16) -> () fails { GifError } {
+    if frame.width != e.width.to_u32() || frame.height != e.height.to_u32() {
+        fail GifError.BadIndices
+    }
+    if frame.data.len() != frame.width.to_u64() * frame.height.to_u64() * 4u64 {
+        fail GifError.BadIndices
+    }
+    for i in 0..(frame.data.len() / 4u64) {
+        frame.data[i * 4u64 + 3u64] = 255u8
+    }
+    let prev: Option<[u8]> = match e.previous {
+        .Some(p) => .Some(p.view_of()),
+        .None => .None,
+    }
+    let patch = delta_frame(e.width, e.height, frame.data.view_of(), prev, delay_cs)?
+    e.writer.write_frame(patch)?
+    e.previous = .Some(frame.data)
+    e.stats.frames += 1u64
+    e.stats.total_cs += delay_cs.to_u64()
+}
+
+/// Ends the stream and returns the complete GIF bytes.
+pub fn GifEncoder.finish(move e: GifEncoder) -> Vec<u8> {
+    e.writer.finish()
+}
+
+/// Encodes a whole animation in one call (used by tests and exports).
+pub fn encode_frames(frames: Vec<RgbaFrame>, delays: [u16], width: u32, height: u32) -> Vec<u8> fails { GifError } {
+    let e = GifEncoder.new(width, height)?
+    for i in 0..frames.len() {
+        let delay = if i < delays.len() { delays[i] } else { 10u16 }
+        e.push(frames[i].clone(), delay)?
+    }
+    e.finish()
+}
+
+priv fn test_frame(w: u32, h: u32, marks: [(u64, [u8; 3])]) -> RgbaFrame {
+    let data: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4u64)
+    for i in 0..(w.to_u64() * h.to_u64()) {
+        let rgb = [30u8, 45u8, 60u8]
+        for (at, color) in marks {
+            if at == i { rgb = color }
+        }
+        data.push(rgb[0])
+        data.push(rgb[1])
+        data.push(rgb[2])
+        data.push(255u8)
+    }
+    RgbaFrame { width: w, height: h, data }
+}
+
+test "changed rect covers only the changed region" {
+    let a = test_frame(10u32, 5u32, [])
+    let b = a.clone()
+    b.data[(2u64 * 10u64 + 3u64) * 4u64] = 200u8
+    b.data[(4u64 * 10u64 + 7u64) * 4u64 + 1u64] = 200u8
+    let rect = changed_rect(10u64, a.data.view_of(), b.data.view_of()) ?? DeltaRect { left: 0u64, top: 0u64, right: 0u64, bottom: 0u64 }
+    assert rect.left == 3u64 && rect.right == 8u64
+    assert rect.top == 2u64 && rect.bottom == 5u64
+    assert changed_rect(10u64, a.data.view_of(), a.data.view_of()) is .None
+}
+
+test "identical frames produce a delay-only patch" {
+    let a = test_frame(4u32, 3u32, [])
+    let patch = delta_frame(4u16, 3u16, a.data.view_of(), .Some(a.data.view_of()), 7u16)?
+    assert patch.width == 1u16 && patch.height == 1u16 && patch.delay_cs == 7u16
+    assert patch.transparent == .Some(0u8)
+}
+
+test "a three-frame delta animation composites back to the sources" {
+    let w = 6u32
+    let h = 4u32
+    let f0 = test_frame(w, h, [])
+    let f1 = test_frame(w, h, [(5u64, [250u8, 10u8, 10u8])])
+    let f2 = test_frame(w, h, [(5u64, [250u8, 10u8, 10u8]), (14u64, [10u8, 250u8, 10u8])])
+    let delays: [u16; 3] = [5u16, 6u16, 7u16]
+    let gif = encode_frames([f0.clone(), f1.clone(), f2.clone()].to_vec(), delays, w, h)?
+    let reader = image.gif_open(gif.view_of(), image.Caps.default())?
+    let expected: [RgbaFrame; 3] = [f0, f1, f2]
+    for i in 0..3u64 {
+        let next: Result<Option<image.GifFrame>, image.Error> = try {
+            .Ok(image.gif_next(gif.view_of(), mut reader)?)
+        } catch { e => .Err(e) }
+        let .Ok(.Some(frame)) = next else { assert false; return }
+        assert frame.delay_ms == delays[i].to_u32() * 10u32
+        assert std.bytes.eq(reader.frame.pixels.view_of(), expected[i].data.view_of())
+    }
+}
+
+test "stats count frames and centiseconds" {
+    let w = 3u32
+    let h = 2u32
+    let e = GifEncoder.new(w, h)?
+    e.push(test_frame(w, h, []), 4u16)?
+    e.push(test_frame(w, h, [(1u64, [1u8, 2u8, 3u8])]), 6u16)?
+    assert e.stats == EncodeStats { frames: 2u64, total_cs: 10u64 }
+    let gif = e.finish()
+    assert gif.len() > 0u64
+}
