@@ -1,0 +1,134 @@
+//! Looks for updates and installs them, away from the app and its windows.
+namespace grif
+
+/// What the app asks of `update_task`.
+pub enum UpdateOrder {
+    /// The About window's "Check now".
+    Check { feed: Feed }
+    Install { feed: Feed, release: Release }
+}
+
+/// What `update_task` found out.
+pub enum UpdateNews {
+    Found { feed: Feed, release: Release }
+    UpToDate
+    /// A check the user asked for could not finish.
+    CheckFailed { message: str }
+    Progress { status: UpdateStatus }
+    InstallFailed { label: str, message: str }
+}
+
+/// The first look after the start.
+const FIRST_LOOK_NS: u64 = 5_000_000_000u64
+/// How often the settings are reread, and a folder feed with them: reading a folder is cheap.
+const LOOK_EVERY_NS: u64 = 60_000_000_000u64
+/// How often a feed on the network is read: one small request per copy.
+const WEB_LOOK_EVERY_NS: u64 = 21_600_000_000_000u64
+/// How long the installer may take to ask this copy to close.
+const INSTALL_WAIT_NS: u64 = 90_000_000_000u64
+const NEVER_NS: u64 = 1u64 << 62u64
+
+/// Whether the feed is due: a new one at once, a known one after its interval.
+fn feed_due(feed: Feed, last: Option<(Feed, u64)>, now: u64) -> bool {
+    match last {
+        .Some((read, at)) => read != feed || now - at >= (if feed.is_web() { WEB_LOOK_EVERY_NS } else { LOOK_EVERY_NS }),
+        .None => true,
+    }
+}
+
+/// Answers the app's orders and, in an installed copy, watches the feed while the settings allow
+/// it. Runs until `orders` closes. Other copies look only when asked.
+pub fn update_task(orders: std.sync.Channel<UpdateOrder>, app: std.sync.Sink<AppMail>, shell: u64, config: str) needs {
+    WinSys,
+    WebGet,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let watching = match updates_unavailable() {
+        .None => true,
+        .Some(why) => {
+            WinSys.log("update: off ($why)")
+            false
+        }
+    }
+    let next_look = std.sys.Clock.now() + FIRST_LOOK_NS
+    // The feed last read and when; none while the switch is off.
+    let last: Option<(Feed, u64)> = .None
+    let last_error = ""
+    // The installer that should close this copy, and when to give up on it.
+    let installing: Option<(str, u64)> = .None
+    loop {
+        let now = std.sys.Clock.now()
+        let due = if installing is .Some(i) { i.1 } else if watching { next_look } else { NEVER_NS }
+        let wait = if due > now { due - now } else { 0u64 }
+        let order: Option<UpdateOrder> = try { .Some(orders.recv_timeout(wait)?) } catch {
+            std.sync.RecvTimeoutError.Timeout => .None,
+            std.sync.RecvTimeoutError.Closed => return,
+        }
+        match move order {
+            .Some(.Check { feed }) => match look(feed) {
+                .Ok(.Some(release)) => tell_app(app, shell, .Update { news: .Found { feed, release } }),
+                .Ok(.None) => tell_app(app, shell, .Update { news: .UpToDate }),
+                .Err(message) => tell_app(app, shell, .Update { news: .CheckFailed { message } }),
+            },
+            .Some(.Install { feed, release }) => {
+                let failure = try {
+                    install_update(feed, release, config, |move status| tell_app(app, shell, .Update { news: .Progress { status } }))?
+                    ""
+                } catch { ExportError { message } => message }
+                if failure.len() == 0u64 {
+                    installing = .Some((release.label(), std.sys.Clock.now() + INSTALL_WAIT_NS))
+                } else {
+                    tell_app(app, shell, .Update { news: .InstallFailed { label: release.label(), message: failure } })
+                }
+            }
+            .None => {
+                if installing is .Some((label, _)) {
+                    let message = "The installer did not finish; see ${update_log()}"
+                    tell_app(app, shell, .Update { news: .InstallFailed { label: label.clone(), message } })
+                    installing = .None
+                    continue
+                }
+                if !watching { continue }
+                next_look = std.sys.Clock.now() + LOOK_EVERY_NS
+                let settings = Settings.load(config).settings
+                let feed: Option<Feed> = if settings.check_for_updates { update_feed(settings) } else { .None }
+                let .Some(source) = feed else {
+                    last = .None
+                    continue
+                }
+                if !feed_due(source, last, std.sys.Clock.now()) { continue }
+                last = .Some((source.clone(), std.sys.Clock.now()))
+                match look(source) {
+                    .Ok(found) => {
+                        last_error = ""
+                        tell_app(app, shell, .Update { news: match found {
+                            .Some(release) => UpdateNews.Found { feed: source, release },
+                            .None => UpdateNews.UpToDate,
+                        } })
+                    }
+                    // Said once, not at every look: the feed may be out of reach for a while.
+                    .Err(message) => if message != last_error {
+                        WinSys.log("update: $message")
+                        last_error = message
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn look(feed: Feed) -> Result<Option<Release>, str> needs { std.sys.Fs, WebGet } {
+    try { .Ok(check(feed, current_version())?) } catch { e => .Err("$e") }
+}
+
+test "a feed is read at once when new, then a folder every minute and the network every six hours" {
+    let folder = Feed.Folder { path: "C:\\feed" }
+    let web = Feed.Web { base: "https://example.com/" }
+    assert feed_due(web, .None, 0u64)
+    assert feed_due(web, .Some((folder.clone(), 0u64)), 1u64)
+    assert !feed_due(folder, .Some((folder.clone(), 0u64)), LOOK_EVERY_NS - 1u64)
+    assert feed_due(folder, .Some((folder.clone(), 0u64)), LOOK_EVERY_NS)
+    assert !feed_due(web, .Some((web.clone(), 0u64)), LOOK_EVERY_NS)
+    assert feed_due(web, .Some((web.clone(), 0u64)), WEB_LOOK_EVERY_NS)
+}

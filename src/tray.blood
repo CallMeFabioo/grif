@@ -300,7 +300,19 @@ pub enum ShellInput {
     Key { kind: OverlayKind, key: i32, mods: u32, repeated: bool }
     /// A click on the last notice.
     Notice
+    /// Grif was started again; `quit` when only to end this copy.
+    Launch { quit: bool }
 }
+
+/// Gives up the tray but keeps it open, so another task can take it over with `Tray.attach`. The
+/// handle also wakes `Tray.next` from any task until the tray closes.
+pub fn Tray.detach(move t: Tray) -> u64 {
+    let Tray { handle, last_id: _, shortcut: _, escape: _ } = move t
+    handle
+}
+
+/// Takes over a detached tray that has no shortcuts. One task at a time may hold it.
+pub fn Tray.attach(handle: u64) -> Tray { Tray { handle, last_id: 0u32, shortcut: .None, escape: .None } }
 
 /// Waits up to `timeout_ms` for the next input. Blocks its task.
 pub fn Tray.next(t: Tray, timeout_ms: u32) -> Option<ShellInput> needs { WinSys } {
@@ -330,6 +342,7 @@ pub fn Tray.next(t: Tray, timeout_ms: u32) -> Option<ShellInput> needs { WinSys 
             .Some(ShellInput.Key { kind: overlay, key: info[1u64], mods: info[2u64].to_u32(), repeated: info[3u64] != 0i32 })
         }
         6i32 => .Some(ShellInput.Notice),
+        7i32 => .Some(ShellInput.Launch { quit: info[0u64] != 0i32 }),
         _ => .None,
     }
 }

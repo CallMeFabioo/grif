@@ -73,27 +73,34 @@ pub service WebGet {
 /// line and Grif's User-Agent.
 pub layer WebGet.WinHttp: WebGet needs { WinSys } {
     fn get(url: str, limit: u64) -> Vec<u8> fails { WebError } {
-        let parsed = HttpsUrl.parse(url) catch { e => fail WebError.Url { error: e } }
-        let agent = "Grif/${GRIF_VERSION} (+https://github.com/CallMeFabioo/grif)"
-        let handle = 0u64
-        let status = 0u32
-        let length = 0i64
-        let code = WinSys.http_get(parsed.host, parsed.port, parsed.path, agent, mut handle, mut status, mut length)
-        if code != 0u32 { fail WebError.Network { code } }
-        defer WinSys.http_close(handle)
-        if status != 200u32 { fail WebError.Status { status } }
-        if length >= 0i64 && length.to_u64() > limit { fail WebError.TooLarge }
         let out: Vec<u8> = Vec.new()
-        let chunk: Vec<u8> = Vec.filled(16384u64, 0u8)
-        loop {
-            let read = 0u32
-            let failed = WinSys.http_read(handle, mut chunk, mut read)
-            if failed != 0u32 { fail WebError.Network { code: failed } }
-            if read == 0u32 { break }
-            if out.len() + read.to_u64() > limit { fail WebError.TooLarge }
-            out.push_bytes(chunk.view_of()[0u64..read.to_u64()])
-        }
+        web_read(url, limit, |chunk| out.push_bytes(chunk))?
         out
+    }
+}
+
+/// Reads the body of a `200` answer in pieces, refusing more than `limit` bytes.
+pub fn web_read(url: str, limit: u64, each: ([u8]) -> ()) needs { WinSys } fails { WebError } {
+    let parsed = HttpsUrl.parse(url) catch { e => fail WebError.Url { error: e } }
+    let agent = "Grif/${GRIF_VERSION} (+https://github.com/CallMeFabioo/grif)"
+    let handle = 0u64
+    let status = 0u32
+    let length = 0i64
+    let code = WinSys.http_get(parsed.host, parsed.port, parsed.path, agent, mut handle, mut status, mut length)
+    if code != 0u32 { fail WebError.Network { code } }
+    defer WinSys.http_close(handle)
+    if status != 200u32 { fail WebError.Status { status } }
+    if length >= 0i64 && length.to_u64() > limit { fail WebError.TooLarge }
+    let chunk: Vec<u8> = Vec.filled(65_536u64, 0u8)
+    let total = 0u64
+    loop {
+        let read = 0u32
+        let failed = WinSys.http_read(handle, mut chunk, mut read)
+        if failed != 0u32 { fail WebError.Network { code: failed } }
+        if read == 0u32 { return }
+        total += read.to_u64()
+        if total > limit { fail WebError.TooLarge }
+        each(chunk.view_of()[0u64..read.to_u64()])
     }
 }
 

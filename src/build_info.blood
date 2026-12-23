@@ -1,0 +1,9 @@
+//! What the packaging script decides about a build. `scripts/package-windows.ps1` builds from a copy
+//! of the sources with this file replaced; everything else is a development build.
+namespace grif
+
+/// Whether this executable was built for distribution.
+pub const BUILD_PACKAGED: bool = false
+
+/// The update feed built in with `-UpdateFeed`; empty means `GITHUB_FEED`.
+pub const BUILD_UPDATE_FEED: str = ""

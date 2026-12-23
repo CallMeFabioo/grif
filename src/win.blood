@@ -36,9 +36,10 @@ pub shareable extern service WinSys {
     fn drag_file(path: [u8]) -> i32 = "grif_win_drag_file"
     fn offered_file(path: [u8], mut out: [u8], mut count: u32, mut written: u32) -> i32 = "grif_win_offered_file"
     fn exe_path(mut out: [u8]) -> u64 = "grif_win_exe_path"
-    fn run_exists(name: [u8]) -> i32 = "grif_win_run_exists"
-    fn run_set(name: [u8], command: [u8]) -> u32 = "grif_win_run_set"
-    fn run_delete(name: [u8]) -> u32 = "grif_win_run_delete"
+    fn run_exists(key: [u8], name: [u8]) -> i32 = "grif_win_run_exists"
+    fn run_set(key: [u8], name: [u8], command: [u8]) -> u32 = "grif_win_run_set"
+    fn run_delete(key: [u8], name: [u8]) -> u32 = "grif_win_run_delete"
+    fn run_drop_empty(key: [u8]) -> u32 = "grif_win_run_drop_empty"
     fn shell_start(rgba: [u8], size: u32, tip: [u8], mut handle: u64) -> u32 = "grif_win_shell_start"
     fn shell_stop(handle: u64) = "grif_win_shell_stop"
     fn shell_shown(handle: u64) -> i32 = "grif_win_shell_shown"
@@ -58,8 +59,31 @@ pub shareable extern service WinSys {
     fn input_start(x: i32, y: i32, w: i32, h: i32, flags: u32, mut handle: u64) -> u32 = "grif_win_input_start"
     fn input_next(handle: u64, mut out: [i32]) -> i32 = "grif_win_input_next"
     fn input_stop(handle: u64) = "grif_win_input_stop"
+    fn env(name: [u8], mut out: [u8]) -> i64 = "grif_win_env"
+    fn log(text: [u8]) = "grif_win_log"
     fn drop_own_console() = "grif_win_drop_own_console"
+    fn shell_wake(handle: u64) = "grif_win_shell_wake"
+    fn claim_instance(quit: u32) -> i32 = "grif_win_claim_instance"
+    fn run(path: [u8], arguments: [u8]) -> u32 = "grif_win_run"
+    fn dark_mode() -> i32 = "grif_win_dark_mode"
+    fn dress(title: [u8], w: i32, h: i32, corner: u32, rgba: [u8], size: u32) -> i32 = "grif_win_dress"
+    fn pick_folder(title: [u8], from: [u8], mut out: [u8], mut written: u32) -> i32 = "grif_win_pick_folder"
+    fn cancel_dialog() = "grif_win_cancel_dialog"
+    fn front(title: [u8]) = "grif_win_front"
+    fn keys_watch(on: u32) -> u32 = "grif_win_keys_watch"
+    fn keys_next(mut out: [u32]) -> i32 = "grif_win_keys_next"
 }
+
+/// An environment variable. Blood's own service for this cannot be used from every task.
+pub fn env_var(name: str) -> Option<str> needs { WinSys } {
+    let out: Vec<u8> = Vec.filled(98_304u64, 0u8)
+    let n = WinSys.env(name, mut out)
+    if n < 0i64 { return .None }
+    try { .Some(std.text.from_utf8_slice(out.view_of()[0u64..n.to_u64()])?) } catch { std.Malformed { .. } => .None }
+}
+
+/// The folder for temporary files.
+pub fn temp_dir() -> str needs { WinSys } { env_var("TMP") ?? env_var("TEMP") ?? "." }
 
 /// Monitor containing the point in global physical pixels.
 pub fn monitor_at(x: i32, y: i32) -> Option<i64> needs { WinSys } {

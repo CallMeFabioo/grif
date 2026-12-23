@@ -3,7 +3,8 @@
 // Everything policy-related (timing, masks, queues, limits) lives in Blood. This file only
 // wraps what needs COM/WinRT or Win32 structs: monitors, Windows Graphics Capture, WinHTTP,
 // Shell file actions, the sign-in registry value, the tray icon, global shortcuts,
-// overlay windows and the input shown by the demo effects. Slices arrive as `(pointer, size_t)`; handles cross the boundary as `uint64_t`.
+// overlay windows, one running copy, finishing touches for pkg/ui's windows and the input shown by
+// the demo effects. Slices arrive as `(pointer, size_t)`; handles cross the boundary as `uint64_t`.
 #include <initguid.h>
 #include <windows.h>
 #include <d3d11.h>
@@ -705,9 +706,6 @@ int32_t grif_win_offered_file(const uint8_t *path, size_t path_len, uint8_t *out
 
 // ---- Start with Windows ------------------------------------------------------------------
 
-// The per-user key Windows reads at sign-in.
-static const wchar_t RUN_KEY[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-
 // The running executable's path as UTF-8; returns the bytes written, 0 on failure.
 size_t grif_win_exe_path(uint8_t *out, size_t len) {
     static const DWORD CAP = 32768;
@@ -722,31 +720,54 @@ size_t grif_win_exe_path(uint8_t *out, size_t len) {
     return (size_t)written;
 }
 
-int32_t grif_win_run_exists(const uint8_t *name, size_t len) {
-    wchar_t *value = wide(name, len);
-    bool found = value != NULL && RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, value, RRF_RT_ANY, NULL, NULL, NULL) == ERROR_SUCCESS;
+// The values below live under `key` of the current user: the `Run` key, or a test's own.
+int32_t grif_win_run_exists(const uint8_t *key, size_t key_len, const uint8_t *name, size_t len) {
+    wchar_t *at = wide(key, key_len), *value = wide(name, len);
+    bool found = at != NULL && value != NULL &&
+                 RegGetValueW(HKEY_CURRENT_USER, at, value, RRF_RT_ANY, NULL, NULL, NULL) == ERROR_SUCCESS;
+    free(at);
     free(value);
     return found;
 }
 
 // Sets the `name` value to `command`. Returns 0 or a Win32 error.
-uint32_t grif_win_run_set(const uint8_t *name, size_t name_len, const uint8_t *command, size_t command_len) {
-    wchar_t *value = wide(name, name_len), *text = wide(command, command_len);
+uint32_t grif_win_run_set(const uint8_t *key, size_t key_len, const uint8_t *name, size_t name_len, const uint8_t *command, size_t command_len) {
+    wchar_t *at = wide(key, key_len), *value = wide(name, name_len), *text = wide(command, command_len);
     LSTATUS status = ERROR_INVALID_PARAMETER;
-    if (value != NULL && text != NULL) {
-        status = RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, value, REG_SZ, text, (DWORD)((wcslen(text) + 1) * sizeof *text));
+    if (at != NULL && value != NULL && text != NULL) {
+        status = RegSetKeyValueW(HKEY_CURRENT_USER, at, value, REG_SZ, text, (DWORD)((wcslen(text) + 1) * sizeof *text));
     }
+    free(at);
     free(value);
     free(text);
     return (uint32_t)status;
 }
 
 // Deletes the `name` value; a missing value is fine. Returns 0 or a Win32 error.
-uint32_t grif_win_run_delete(const uint8_t *name, size_t len) {
-    wchar_t *value = wide(name, len);
-    LSTATUS status = value == NULL ? ERROR_INVALID_PARAMETER : RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, value);
+uint32_t grif_win_run_delete(const uint8_t *key, size_t key_len, const uint8_t *name, size_t len) {
+    wchar_t *at = wide(key, key_len), *value = wide(name, len);
+    LSTATUS status = at == NULL || value == NULL ? ERROR_INVALID_PARAMETER : RegDeleteKeyValueW(HKEY_CURRENT_USER, at, value);
+    free(at);
     free(value);
     return status == ERROR_FILE_NOT_FOUND ? 0 : (uint32_t)status;
+}
+
+// Removes the empty key a test made; a key that still holds values stays. Returns 0 or a Win32 error.
+uint32_t grif_win_run_drop_empty(const uint8_t *key, size_t key_len) {
+    wchar_t *at = wide(key, key_len);
+    DWORD values = 0;
+    LSTATUS status = ERROR_INVALID_PARAMETER;
+    if (at != NULL) {
+        HKEY open = NULL;
+        status = RegOpenKeyExW(HKEY_CURRENT_USER, at, 0, KEY_READ, &open);
+        if (status == ERROR_SUCCESS) {
+            status = RegQueryInfoKeyW(open, NULL, NULL, NULL, NULL, NULL, NULL, &values, NULL, NULL, NULL, NULL);
+            RegCloseKey(open);
+        }
+        if (status == ERROR_SUCCESS) status = values != 0 ? ERROR_DIR_NOT_EMPTY : RegDeleteKeyW(HKEY_CURRENT_USER, at);
+    }
+    free(at);
+    return (uint32_t)status;
 }
 
 // ---- Tray icon, global shortcuts and overlays --------------------------------------------
@@ -756,7 +777,7 @@ uint32_t grif_win_run_delete(const uint8_t *name, size_t len) {
 // is queued for `grif_win_shell_next`.
 // The window is top-level: message-only windows never get the `TaskbarCreated` broadcast.
 
-enum { SHELL_ACTIVATE = 1, SHELL_MENU = 2, SHELL_HOTKEY = 3, SHELL_POINTER = 4, SHELL_KEY = 5, SHELL_NOTICE = 6 };
+enum { SHELL_ACTIVATE = 1, SHELL_MENU = 2, SHELL_HOTKEY = 3, SHELL_POINTER = 4, SHELL_KEY = 5, SHELL_NOTICE = 6, SHELL_LAUNCH = 7 };
 enum { POINTER_MOVE = 0, POINTER_DOWN = 1, POINTER_UP = 2, POINTER_CANCEL = 3 };
 enum { OVERLAY_FOCUS = 1, OVERLAY_CLICK_THROUGH = 2, OVERLAY_PRIVATE = 4 };
 enum { MENU_ACTION = 0, MENU_DISABLED = 1, MENU_SEPARATOR = 2 };
@@ -771,6 +792,7 @@ enum {
     SHELL_OVERLAY_DRAW = WM_APP + 7,
     SHELL_OVERLAY_CLOSE = WM_APP + 8,
     SHELL_SHOW_NOTICE = WM_APP + 9,
+    SHELL_LAUNCHED = WM_APP + 10,
 };
 
 typedef struct {
@@ -788,7 +810,7 @@ typedef struct {
 } Menu;
 
 // `data` by kind: menu [id length]; hotkey [id]; pointer [overlay, phase, x, y, MOD_* flags];
-// key [overlay, virtual key, MOD_* flags, 1 when repeated].
+// key [overlay, virtual key, MOD_* flags, 1 when repeated]; launch [1 when it asks to quit].
 typedef struct {
     int32_t kind;
     int32_t data[SHELL_DATA];
@@ -842,6 +864,7 @@ struct TrayShell {
     Menu *menu, *next;
     ShellEvent queue[SHELL_QUEUE];
     size_t head, queued;
+    bool woken;
 };
 
 // Copies `text`, cut to `cap` units with the NUL and never inside a character.
@@ -1288,6 +1311,10 @@ static DWORD shell_register(HWND window, WPARAM w, LPARAM l) {
     return RegisterHotKey(window, (int)w, (UINT)(l >> 16) | MOD_NOREPEAT, key) ? 0 : GetLastError();
 }
 
+static const wchar_t SHELL_CLASS[] = L"GrifShell";
+// The answer that tells a later launch it was heard.
+enum { LAUNCH_HEARD = 0x47524946 };
+
 static LRESULT CALLBACK shell_procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
     if (message == WM_NCCREATE) {
         SetWindowLongPtrW(window, GWLP_USERDATA, (LONG_PTR)((const CREATESTRUCTW *)l)->lpCreateParams);
@@ -1331,6 +1358,9 @@ static LRESULT CALLBACK shell_procedure(HWND window, UINT message, WPARAM w, LPA
         copy_cut(data.szInfo, ARRAYSIZE(data.szInfo), notice->text);
         return s->icon != NULL && Shell_NotifyIconW(NIM_MODIFY, &data) ? 0 : ERROR_NOT_READY;
     }
+    case SHELL_LAUNCHED:
+        shell_push(s, &(ShellEvent){.kind = SHELL_LAUNCH, .data = {w != 0}});
+        return LAUNCH_HEARD;
     case SHELL_STOP:
         for (size_t i = 0; i < OVERLAYS; i++) overlay_close(&s->overlays[i]);
         EndMenu();
@@ -1353,7 +1383,7 @@ static LRESULT CALLBACK shell_procedure(HWND window, UINT message, WPARAM w, LPA
 static DWORD WINAPI shell_thread(void *param) {
     TrayShell *s = param;
     HINSTANCE instance = GetModuleHandleW(NULL);
-    WNDCLASSW class = {.lpfnWndProc = shell_procedure, .hInstance = instance, .lpszClassName = L"GrifShell"};
+    WNDCLASSW class = {.lpfnWndProc = shell_procedure, .hInstance = instance, .lpszClassName = SHELL_CLASS};
     s->taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     if (RegisterClassW(&class) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
         s->window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.lpszClassName, L"Grif", WS_POPUP, 0, 0, 0, 0,
@@ -1525,14 +1555,14 @@ uint32_t grif_win_shell_unregister(uint64_t handle, uint32_t id) {
 }
 
 // Waits for the next event: 0 none, 1 icon clicked, 2 menu item (`out` gets its id), 3 hotkey,
-// 4 pointer, 5 key, 6 notice clicked. `info` gets the five numbers `ShellEvent` describes.
+// 4 pointer, 5 key, 6 notice clicked, 7 another launch. `info` gets the five numbers `ShellEvent` describes.
 int32_t grif_win_shell_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, size_t len, int32_t *info, size_t info_len) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     if (len < SHELL_ID_CAP || info_len < SHELL_DATA) return 0;
     ShellEvent event = {0};
     ULONGLONG deadline = GetTickCount64() + timeout_ms;
     AcquireSRWLockExclusive(&s->lock);
-    while (s->queued == 0) {
+    while (s->queued == 0 && !s->woken) {
         ULONGLONG now = GetTickCount64();
         if (now >= deadline) break;
         SleepConditionVariableSRW(&s->arrived, &s->lock, (DWORD)(deadline - now), 0);
@@ -1541,11 +1571,22 @@ int32_t grif_win_shell_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, 
         event = s->queue[s->head];
         s->head = (s->head + 1) % SHELL_QUEUE;
         s->queued--;
+    } else {
+        s->woken = false;
     }
     ReleaseSRWLockExclusive(&s->lock);
     memcpy(info, event.data, sizeof event.data);
     memcpy(out, event.id, sizeof event.id);
     return event.kind;
+}
+
+// Makes the current or the next `grif_win_shell_next` return at once.
+void grif_win_shell_wake(uint64_t handle) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    AcquireSRWLockExclusive(&s->lock);
+    s->woken = true;
+    ReleaseSRWLockExclusive(&s->lock);
+    WakeConditionVariable(&s->arrived);
 }
 
 // Shows a notification from the tray icon. A click on it becomes event 6.
@@ -1654,6 +1695,291 @@ int32_t grif_win_window_at(int32_t x, int32_t y, int32_t *out, size_t len) {
 void grif_win_drop_own_console(void) {
     DWORD ids[2];
     if (GetConsoleProcessList(ids, 2) == 1) FreeConsole();
+}
+
+// ---- One running copy ---------------------------------------------------------------------
+
+// Makes this process the only Grif of the desktop session: 1 when it is. Otherwise the running
+// one was told about this launch (`quit`: that it should end) and 0 comes back. A running copy
+// that does not answer within five seconds is passed over. Call it once, from the main thread.
+int32_t grif_win_claim_instance(uint32_t quit) {
+    HANDLE only = CreateMutexW(NULL, FALSE, L"Local\\Grif-04A7CE51-5B33-4468-B1F8-CF891D0C272B");
+    if (only == NULL) return 1;
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    do {
+        // The system releases it when the process ends.
+        DWORD got = WaitForSingleObject(only, 50);
+        if (got == WAIT_OBJECT_0 || got == WAIT_ABANDONED) return 1;
+        HWND running = FindWindowW(SHELL_CLASS, NULL);
+        DWORD process = 0;
+        DWORD_PTR answer = 0;
+        if (running == NULL) continue;
+        GetWindowThreadProcessId(running, &process);
+        AllowSetForegroundWindow(process);
+        if (SendMessageTimeoutW(running, SHELL_LAUNCHED, quit, 0, SMTO_ABORTIFHUNG, 1000, &answer) != 0 && answer == LAUNCH_HEARD) {
+            CloseHandle(only);
+            return 0;
+        }
+    } while (GetTickCount64() < deadline);
+    return 1;
+}
+
+// Starts a program without waiting for it. Returns 0 or a Win32 error.
+uint32_t grif_win_run(const uint8_t *path, size_t path_len, const uint8_t *arguments, size_t arguments_len) {
+    wchar_t *full = full_path(path, path_len), *rest = wide(arguments, arguments_len), *line = NULL;
+    uint32_t error = ERROR_INVALID_NAME;
+    if (full != NULL && rest != NULL) {
+        size_t cap = wcslen(full) + wcslen(rest) + 4;
+        line = calloc(cap, sizeof *line);
+        error = ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (line != NULL) {
+        line[0] = L'"';
+        wcscat(line, full);
+        wcscat(line, L"\" ");
+        wcscat(line, rest);
+        STARTUPINFOW start = {.cb = sizeof start};
+        PROCESS_INFORMATION made = {0};
+        error = CreateProcessW(full, line, NULL, NULL, FALSE, 0, NULL, NULL, &start, &made) ? 0 : GetLastError();
+        if (error == 0) {
+            CloseHandle(made.hThread);
+            CloseHandle(made.hProcess);
+        }
+    }
+    free(line);
+    free(rest);
+    free(full);
+    return error;
+}
+
+// ---- Ordinary windows ---------------------------------------------------------------------
+
+// pkg/ui creates and paints the result, settings and about windows; these calls add what it
+// does not offer. All of them belong on the thread that opened the windows.
+
+// Whether apps should be dark; dark when Windows does not say.
+int32_t grif_win_dark_mode(void) {
+    DWORD light = 0, size = sizeof light;
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
+                 RRF_RT_REG_DWORD, NULL, &light, &size);
+    return light == 0;
+}
+
+typedef struct {
+    const wchar_t *title;
+    HWND window;
+} WindowSearch;
+
+static BOOL CALLBACK window_match(HWND window, LPARAM l) {
+    WindowSearch *search = (WindowSearch *)l;
+    wchar_t text[256] = L"", class[64] = L"";
+    GetClassNameW(window, class, ARRAYSIZE(class));
+    GetWindowTextW(window, text, ARRAYSIZE(text));
+    if (wcscmp(class, L"BloodUiWindowClass") != 0 || wcscmp(text, search->title) != 0) return TRUE;
+    search->window = window;
+    return FALSE;
+}
+
+static HWND own_window(const uint8_t *title, size_t len) {
+    WindowSearch search = {.title = wide(title, len)};
+    if (search.title != NULL) EnumThreadWindows(GetCurrentThreadId(), window_match, (LPARAM)&search);
+    free((void *)search.title);
+    return search.window;
+}
+
+// Gives this thread's window `title` the icon (straight RGBA), a fixed `w` x `h` client area in
+// logical pixels and a place on the monitor under the pointer. `corner`: always on top at the
+// bottom right, instead of centered. Returns 0 when there is no such window.
+int32_t grif_win_dress(const uint8_t *title, size_t title_len, int32_t w, int32_t h, uint32_t corner, const uint8_t *rgba,
+                       size_t rgba_len, uint32_t size) {
+    // Shared by all windows, for as long as the process lives.
+    static _Thread_local HICON icon;
+    HWND window = own_window(title, title_len);
+    if (window == NULL) return 0;
+    if (icon == NULL && size != 0 && size <= 256 && rgba_len == (size_t)size * size * 4) icon = shell_icon(rgba, rgba_len, size);
+    SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)icon);
+    SendMessageW(window, WM_SETICON, ICON_BIG, (LPARAM)icon);
+    SetWindowLongPtrW(window, GWL_STYLE, GetWindowLongPtrW(window, GWL_STYLE) & ~(LONG_PTR)(WS_THICKFRAME | WS_MAXIMIZEBOX));
+
+    POINT pointer = {0};
+    GetCursorPos(&pointer);
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    if (!GetMonitorInfoW(MonitorFromPoint(pointer, MONITOR_DEFAULTTOPRIMARY), &monitor)) return 0;
+    RECT area = monitor.rcWork;
+    // The window takes the scale of the monitor it is on, so it goes there first.
+    SetWindowPos(window, NULL, area.left, area.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    UINT dpi = GetDpiForWindow(window);
+    RECT box = {0, 0, MulDiv(w, (int)dpi, 96), MulDiv(h, (int)dpi, 96)};
+    AdjustWindowRectExForDpi(&box, (DWORD)GetWindowLongPtrW(window, GWL_STYLE), FALSE,
+                             (DWORD)GetWindowLongPtrW(window, GWL_EXSTYLE), dpi);
+    int outer_w = box.right - box.left, outer_h = box.bottom - box.top;
+    int x = area.left + (area.right - area.left - outer_w) / 2, y = area.top + (area.bottom - area.top - outer_h) / 2;
+    if (corner != 0) {
+        // From the edges of the whole monitor, which leaves room for the taskbar.
+        x = monitor.rcMonitor.right - MulDiv(24, (int)dpi, 96) - outer_w;
+        y = monitor.rcMonitor.bottom - MulDiv(80, (int)dpi, 96) - outer_h;
+    }
+    if (x < area.left) x = area.left;
+    if (y < area.top) y = area.top;
+    SetWindowPos(window, corner != 0 ? HWND_TOPMOST : HWND_NOTOPMOST, x, y, outer_w, outer_h, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    return 1;
+}
+
+static volatile LONG dialog_thread;
+
+static BOOL CALLBACK dialog_cancel(HWND window, LPARAM l) {
+    (void)l;
+    PostMessageW(window, WM_COMMAND, IDCANCEL, 0);
+    return TRUE;
+}
+
+// Cancels the folder dialog, if one is open on another thread.
+void grif_win_cancel_dialog(void) {
+    DWORD thread = (DWORD)InterlockedCompareExchange(&dialog_thread, 0, 0);
+    if (thread != 0) EnumThreadWindows(thread, dialog_cancel, 0);
+}
+
+// Asks for a folder, starting at `from`, over the window in front when it is Grif's. Blocks until
+// the dialog closes. Returns 1 with the UTF-8 path in `out`, 0 when cancelled, or an HRESULT.
+int32_t grif_win_pick_folder(const uint8_t *title, size_t title_len, const uint8_t *from, size_t from_len, uint8_t *out,
+                             size_t len, uint32_t *written) {
+    *written = 0;
+    HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(com)) return com;
+    wchar_t *heading = wide(title, title_len), *start = full_path(from, from_len), *path = NULL;
+    IFileOpenDialog *dialog = NULL;
+    IShellItem *folder = NULL, *picked = NULL;
+    HWND owner = GetForegroundWindow();
+    DWORD process = 0;
+    GetWindowThreadProcessId(owner, &process);
+    if (process != GetCurrentProcessId()) owner = NULL;
+    HRESULT hr = CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&dialog);
+    FILEOPENDIALOGOPTIONS options = 0;
+    if (SUCCEEDED(hr)) hr = IFileOpenDialog_GetOptions(dialog, &options);
+    if (SUCCEEDED(hr)) hr = IFileOpenDialog_SetOptions(dialog, options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+    if (SUCCEEDED(hr) && heading != NULL) IFileOpenDialog_SetTitle(dialog, heading);
+    // A folder that is gone leaves the choice of the start to Windows.
+    if (SUCCEEDED(hr) && start != NULL && SUCCEEDED(SHCreateItemFromParsingName(start, NULL, &IID_IShellItem, (void **)&folder))) {
+        IFileOpenDialog_SetFolder(dialog, folder);
+    }
+    if (SUCCEEDED(hr)) {
+        InterlockedExchange(&dialog_thread, (LONG)GetCurrentThreadId());
+        hr = IFileOpenDialog_Show(dialog, owner);
+        InterlockedExchange(&dialog_thread, 0);
+    }
+    if (SUCCEEDED(hr)) hr = IFileOpenDialog_GetResult(dialog, &picked);
+    if (SUCCEEDED(hr)) hr = IShellItem_GetDisplayName(picked, SIGDN_FILESYSPATH, &path);
+    if (SUCCEEDED(hr)) {
+        int n = len > INT_MAX ? 0 : WideCharToMultiByte(CP_UTF8, 0, path, (int)wcslen(path), (char *)out, (int)len, NULL, NULL);
+        *written = (uint32_t)n;
+        hr = n == 0 ? HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) : S_OK;
+    }
+    CoTaskMemFree(path);
+    if (picked != NULL) IShellItem_Release(picked);
+    if (folder != NULL) IShellItem_Release(folder);
+    if (dialog != NULL) IFileOpenDialog_Release(dialog);
+    free(start);
+    free(heading);
+    CoUninitialize();
+    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return 0;
+    return SUCCEEDED(hr) ? 1 : hr;
+}
+
+// Restores this thread's window `title` and gives it the keyboard, as far as Windows allows.
+void grif_win_front(const uint8_t *title, size_t len) {
+    HWND window = own_window(title, len);
+    if (window == NULL) return;
+    if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+    SetForegroundWindow(window);
+    BringWindowToTop(window);
+}
+
+// The shortcut recorder: while it watches, the keys of this thread's windows come here instead.
+enum { RECORDED_KEYS = 16 };
+static _Thread_local HHOOK key_hook;
+static _Thread_local struct {
+    uint32_t mods, scan;
+} recorded[RECORDED_KEYS];
+static _Thread_local uint32_t recorded_count;
+
+static LRESULT CALLBACK key_seen(int code, WPARAM key, LPARAM l) {
+    if (code != HC_ACTION) return CallNextHookEx(NULL, code, key, l);
+    bool up = (l & 0x80000000) != 0, repeated = !up && (l & 0x40000000) != 0;
+    uint32_t mods = 0, scan = ((uint32_t)l >> 16) & 0xff;
+    if ((l & 0x01000000) != 0) scan |= 0xe000;
+    if (GetKeyState(VK_MENU) < 0) mods |= MOD_ALT;
+    if (GetKeyState(VK_CONTROL) < 0) mods |= MOD_CONTROL;
+    if (GetKeyState(VK_SHIFT) < 0) mods |= MOD_SHIFT;
+    if (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) mods |= MOD_WIN;
+    uint32_t own = key == VK_MENU ? MOD_ALT : key == VK_CONTROL ? MOD_CONTROL : key == VK_SHIFT ? MOD_SHIFT
+                 : key == VK_LWIN || key == VK_RWIN ? MOD_WIN : 0;
+    // The state may not count this very key yet.
+    mods = up ? mods & ~own : mods | own;
+    bool modifier = own != 0;
+    if (!repeated && (modifier || !up) && recorded_count < RECORDED_KEYS) {
+        recorded[recorded_count].mods = mods;
+        recorded[recorded_count++].scan = modifier ? 0 : scan;
+    }
+    return 1;
+}
+
+// Starts or stops the recorder. Returns 0 or a Win32 error.
+uint32_t grif_win_keys_watch(uint32_t on) {
+    if (key_hook != NULL && on == 0) {
+        UnhookWindowsHookEx(key_hook);
+        key_hook = NULL;
+    }
+    recorded_count = 0;
+    if (key_hook == NULL && on != 0) {
+        key_hook = SetWindowsHookExW(WH_KEYBOARD, key_seen, NULL, GetCurrentThreadId());
+        if (key_hook == NULL) return GetLastError();
+    }
+    return 0;
+}
+
+// The next key: fills `[MOD_* flags held, scan code]`, the code 0 when only the modifiers changed.
+// 1 when there is one, 0 for none, -1 when none of this thread's windows has the keyboard.
+int32_t grif_win_keys_next(uint32_t *out, size_t len) {
+    if (len < 2) return 0;
+    if (recorded_count == 0) return key_hook != NULL && GetFocus() == NULL ? -1 : 0;
+    out[0] = recorded[0].mods;
+    out[1] = recorded[0].scan;
+    recorded_count--;
+    memmove(recorded, recorded + 1, recorded_count * sizeof recorded[0]);
+    return 1;
+}
+
+// The environment variable `name` as UTF-8: returns the bytes written, 0 when it is empty, -1 when
+// it is not set or does not fit.
+int64_t grif_win_env(const uint8_t *name, size_t name_len, uint8_t *out, size_t len) {
+    wchar_t *key = wide(name, name_len);
+    wchar_t *value = calloc(32768, sizeof *value);
+    int64_t written = -1;
+    if (key != NULL && value != NULL && len <= INT_MAX) {
+        SetLastError(ERROR_SUCCESS);
+        DWORD n = GetEnvironmentVariableW(key, value, 32768);
+        if (n == 0 && GetLastError() == ERROR_SUCCESS) written = 0;
+        if (n != 0 && n < 32768) {
+            int bytes = WideCharToMultiByte(CP_UTF8, 0, value, (int)n, (char *)out, (int)len, NULL, NULL);
+            if (bytes > 0) written = bytes;
+        }
+    }
+    free(value);
+    free(key);
+    return written;
+}
+
+// Writes a line of UTF-8 to the error output, if there is one.
+void grif_win_log(const uint8_t *text, size_t len) {
+    HANDLE out = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD written = 0;
+    char *line = out == NULL || out == INVALID_HANDLE_VALUE || len >= MAXDWORD ? NULL : malloc(len + 1);
+    if (line == NULL) return;
+    // One write, so lines of different threads do not mix.
+    memcpy(line, text, len);
+    line[len] = '\n';
+    WriteFile(out, line, (DWORD)len + 1, &written, NULL);
+    free(line);
 }
 
 // ---- Input for the demo effects ----------------------------------------------------------

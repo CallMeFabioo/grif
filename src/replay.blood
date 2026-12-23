@@ -321,7 +321,7 @@ priv fn replay_saves(
     pushes: [(u8, u64)],
     stop_ms: u64,
     expected: [(u8, u32)],
-) -> bool needs { WinSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails {
+) -> bool needs { WinSys, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails {
     RecordError,
     std.sys.IoError,
     image.Error,

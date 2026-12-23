@@ -61,7 +61,7 @@ pub fn Recent.paths(r: Recent) -> [str] {
 }
 
 /// Forgets `old` (and any duplicate of `new`), then puts `new` first. With both `None`, clears.
-pub fn Recent.update(mut r: Recent, old: Option<str>, new: Option<str>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+pub fn Recent.update(mut r: Recent, old: Option<str>, new: Option<str>) -> () needs { std.sys.Fs, WinSys } {
     let kept: Vec<str> = Vec.new()
     for i in 0..r.paths.len() {
         let p = r.paths[i]
@@ -93,7 +93,7 @@ pub fn Recent.update(mut r: Recent, old: Option<str>, new: Option<str>) -> () ne
         std.sys.IoError { .. } => false
     }
     if !saved {
-        std.sys.Stdio.eprintln("Could not save recent recordings")
+        WinSys.log("Could not save recent recordings")
     }
 }
 
@@ -105,7 +105,7 @@ priv fn Recent.save(r: Recent) -> () needs { std.sys.Fs } fails { std.sys.IoErro
 }
 
 test "stale files disappear and clearing history keeps the recordings" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, WinSys } {
         let dir = std.r#test.TempDir.with_prefix("grif-recent")?
         defer dir.close_quiet()
         let cfg = dir.join("config.json")?

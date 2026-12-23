@@ -59,21 +59,21 @@ pub struct Loaded {
 }
 
 /// `%USERPROFILE%\Videos\Grif`.
-pub fn default_output_dir() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("USERPROFILE") ?? std.sys.temp_dir()
+pub fn default_output_dir() -> str needs { WinSys } {
+    let home = env_var("USERPROFILE") ?? temp_dir()
     host_join(host_join(home, "Videos"), "Grif")
 }
 
 /// `%APPDATA%\Grif\config.json`, or `GRIF_CONFIG` (used by end-to-end tests).
-pub fn config_path() -> str needs { std.sys.Env } {
-    let override = std.sys.Env.var("GRIF_CONFIG") ?? ""
+pub fn config_path() -> str needs { WinSys } {
+    let override = env_var("GRIF_CONFIG") ?? ""
     if override.len() > 0u64 { return override }
-    let base = std.sys.Env.var("APPDATA") ?? std.sys.temp_dir()
+    let base = env_var("APPDATA") ?? temp_dir()
     host_join(host_join(base, "Grif"), "config.json")
 }
 
 /// Default settings, with the real default output folder resolved from the environment.
-pub fn Settings.new() -> Settings needs { std.sys.Env } {
+pub fn Settings.new() -> Settings needs { WinSys } {
     let s = Settings {}
     s.output_dir = default_output_dir()
     s
@@ -161,7 +161,7 @@ priv fn option_len(o: Option<str>) -> u64 {
 }
 
 /// Out-of-range values revert to defaults.
-pub fn Settings.sanitized(move s: Settings) -> Settings needs { std.sys.Env } {
+pub fn Settings.sanitized(move s: Settings) -> Settings needs { WinSys } {
     if !(s.countdown_secs == 0u32 || s.countdown_secs == 3u32 || s.countdown_secs == 5u32) {
         s.countdown_secs = 0u32
     }
@@ -193,13 +193,13 @@ priv fn loaded_existing(move settings: Settings, move error: Option<str>) -> Loa
 
 /// Reads the file; if it does not exist, creates it with defaults. A read error returns
 /// defaults and the message, without overwriting the user's file.
-pub fn Settings.load_or_create(path: str) -> (Settings, Option<str>) needs { std.sys.Fs, std.sys.Env } {
+pub fn Settings.load_or_create(path: str) -> (Settings, Option<str>) needs { std.sys.Fs, WinSys } {
     let loaded = Settings.load(path)
     (loaded.settings, loaded.error)
 }
 
 /// Like `load_or_create`, also saying whether the file was missing: a first run.
-pub fn Settings.load(path: str) -> Loaded needs { std.sys.Fs, std.sys.Env } {
+pub fn Settings.load(path: str) -> Loaded needs { std.sys.Fs, WinSys } {
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { kind: .NotFound, .. } => {
             let settings = Settings.new()
@@ -243,7 +243,7 @@ pub fn Settings.save(s: Settings, path: str) -> () needs { std.sys.Fs } fails { 
 }
 
 test "creates defaults and reads them back" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, WinSys } {
         let dir = std.r#test.TempDir.with_prefix("grif-cfg-round-trip")?
         defer dir.close_quiet()
         let p = dir.join("config.json")?
@@ -269,7 +269,7 @@ test "creates defaults and reads them back" {
 }
 
 test "only a missing file is a first run" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, WinSys } {
         let dir = std.r#test.TempDir.with_prefix("grif-cfg-first-run")?
         defer dir.close_quiet()
         let p = dir.join("config.json")?
@@ -284,7 +284,7 @@ test "only a missing file is a first run" {
 }
 
 test "missing or invalid fields use defaults" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, WinSys } {
         let dir = std.r#test.TempDir.with_prefix("grif-cfg-partial")?
         defer dir.close_quiet()
         let p = dir.join("config.json")?
@@ -298,7 +298,7 @@ test "missing or invalid fields use defaults" {
 }
 
 test "corrupted json is not overwritten" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, WinSys } {
         let dir = std.r#test.TempDir.with_prefix("grif-cfg-corrupted")?
         defer dir.close_quiet()
         let p = dir.join("config.json")?
@@ -312,7 +312,7 @@ test "corrupted json is not overwritten" {
 }
 
 test "profiles validate replace apply and cap at four" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, WinSys } {
         let s = Settings.new()
         s.fps = 20u32
         s.demo.clicks = true
@@ -333,7 +333,7 @@ test "profiles validate replace apply and cap at four" {
 }
 
 test "sanitized reverts out of range values" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, WinSys } {
         let s = Settings.new()
         s.fps = 99u32
         s.countdown_secs = 7u32
