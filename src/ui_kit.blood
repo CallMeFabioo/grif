@@ -68,7 +68,7 @@ pub fn Skin.of(dark: bool) -> Skin {
             border_muted: veil(0xffffffu32, 0x14u32), border: veil(0xffffffu32, 0x1au32),
             border_strong: veil(0xffffffu32, 0x33u32), focus: rgb(0x7698fdu32),
             hover: veil(0xffffffu32, 0x0fu32), pressed: veil(0xffffffu32, 0x1au32),
-            danger: rgb(0xf17471u32), knob: rgb(0xf2f2f2u32), ring: veil(0xffffffu32, 0x33u32),
+            danger: rgb(0xf17471u32), knob: rgb(0xf2f2f2u32), ring: veil(0xffffffu32, 0x0du32),
         }
     }
     Skin {
@@ -146,6 +146,9 @@ pub fn push_button<Msg>(
     move msg: Msg,
 ) {
     let small = size is .Small
+    // What the button lies on: small ones are on cards.
+    let ground = if small { k.base } else { k.deep }
+    let raised = ui.Color.over_srgb(ground, k.neutral, if k.dark { 0.133 } else { 1.0 })
     let (bg, hover_bg, pressed_bg, color, border) = match kind {
         .Contrast => (
             k.contrast,
@@ -154,10 +157,11 @@ pub fn push_button<Msg>(
             k.on_contrast, ui.Color.clear(),
         ),
         .Neutral | .Danger => (
-            ui.Color.over_srgb(k.deep, k.neutral, if k.dark { 0.06 } else { 1.0 }),
-            ui.Color.over_srgb(k.deep, k.text, 0.11),
-            ui.Color.over_srgb(k.deep, k.text, 0.16),
-            if kind is .Danger { k.danger } else { k.text }, k.ring,
+            raised,
+            if k.dark { ui.Color.over_srgb(raised, k.neutral, 0.06) } else { ui.Color.over_srgb(k.deep, k.text, 0.11) },
+            if k.dark { ui.Color.over_srgb(raised, k.neutral, 0.1) } else { ui.Color.over_srgb(k.deep, k.text, 0.16) },
+            if kind is .Danger { k.danger } else { k.text },
+            if k.dark { ui.Color.over_srgb(ground, k.neutral, 0.15) } else { k.ring },
         ),
         .Ghost => (ui.Color.clear(), k.hover, k.pressed, k.text, ui.Color.clear()),
     }

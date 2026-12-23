@@ -365,7 +365,10 @@ priv fn file_panel(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm, path: str) {
         if f.panel is .Main {
             let s = ink(mut v, 11.0, FACE_REGULAR, k.muted)
             v.text("hint", "Drag the preview to share", s)
-            if f.can_repeat { push_button(mut v, k, "again", "Record again", .Neutral, .Small, true, does(.RecordAgain)) }
+            // This one lies on the window itself.
+            let open = k
+            open.base = k.deep
+            if f.can_repeat { push_button(mut v, open, "again", "Record again", .Neutral, .Small, true, does(.RecordAgain)) }
         }
     }
     if f.panel is .Rename {

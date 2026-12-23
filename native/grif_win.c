@@ -994,6 +994,27 @@ static void shell_notify(TrayShell *s, DWORD message) {
     if (message == NIM_ADD) InterlockedExchange(&s->shown, ok != FALSE);
 }
 
+// Lets menus follow Windows' dark mode. uxtheme offers this by number only, the same numbers since
+// Windows 10 1903 (build 18362); older builds have something else there and keep light menus.
+static void follow_dark_menus(void) {
+    typedef LONG(WINAPI * GetVersionFn)(OSVERSIONINFOW *);
+    typedef int(WINAPI * SetAppModeFn)(int);
+    typedef void(WINAPI * FlushMenusFn)(void);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    GetVersionFn get_version = ntdll != NULL ? (GetVersionFn)(void *)GetProcAddress(ntdll, "RtlGetVersion") : NULL;
+    OSVERSIONINFOW version = {.dwOSVersionInfoSize = sizeof version};
+    if (get_version == NULL || get_version(&version) != 0 || version.dwBuildNumber < 18362) return;
+    HMODULE uxtheme = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (uxtheme == NULL) return;
+    SetAppModeFn set_app_mode = (SetAppModeFn)(void *)GetProcAddress(uxtheme, MAKEINTRESOURCEA(135));
+    FlushMenusFn flush_menus = (FlushMenusFn)(void *)GetProcAddress(uxtheme, MAKEINTRESOURCEA(136));
+    if (set_app_mode != NULL && flush_menus != NULL) {
+        set_app_mode(1); // Dark when Windows' apps are.
+        flush_menus();
+    }
+    FreeLibrary(uxtheme);
+}
+
 // Shows the menu at the cursor and queues the picked item.
 static void shell_popup(TrayShell *s) {
     AcquireSRWLockExclusive(&s->lock);
@@ -1010,6 +1031,7 @@ static void shell_popup(TrayShell *s) {
         }
         POINT at = {0, 0};
         (void)GetCursorPos(&at);
+        follow_dark_menus();
         // Without the foreground, the menu doesn't close when the user clicks elsewhere.
         SetForegroundWindow(s->window);
         UINT flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;

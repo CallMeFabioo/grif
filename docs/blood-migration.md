@@ -28,8 +28,7 @@ in the repository, and the published 0.6.1 was built from them.
   Rust end-to-end test, the Tear models and the snapshot example, which have no Blood version yet.
 - **Continuous integration.** The workflow checks only the Rust sources. Blood has no Windows download
   (checked up to v0.0.20), so a runner cannot install a pinned version. Run the checks below locally.
-- **Not tried yet with the Blood app:** a second monitor, scales other than 100%, switching Windows
-  between light and dark while Grif runs, a real Explorer restart, Windows 10, and Narrator or NVDA
+- **Not tried yet with the Blood app:** a second monitor, scales other than 100%, a real Explorer restart, Windows 10, and Narrator or NVDA
   themselves (the names, states and actions were read through UI Automation).
 
 ## Differences from the Rust app
@@ -40,6 +39,7 @@ in the repository, and the published 0.6.1 was built from them.
 - The failure window has a title of its own, "Grif — Attention".
 - The tray icon comes back when Explorer restarts. Rune's hidden window never hears about that.
 - An editor hint shows over its control. In the Rust app the Idle time hint also shows over the label.
+- Open windows and the tray menu follow Windows when it changes between light and dark.
 - `--record-region` also takes `--replay SECONDS`.
 - The installer is about 3 MB instead of 12 MB.
 
