@@ -1,11 +1,12 @@
 <#
 .SYNOPSIS
-  Bumps Grif's strict SemVer version in Cargo.toml, Cargo.lock and CHANGELOG.md.
+  Bumps Grif's strict SemVer version in package.blood, src\version.blood and CHANGELOG.md.
 
 .DESCRIPTION
-  Reads [package].version from Cargo.toml and updates it to the next patch, minor, major, or an
-  explicit MAJOR.MINOR.PATCH version. Syncs Cargo.lock and moves the [Unreleased] section in
-  CHANGELOG.md under the new version heading with today's date.
+  Reads the version from package.blood and updates it to the next patch, minor, major, or an
+  explicit MAJOR.MINOR.PATCH version, there and in src\version.blood, which the app shows. Moves
+  the [Unreleased] section in CHANGELOG.md under the new version heading with today's date.
+  While the Rust sources remain, Cargo.toml and Cargo.lock follow.
 
   The end-to-end test on real Windows is the release gate (docs/testing.md, "Test matrix").
   run `target\debug\examples\e2e.exe --release` before tagging or packaging. This script does not
@@ -19,7 +20,7 @@
   Print what would change without writing any files or running git commands.
 
 .PARAMETER Commit
-  Stage Cargo.toml, Cargo.lock and CHANGELOG.md and create a release commit (chore: release vX.Y.Z).
+  Stage the changed files and create a release commit (chore: release vX.Y.Z).
 
 .PARAMETER Tag
   Create an annotated git tag vX.Y.Z (implies -Commit).
@@ -44,7 +45,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$cargoToml = Join-Path $root 'Cargo.toml'
+# Every file that names the version, and where.
+$versionFiles = [ordered]@{
+    'package.blood'     = '(?m)(^\s*version:\s*")([^"]+)(")'
+    'src\version.blood' = '(GRIF_VERSION: str = ")([^"]+)(")'
+}
+$hasRust = Test-Path (Join-Path $root 'Cargo.toml')
+if ($hasRust) { $versionFiles['Cargo.toml'] = '(?ms)(\[package\][^\[]*?version\s*=\s*")([^"]+)(")' }
 $changelog = Join-Path $root 'CHANGELOG.md'
 
 function Parse-StrictSemVer([string]$v) {
@@ -59,15 +66,20 @@ function Compare-SemVer([int[]]$a, [int[]]$b) {
     return 0
 }
 
-$tomlText = [IO.File]::ReadAllText($cargoToml)
-$verMatch = [regex]::Match($tomlText, '(?ms)(\[package\][^\[]*?version\s*=\s*")([^"]+)(")')
-if (-not $verMatch.Success) {
-    throw "Could not find [package].version in $cargoToml"
+$found = @{}
+foreach ($file in $versionFiles.Keys) {
+    $text = [IO.File]::ReadAllText((Join-Path $root $file))
+    $match = [regex]::Match($text, $versionFiles[$file])
+    if (-not $match.Success) { throw "Could not find the version in $file" }
+    $found[$file] = @{ Text = $text; Group = $match.Groups[2] }
 }
-$current = $verMatch.Groups[2].Value
+$current = $found['package.blood'].Group.Value
+foreach ($file in $found.Keys) {
+    if ($found[$file].Group.Value -ne $current) { throw "$file says $($found[$file].Group.Value), package.blood says $current; make them agree first." }
+}
 $curParts = Parse-StrictSemVer $current
 if (-not $curParts) {
-    throw "Current version '$current' in Cargo.toml is not strict SemVer (MAJOR.MINOR.PATCH)."
+    throw "Current version '$current' in package.blood is not strict SemVer (MAJOR.MINOR.PATCH)."
 }
 
 $next = switch ($Target.ToLowerInvariant()) {
@@ -105,21 +117,27 @@ if (-not (Test-Path $e2eReport)) {
 Write-Host "Grif version: $current -> $next ($today)" -ForegroundColor Cyan
 
 if ($DryRun) {
-    Write-Host "[DryRun] Would update Cargo.toml, Cargo.lock and CHANGELOG.md."
+    Write-Host "[DryRun] Would update $($versionFiles.Keys -join ', ') and CHANGELOG.md."
     if ($Commit) { Write-Host "[DryRun] Would commit: chore: release v$next" }
     if ($Tag) { Write-Host "[DryRun] Would tag: v$next" }
     exit 0
 }
 
-# 1. Update Cargo.toml
-$updatedToml = $tomlText.Substring(0, $verMatch.Groups[2].Index) + $next + $tomlText.Substring($verMatch.Groups[2].Index + $verMatch.Groups[2].Length)
-[IO.File]::WriteAllText($cargoToml, $updatedToml, [Text.UTF8Encoding]::new($false))
+# 1. The version itself
+foreach ($file in $found.Keys) {
+    $group = $found[$file].Group
+    $text = $found[$file].Text.Remove($group.Index, $group.Length).Insert($group.Index, $next)
+    [IO.File]::WriteAllText((Join-Path $root $file), $text, [Text.UTF8Encoding]::new($false))
+}
 
 # 2. Sync Cargo.lock without hitting the network
-& cargo metadata --format-version 1 --manifest-path $cargoToml --offline > $null
-if ($LASTEXITCODE -ne 0) {
-    & cargo metadata --format-version 1 --manifest-path $cargoToml > $null
-    if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed while syncing Cargo.lock" }
+if ($hasRust) {
+    $cargoToml = Join-Path $root 'Cargo.toml'
+    & cargo metadata --format-version 1 --manifest-path $cargoToml --offline > $null
+    if ($LASTEXITCODE -ne 0) {
+        & cargo metadata --format-version 1 --manifest-path $cargoToml > $null
+        if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed while syncing Cargo.lock" }
+    }
 }
 
 # 3. Update CHANGELOG.md (promote [Unreleased] -> [X.Y.Z] - YYYY-MM-DD)
@@ -137,14 +155,15 @@ if (Test-Path $changelog) {
     }
 }
 
-Write-Host "Updated Cargo.toml, Cargo.lock and CHANGELOG.md to $next." -ForegroundColor Green
+Write-Host "Updated $($versionFiles.Keys -join ', ') and CHANGELOG.md to $next." -ForegroundColor Green
 
 if ($Tag -and -not $Commit) {
     $Commit = $true
 }
 
 if ($Commit) {
-    $files = @('Cargo.toml', 'Cargo.lock')
+    $files = @($versionFiles.Keys)
+    if ($hasRust) { $files += 'Cargo.lock' }
     if (Test-Path $changelog) { $files += 'CHANGELOG.md' }
     & git -C $root add -- @files
     if ($LASTEXITCODE -ne 0) { throw "git add failed" }

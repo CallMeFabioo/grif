@@ -7,13 +7,13 @@
     Grif-<version>-windows-x64-setup.exe   per-user installer, no administrator rights
     SHA256SUMS.txt                         checksum of the setup
 
-  The version comes from Cargo.toml and must be a strict SemVer release (MAJOR.MINOR.PATCH,
-  e.g. 0.1.0). Releases are built with GRIF_RELEASE=1 so an installed copy can check for
-  updates.
+  The version comes from package.blood and must be a strict SemVer release (MAJOR.MINOR.PATCH,
+  e.g. 0.1.0). Releases are built from a copy of the sources in dist\build whose
+  src\build_info.blood says so; only such a copy, once installed, checks for updates.
 
   By default the installer is safe to hand to someone else: no path from this computer is built
-  into grif.exe (GRIF_UPDATE_SOURCE is cleared for the build), and the installed copy follows
-  the project's GitHub releases (src/update.rs, GITHUB_FEED). `update_source` in its
+  into grif.exe, and the installed copy follows the project's GitHub releases
+  (src/update.blood, GITHUB_FEED). `update_source` in its
   config.json can name another feed.
 
   With -GitHubRelease, that installer is also published as the GitHub release of the version's
@@ -24,13 +24,13 @@
   latest.json.sig. Only use it for copies that can reach that folder.
 
   Installed copies read latest.json only with a valid latest.json.sig, made with the release
-  signing key (examples/release_sign.rs; GRIF_SIGNING_KEY or
+  signing key (src/release.blood; GRIF_SIGNING_KEY or
   %APPDATA%\Grif-release\update-signing.key).
 
-  The installer needs Inno Setup 6 (winget install JRSoftware.InnoSetup).
+  Needs Blood and Inno Setup 6 (winget install JRSoftware.InnoSetup).
 
 .PARAMETER SkipBuild
-  Package the binary already in target\release instead of building it.
+  Package the binary already in dist\build instead of building it.
 
 .PARAMETER UpdateFeed
   A folder installed copies look in for updates instead of GitHub, built into grif.exe and
@@ -89,18 +89,27 @@ function Compare-SemVer([int[]]$a, [int[]]$b) {
     return 0
 }
 
-# The version and target folder, from Cargo itself.
-$metadata = cargo metadata --no-deps --format-version 1 --manifest-path "$root\Cargo.toml" | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed" }
-$version = ($metadata.packages | Where-Object name -eq 'grif').version
+# The version, which the app has to repeat: Blood's own is not visible to it.
+function Read-Version([string]$file, [string]$pattern) {
+    $match = [regex]::Match([IO.File]::ReadAllText((Join-Path $root $file)), $pattern)
+    if (-not $match.Success) { throw "no version in $file" }
+    return $match.Groups[1].Value
+}
+$version = Read-Version 'package.blood' '(?m)^\s*version:\s*"([^"]+)"'
+$appVersion = Read-Version 'src\version.blood' 'GRIF_VERSION: str = "([^"]+)"'
+if ($version -ne $appVersion) {
+    throw "package.blood says $version but src\version.blood says $appVersion; use .\scripts\bump-version.ps1."
+}
 $parsedVersion = Parse-StrictSemVer $version
 if (-not $parsedVersion) {
     throw "Version '$version' must be a strict SemVer release (MAJOR.MINOR.PATCH, e.g. 0.1.0)."
 }
 $versionNumeric = "$($parsedVersion[0]).$($parsedVersion[1]).$($parsedVersion[2])"
-$release = Join-Path $metadata.target_directory 'release'
 $name = "Grif-$version-windows-x64"
 $dist = Join-Path $root 'dist'
+$build = Join-Path $dist 'build'
+$exe = Join-Path $build 'grif.exe'
+$tool = Join-Path $build 'release-tool.exe'
 # The feed is opt-in: a path is built into grif.exe only when one is named here.
 $hasFeed = -not [string]::IsNullOrWhiteSpace($UpdateFeed)
 if ($hasFeed) { $UpdateFeed = [IO.Path]::GetFullPath($UpdateFeed) }
@@ -132,7 +141,7 @@ function Write-SignedManifest([string]$folder, [string]$setupPath) {
     } | ConvertTo-Json
     $staged = Join-Path $folder 'latest.json.new'
     [IO.File]::WriteAllText($staged, $manifest + "`n", [Text.UTF8Encoding]::new($false))
-    cargo run -q --manifest-path "$root\Cargo.toml" --example release_sign -- sign $staged | Out-Host
+    & $tool sign $staged | Out-Host
     if ($LASTEXITCODE -ne 0) { Remove-Item -Force $staged; throw "signing latest.json failed" }
     # Signature first, then the manifest: a copy reading the feed meanwhile sees the old pair or
     # a new signature that fails and is retried later, never an unsigned manifest it accepts.
@@ -142,46 +151,42 @@ function Write-SignedManifest([string]$folder, [string]$setupPath) {
 
 if (-not $SkipBuild) {
     Step "Compiling Grif $version (release)"
-    # Read by the app at compile time (option_env!), so cargo rebuilds when they change. Both are
-    # set or cleared here, so a value left in this shell never reaches the build.
-    $saved = @{ GRIF_RELEASE = $env:GRIF_RELEASE; GRIF_UPDATE_SOURCE = $env:GRIF_UPDATE_SOURCE }
-    $env:GRIF_RELEASE = '1'
-    if ($hasFeed) {
-        Write-Host "    update feed built in: $UpdateFeed"
-        $env:GRIF_UPDATE_SOURCE = $UpdateFeed
-    } else {
-        Write-Host "    update feed: GitHub releases (pass -UpdateFeed for a folder instead)"
-        Remove-Item Env:GRIF_UPDATE_SOURCE -ErrorAction SilentlyContinue
+    if (-not (Get-Command blood -ErrorAction SilentlyContinue)) { throw "blood not found; see CONTRIBUTING.md" }
+    # A copy, so that the checkout never holds a release build's settings.
+    if (Test-Path $build) { Remove-Item -Recurse -Force $build }
+    $sources = Join-Path $build 'sources'
+    New-Item -ItemType Directory -Force $sources | Out-Null
+    Copy-Item "$root\package.blood", "$root\package.lock" $sources
+    Copy-Item -Recurse "$root\native" $sources
+    foreach ($file in Get-ChildItem "$root\src" -Recurse -Filter '*.blood') {
+        $to = Join-Path $sources ('src' + $file.FullName.Substring((Join-Path $root 'src').Length))
+        New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
+        Copy-Item -LiteralPath $file.FullName $to
     }
-    # Panic messages carry source paths; without remapping, those of dependencies and std name
-    # this computer's profile (C:\Users\<you>\.cargo, \.rustup). rustc applies the last
-    # matching prefix, so the profile catch-all comes first. Added to .cargo/config.toml's
-    # target rustflags (crt-static): Cargo joins --config arrays with the file's.
-    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-    $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
-    $remaps = @(
-        @($env:USERPROFILE, '~'), @($cargoHome, 'cargo'), @($rustupHome, 'rustup'), @($root, 'grif')
-    ) | ForEach-Object {
-        $from = [IO.Path]::GetFullPath($_[0]).TrimEnd('\')
-        if ($from.Contains("'")) { throw "cannot remap a path with a quote: $from" }
-        "'--remap-path-prefix', '$from=$($_[1])'"
+    if ($hasFeed) { Write-Host "    update feed built in: $UpdateFeed" }
+    else { Write-Host "    update feed: GitHub releases (pass -UpdateFeed for a folder instead)" }
+    $feedText = if ($hasFeed) { $UpdateFeed.Replace('\', '\\').Replace('$', '\$').Replace('"', '\"') } else { '' }
+    $infoFile = Join-Path $sources 'src\build_info.blood'
+    $info = [IO.File]::ReadAllText($infoFile)
+    $packaged = $info.Replace('BUILD_PACKAGED: bool = false', 'BUILD_PACKAGED: bool = true').Replace(
+        'BUILD_UPDATE_FEED: str = ""', "BUILD_UPDATE_FEED: str = `"$feedText`"")
+    if (-not $packaged.Contains('BUILD_PACKAGED: bool = true') -or -not $packaged.Contains("BUILD_UPDATE_FEED: str = `"$feedText`"")) {
+        throw "src\build_info.blood does not have the lines this script replaces"
     }
-    $rustflags = "target.x86_64-pc-windows-msvc.rustflags=[$($remaps -join ', ')]"
+    [IO.File]::WriteAllText($infoFile, $packaged, [Text.UTF8Encoding]::new($false))
+    Push-Location $sources
     try {
-        cargo build --release --manifest-path "$root\Cargo.toml" --config $rustflags
-        if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-    } finally {
-        foreach ($var in $saved.Keys) {
-            if ($null -eq $saved[$var]) { Remove-Item "Env:$var" -ErrorAction SilentlyContinue }
-            else { Set-Item "Env:$var" $saved[$var] }
-        }
-    }
+        blood build grif.main --release -o $exe
+        if ($LASTEXITCODE -ne 0) { throw "blood build failed" }
+        blood build grif.release.main --release -o $tool
+        if ($LASTEXITCODE -ne 0) { throw "blood build failed for the release tool" }
+    } finally { Pop-Location }
+    & "$PSScriptRoot\stamp-exe.ps1" -Exe $exe -Version $version
 } else {
-    Write-Warning "Packaging the existing target\release\grif.exe; build it with GRIF_RELEASE=1 (and GRIF_UPDATE_SOURCE only for a copy that should read a feed)."
+    Write-Warning "Packaging the existing dist\build\grif.exe."
 }
 
-$exe = Join-Path $release 'grif.exe'
-if (-not (Test-Path $exe)) { throw "grif.exe not found in $release; run without -SkipBuild" }
+if (-not (Test-Path $exe)) { throw "grif.exe not found in $build; run without -SkipBuild" }
 # An installer to share must not carry this computer's paths (the profile names the user).
 # With -UpdateFeed the feed's path is in it on purpose, so only a feedless build is checked.
 if (-not $hasFeed) {
@@ -194,16 +199,19 @@ if (-not $hasFeed) {
     foreach ($path in @($env:USERPROFILE, $root)) {
         foreach ($text in $texts) {
             if ($text.IndexOf($path, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                throw "grif.exe contains '$path'; rebuild without -SkipBuild (the build remaps local paths)"
+                throw "grif.exe contains '$path'; do not share this build"
             }
         }
     }
 }
-# The version resource build.rs embedded must match Cargo.toml (the release is GUI subsystem,
-# so there is no `grif --version` output to read).
+# grif.exe is a windowed program, so there is no version output to read.
 $printed = (Get-Item $exe).VersionInfo.FileVersion
 if ($printed -ne $version) {
-    throw "target\release\grif.exe reports '$printed', expected '$version'; run without -SkipBuild"
+    throw "$exe reports '$printed', expected '$version'; run without -SkipBuild"
+}
+# A PC without the Visual C++ runtime must be able to start it.
+if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)) -match '(?i)(vcruntime|msvcp)\d+\.dll') {
+    throw "grif.exe needs $($Matches[0]), which Windows does not include"
 }
 
 # The files the installer holds, staged once.

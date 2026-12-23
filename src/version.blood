@@ -1,7 +1,7 @@
 //! The running build's version and whether it came from the packaging script.
 namespace grif
 
-/// Keep in step with `Cargo.toml` and the Windows packaging script.
+/// The same as in `package.blood`: `scripts/bump-version.ps1` changes both.
 pub const GRIF_VERSION: str = "0.6.1"
 
 /// Whether this executable was built for distribution.
