@@ -243,12 +243,12 @@ jobs:
           }
           $tools = Join-Path $env:GITHUB_WORKSPACE 'blood-toolchain'
           New-Item -ItemType Directory -Force "$tools\bin" | Out-Null
-          Invoke-Step 'The first compiler' { pwsh -NoProfile -File ir-win\bootstrap.ps1 }
-          $first = (Resolve-Path ir-win\blood0.exe).Path
           $workspace = "$env:RUNNER_TEMP\workspace"
           Push-Location blood
-          Invoke-Step 'Copying the sources' { & "$env:ProgramFiles\Git\bin\bash.exe" tools/stage-bootstrap-ws.sh $workspace.Replace('\', '/') }
+          Invoke-Step 'Copying the sources' { & "$env:ProgramFiles\Git\bin\bash.exe" -c 'sh tools/stage-bootstrap-ws.sh "$(cygpath -u "$0")"' $workspace }
           Pop-Location
+          Invoke-Step 'The first compiler' { pwsh -NoProfile -File ir-win\bootstrap.ps1 }
+          $first = (Resolve-Path ir-win\blood0.exe).Path
           $env:BLOOD_STD_STORE = '0'
           Push-Location $workspace
           Invoke-Step 'The compiler' { & $first --db "$env:RUNNER_TEMP\db" build blood.drive.main -o "$tools\bin\blood.exe" }
