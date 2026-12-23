@@ -22,7 +22,7 @@ See [README.md](README.md) for the user workflow and [PLAN.md](PLAN.md) for scop
 | Settings and CLI | `src/settings.blood`, `src/settings_view.blood`, `src/cli.blood` | [Configuration](docs/configuration.md) and module tests |
 | Update checks and installation | `src/update.blood`, `src/update_task.blood`, `src/net.blood` | Signature tests and `release-tool check` |
 | CI and test selection | `.github/workflows/ci.yml`, `tests/desktop` | [Test matrix](docs/testing.md#test-matrix) |
-| Distribution | `scripts/`, `packaging/windows/grif.iss` | [Release procedure](docs/releasing.md) |
+| Distribution | `src/release*.blood`, `packaging/` | [Release procedure](docs/releasing.md) |
 
 ## Scope and stack
 

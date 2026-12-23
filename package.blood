@@ -1,7 +1,7 @@
 /// Grif: selects a screen region, records, and generates a GIF.
 Package {
     name: "grif"
-    version: "0.6.1"
+    version: "0.7.0"
     src: "src"
     deps: [
         Dep { name: "semver", source: .Blood }
@@ -13,7 +13,7 @@ Package {
     // Windows services: monitors, Windows Graphics Capture, WinHTTP, file actions, start with Windows, tray,
     // windows. `libvcruntime` is linked in, so grif.exe needs no Visual C++ runtime installed.
     ffi: Ffi {
-        symbols: ["grif_win_*"]
+        symbols: ["grif_win_*", "BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW"]
         windows: Link {
             c_sources: ["native/grif_win.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]

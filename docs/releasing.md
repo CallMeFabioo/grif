@@ -8,18 +8,22 @@ Use PowerShell in a clean checkout on Windows. Follow [Contributing](../CONTRIBU
 the build tools. Packaging also needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 Publishing uses the GitHub CLI (`gh`) with access to the project. Stop if a command fails.
 
-The packaging script needs `blood` on `PATH`.
+Everything below uses the [release tool](../src/release.blood), run from the root of the checkout:
+
+```powershell
+blood build grif.release.main -o release-tool.exe
+```
 
 ## Prepare the candidate
 
 Write the user-facing changes under `[Unreleased]` in [CHANGELOG.md](../CHANGELOG.md).
 Review the diff and commit those notes. Choose `patch`, `minor`, `major` or an explicit
-`MAJOR.MINOR.PATCH` version. The [bump script](../scripts/bump-version.ps1) updates the manifest,
+`MAJOR.MINOR.PATCH` version. `bump` updates the manifest,
 the version the app shows and the changelog. Leave the tag until the candidate passes validation.
 
 ```powershell
-.\scripts\bump-version.ps1 patch -DryRun
-.\scripts\bump-version.ps1 patch -Commit
+.\release-tool.exe bump patch --dry-run
+.\release-tool.exe bump patch --commit
 git show --stat HEAD
 git push origin main
 ```
@@ -32,7 +36,8 @@ The rest of the [desktop tests](testing.md#desktop-tests) run locally, against t
 **They take over the mouse and keyboard.**
 
 ```powershell
-.\scripts\package-windows.ps1
+blood build grif.release.main -o release-tool.exe
+.\release-tool.exe package
 Push-Location tests\desktop
 blood build desktop.main -o desktop-tests.exe
 .\desktop-tests.exe ..\..\dist\build\grif.exe --input
@@ -47,18 +52,17 @@ DPI, overlay placement or native capture also need a run by hand on a second mon
 The signing key lives outside Git and CI, normally in `%APPDATA%\Grif-release\update-signing.key`.
 `GRIF_SIGNING_KEY` can point to another file. Keep a secure backup. If the key is missing, restore
 it from that backup. Existing installations trust only the public key in [src/update.blood](../src/update.blood)
-(`RELEASE_PUBLIC_KEY`). Compare it with the output of these commands before signing.
+(`RELEASE_PUBLIC_KEY`). Compare it with the output of this command before signing.
 
 ```powershell
-blood build grif.release.main -o release-tool.exe
 .\release-tool.exe public
 ```
 
 Replace the example summary with a one-line description for the update notification.
-`-NoPublish` recreates `dist\github` locally, without creating a release or requiring a tag.
+`--no-publish` recreates `dist\github` locally, without creating a release or requiring a tag.
 
 ```powershell
-.\scripts\package-windows.ps1 -GitHubRelease -NoPublish -Notes "Describe the change here"
+.\release-tool.exe package --github --no-publish --notes "Describe the change here"
 Get-Content dist\github\notes.md
 .\release-tool.exe check dist\github
 if ($LASTEXITCODE -ne 0) { throw "Invalid update feed" }
@@ -68,7 +72,7 @@ if ((Get-Item -LiteralPath $setup).Length -ne $manifest.size) { throw "Size mism
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash -ne $manifest.sha256) { throw "SHA-256 mismatch" }
 ```
 
-The [packaging script](../scripts/package-windows.ps1) builds the executable, checks its embedded
+[`package`](../src/release_package.blood) builds the executable, checks its embedded
 version and scans for local profile and checkout paths. It runs [Inno Setup](../packaging/windows/grif.iss)
 and writes the installer and `SHA256SUMS.txt` under `dist`. Review the staged version, notes and
 filename against the candidate. The feed reader verifies the signature. The last two checks verify
@@ -91,7 +95,7 @@ gh release create $tag --verify-tag --title "Grif $version" --notes-file dist\gi
     $setup dist\github\latest.json dist\github\latest.json.sig
 ```
 
-Running `package-windows.ps1 -GitHubRelease -Notes "..."` without `-NoPublish` instead builds
+Running `release-tool.exe package --github --notes "..."` without `--no-publish` instead builds
 a fresh installer and publishes immediately. It requires a pushed tag pointing at `HEAD`.
 Use the staged commands above to publish the exact bytes you reviewed.
 
@@ -107,10 +111,10 @@ Use the staged commands above to publish the exact bytes you reviewed.
 
 ## Other packaging modes
 
-- `.\scripts\package-windows.ps1` builds a per-user installer that follows GitHub. It publishes nothing.
-- `-UpdateFeed FOLDER` embeds the folder path in the build and publishes to that folder unless
-  `-NoPublish` is present. Use it only for installations that can reach the folder. It cannot be
-  combined with `-GitHubRelease`. See [configuration](configuration.md) for runtime overrides.
+- `.\release-tool.exe package` builds a per-user installer that follows GitHub. It publishes nothing.
+- `--feed FOLDER` embeds the folder path in the build and publishes to that folder unless
+  `--no-publish` is present. Use it only for installations that can reach the folder. It cannot be
+  combined with `--github`. See [configuration](configuration.md) for runtime overrides.
 
 The manifest signature protects the update flow. The installer and `grif.exe` currently have no
 Authenticode signature, so SmartScreen may warn on first install.

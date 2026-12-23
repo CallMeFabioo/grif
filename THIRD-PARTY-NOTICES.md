@@ -2,7 +2,8 @@
 
 Grif itself is distributed under the MIT License (see `LICENSE`).
 
-Everything built by `scripts/package-windows.ps1`. The exact commits are pinned in `package.lock`.
+What is in `grif.exe`. The installer puts the license texts in its `licenses` folder; they come from
+`packaging/licenses` and `assets/fonts`. The exact commits are pinned in `package.lock`.
 
 | Component | License | Source |
 | --- | --- | --- |
@@ -12,9 +13,7 @@ Everything built by `scripts/package-windows.ps1`. The exact commits are pinned 
 | Microsoft Visual C++ runtime library (`libvcruntime`, linked in) | Microsoft Visual Studio license, distributable code | https://visualstudio.microsoft.com/license-terms/ |
 
 Parts of Blood's library that end up in `grif.exe` derive from other work, such as Unicode data,
-libdeflate and Zstandard. Blood's
-[third-party notices](https://github.com/anomalyco/blood/blob/HEAD/THIRD-PARTY-NOTICES.md) name them.
-Before a public release, ship those license texts with the installer.
+libdeflate and Zstandard. `Blood-THIRD-PARTY-NOTICES.md` names them and has their licenses.
 
 The color quantizer in `src/neuquant.blood` is ported from
 [color_quant](https://github.com/image-rs/color_quant) (MIT).

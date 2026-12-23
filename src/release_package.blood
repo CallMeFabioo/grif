@@ -1,0 +1,334 @@
+//! Builds Grif and packages it as a per-user installer (Inno Setup).
+//!
+//! `release-tool package`, from the root of the repository, writes to `dist`:
+//!
+//! - `Grif-<version>-windows-x64-setup.exe`, which needs no administrator rights;
+//! - `SHA256SUMS.txt`, its checksum.
+//!
+//! Releases are built from a copy of the sources in `dist/build` whose `build_info.blood` says so; only such
+//! a copy, once installed, checks for updates. By default no path of this computer is built in, and the
+//! installed copy follows the project's GitHub releases.
+//!
+//! - `--github --notes TEXT` also publishes the installer as the GitHub release of the tag `vX.Y.Z`, which
+//!   has to be pushed already, with `latest.json` and its signature. TEXT is the line that the update
+//!   notification shows. With `--no-publish` the signed files are only left in `dist/github` for review.
+//! - `--feed FOLDER` builds that folder in as the update feed and publishes there, unless `--no-publish`.
+//!   Only for copies that can reach the folder. `--force` publishes even a version that is not newer.
+//! - `--skip-build` packages the `grif.exe` already in `dist/build`.
+namespace grif
+
+priv struct PackageOptions {
+    skip_build: bool = false
+    github: bool = false
+    feed: str = ""
+    notes: str = ""
+    no_publish: bool = false
+    force: bool = false
+}
+
+priv fn package_options(args: [str]) -> PackageOptions fails { ExportError } {
+    let o = PackageOptions {}
+    let i = 0u64
+    while i < args.len() {
+        let value = if i + 1u64 < args.len() { args[i + 1u64] } else { "" }
+        match args[i] {
+            "--skip-build" => o.skip_build = true,
+            "--github" => o.github = true,
+            "--no-publish" => o.no_publish = true,
+            "--force" => o.force = true,
+            "--feed" => {
+                o.feed = value.clone()
+                i += 1u64
+                if value.trim().is_empty() { fail ExportError { message: "--feed needs a folder" } }
+            }
+            "--notes" => {
+                o.notes = value.replace("\r", " ").replace("\n", " ")
+                i += 1u64
+            }
+            _ => fail ExportError { message: RELEASE_USAGE },
+        }
+        i += 1u64
+    }
+    if o.github && o.feed.len() > 0u64 { fail ExportError { message: "--github publishes the installer that follows GitHub; it cannot be combined with --feed" } }
+    if o.github && o.notes.trim().is_empty() { fail ExportError { message: "--github needs --notes: one line shown in the update notification" } }
+    o
+}
+
+/// `path` with every separator as Windows writes it, without the prefix for long paths.
+priv fn windows_path(path: str) -> str {
+    let out = path.replace("/", "\\")
+    if out.starts_with("\\\\?\\UNC\\") { return "\\\\${out[8u64..out.len()]}" }
+    if out.starts_with("\\\\?\\") { return out[4u64..out.len()].clone() }
+    out
+}
+
+/// `build_info.blood` for a build to distribute.
+priv fn packaged_info(info: str, feed: str) -> str fails { ExportError } {
+    let text = feed.replace("\\", "\\\\").replace("$$", "$$$$").replace("\"", "\\\"")
+    if !info.contains("BUILD_PACKAGED: bool = false") || !info.contains("BUILD_UPDATE_FEED: str = \"\"") {
+        fail ExportError { message: "src/build_info.blood does not have the lines this replaces" }
+    }
+    info.replace("BUILD_PACKAGED: bool = false", "BUILD_PACKAGED: bool = true").replace("BUILD_UPDATE_FEED: str = \"\"", "BUILD_UPDATE_FEED: str = \"$text\"")
+}
+
+/// Whether `text` is in `data`, as UTF-8 or UTF-16, in any case and with either path separator.
+priv fn mentions(data: [u8], text: str) -> bool {
+    let fold: Vec<u8> = Vec.with_capacity_u8(data.len())
+    for i in 0u64..data.len() { fold.push(if data[i] == 0x2Fu8 { 0x5Cu8 } else { std.text.ascii_lower(data[i]) }) }
+    let wanted = std.text.ascii_lower_str(text.replace("/", "\\"))
+    let wide = wide_bytes(wanted)
+    has_bytes(fold.view_of(), std.bytes.of_str(wanted)) || has_bytes(fold.view_of(), wide.view_of()[0u64..wide.len() - 2u64])
+}
+
+priv fn copy_to(source: str, target: str) needs { std.sys.Fs } fails { ExportError } {
+    if host_parent(target) is .Some(dir) { std.sys.Fs.make_dir_all(dir) catch { e => fail ExportError { message: "$dir: $e" } } }
+    let _ = std.sys.Fs.copy_file(source, target) catch { e => fail ExportError { message: "$source: $e" } }
+}
+
+priv fn copy_tree(source: str, target: str, suffix: str) needs { std.sys.Fs } fails { ExportError } {
+    let entries = std.sys.Fs.list(source) catch { e => fail ExportError { message: "$source: $e" } }
+    for entry in entries {
+        let (from, to) = ("$source/${entry.name}", "$target/${entry.name}")
+        if entry.kind == std.sys.FileKind.Dir {
+            copy_tree(from, to, suffix)?
+        } else if entry.name.ends_with(suffix) {
+            copy_to(from, to)?
+        }
+    }
+}
+
+/// Makes `path` an empty folder.
+priv fn fresh_folder(path: str) needs { std.sys.Fs } fails { ExportError } {
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove_tree(path)? }
+        std.sys.Fs.make_dir_all(path)?
+    } catch { e => fail ExportError { message: "$path: $e" } }
+}
+
+priv fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { ExportError } {
+    std.sys.Fs.read(path) catch { e => fail ExportError { message: "$path: $e" } }
+}
+
+/// What `program` prints, without the line end.
+priv fn output_of(program: str, args: [str]) -> str needs { std.sys.Process } fails { ExportError } {
+    let command = std.sys.command(program)
+    command.args = args.to_vec()
+    let done = std.sys.Process.run_status(command) catch { e => fail ExportError { message: "could not run $program: $e" } }
+    if done.status != (std.sys.Exit.Code { code: 0u8 }) { fail ExportError { message: "$program ${std.text.join(args.to_vec(), " ")} failed: ${done.stderr.trim()}" } }
+    done.stdout.trim().clone()
+}
+
+/// The manifest that offers the installer `name` with the contents `setup`.
+priv fn manifest_text(version: str, name: str, setup: [u8], notes: str) -> str {
+    let sha256 = std.enc.hex_str(std.crypto.sha256(setup))
+    "{\n  \"version\": ${std.json.encode(version)},\n  \"installer\": ${std.json.encode(name)},\n  \"size\": ${setup.len()},\n  \"sha256\": \"$sha256\",\n  \"notes\": ${std.json.encode(notes)}\n}\n"
+}
+
+/// Writes `latest.json` and its signature into `folder`, for the installer already there.
+priv fn write_manifest(folder: str, name: str, version: str, notes: str, seed: [u8; 32], accepted: [u8; 32]) needs { std.sys.Fs } fails { ExportError } {
+    let staged = "$folder/$UPDATE_MANIFEST.new"
+    write_file(staged, manifest_text(version, name, read_bytes("$folder/$name")?.view_of(), notes))?
+    try {
+        let _ = sign_manifest(staged, seed, accepted)?
+        // Signature first, then the manifest: a copy reading the feed meanwhile sees the old pair or a new
+        // signature that fails and is tried again later, never an unsigned manifest it accepts.
+        std.sys.Fs.rename("$staged.sig", "$folder/$UPDATE_SIGNATURE")?
+        std.sys.Fs.rename(staged, "$folder/$UPDATE_MANIFEST")?
+    } catch {
+        ExportError { message } => {
+            std.sys.Fs.remove(staged) catch { e => fail ExportError { message: "$message; $staged could not be removed either: $e" } }
+            fail ExportError { message }
+        }
+        e => fail ExportError { message: "$folder: $e" }
+    }
+}
+
+/// The installers in `folder` besides the three newest.
+priv fn old_installers(names: [str]) -> Vec<str> {
+    let found: Vec<(semver.Version, str)> = []
+    for name in names {
+        if !name.starts_with("Grif-") || !name.ends_with("-windows-x64-setup.exe") { continue }
+        let version = release_version(name[5u64..name.len() - 22u64].clone()) catch { ExportError { .. } => continue }
+        found.push((version, name.clone()))
+    }
+    found.sort_by { a, b => if newer_version(a.0, b.0) { Ordering.Less } else if newer_version(b.0, a.0) { Ordering.Greater } else { Ordering.Equal } }
+    let out: Vec<str> = []
+    for i in 3u64..std.num.max<u64>(found.len(), 3u64) { out.push(found[i].1.clone()) }
+    out
+}
+
+priv fn step(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("==> $text") }
+
+/// Compiles grif.exe into `dist/build` from a copy of the sources.
+priv fn compile_release(root: str, feed: str) needs { std.sys.Fs, std.sys.Process } fails { ExportError } {
+    fresh_folder("dist/build")?
+    // A copy, so that the checkout never holds a release build's settings.
+    let sources = "dist/build/sources"
+    for file in ["package.blood", "package.lock"] { copy_to(file, "$sources/$file")? }
+    copy_tree("native", "$sources/native", "")?
+    copy_tree("assets/fonts", "$sources/assets/fonts", "")?
+    copy_tree("src", "$sources/src", ".blood")?
+    write_file("$sources/src/build_info.blood", packaged_info(read_file("src/build_info.blood")?, feed)?)?
+    let build = "$root\\dist\\build"
+    // A database of its own: an old one can produce a broken program without an error.
+    run_program("blood", ["--db", "$build\\blood-db", "build", "grif.main", "--release", "-o", "$build\\grif.exe"], sources)?
+}
+
+/// Refuses a grif.exe that should not leave this computer.
+priv fn check_exe(exe: [u8], version: semver.Version, private: [str]) fails { ExportError } {
+    if exe[subsystem_at(exe)?] != 2u8 || !has_bytes(exe, version_info(version).view_of()) {
+        fail ExportError { message: "dist/build/grif.exe is not a stamped ${version.to_str()}; run without --skip-build" }
+    }
+    for path in private {
+        if path.len() > 3u64 && mentions(exe, path) { fail ExportError { message: "grif.exe contains '$path'; do not share this build" } }
+    }
+    // A PC without the Visual C++ runtime must be able to start it.
+    for library in ["vcruntime1", "msvcp1"] {
+        if mentions(exe, library) { fail ExportError { message: "grif.exe needs $library*.dll, which Windows does not include" } }
+    }
+}
+
+priv fn inno_setup() -> str needs { WinSys, std.sys.Fs } fails { ExportError } {
+    for folder in [
+        "${env_var("LOCALAPPDATA") ?? ""}\\Programs",
+        env_var("ProgramFiles(x86)") ?? "",
+        env_var("ProgramFiles") ?? "",
+    ] {
+        let path = "$folder\\Inno Setup 6\\ISCC.exe"
+        if is_file(path) { return path }
+    }
+    fail ExportError { message: "Inno Setup 6 not found. Install it with: winget install JRSoftware.InnoSetup" }
+}
+
+pub fn package_release(args: [str]) -> str needs { WinSys, ExeResources, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ExportError } {
+    let o = package_options(args)?
+    let version = project_version()?
+    let label = version.to_str()
+    let root = windows_path(std.sys.Fs.resolve(".") catch { e => fail ExportError { message: "$e" } })
+    let feed = if o.feed.is_empty() { "" } else {
+        std.sys.Fs.make_dir_all(o.feed) catch { e => fail ExportError { message: "${o.feed}: $e" } }
+        windows_path(std.sys.Fs.resolve(o.feed) catch { e => fail ExportError { message: "${o.feed}: $e" } })
+    }
+    // What would stop the publication is found before the long build.
+    let publish = !o.no_publish && (o.github || feed.len() > 0u64)
+    let seed = if o.github || publish { load_seed(release_key_path())? } else { [0u8; 32] }
+    if o.github && publish {
+        let tagged = output_of("git", ["rev-parse", "v$label^{commit}"])?
+        if output_of("git", ["rev-parse", "HEAD"])? != tagged { fail ExportError { message: "HEAD is not v$label; check out the tagged commit to publish it" } }
+    }
+    if feed.len() > 0u64 && publish && !o.force && is_file("$feed\\$UPDATE_MANIFEST") {
+        let offered = Release.parse(read_file("$feed\\$UPDATE_MANIFEST")?) catch { _ => fail ExportError { message: "$feed has a broken $UPDATE_MANIFEST (--force replaces it)" } }
+        if !newer_version(version, offered.version) { fail ExportError { message: "the feed already has ${offered.version.to_str()} (--force publishes $label anyway)" } }
+    }
+    let inno = inno_setup()?
+
+    if !o.skip_build {
+        step("Compiling Grif $label; updates from ${if feed.is_empty() { "GitHub" } else { feed }}")
+        compile_release(root, feed)?
+        stamp_exe("dist/build/grif.exe", version, "assets/grif.ico")?
+    }
+    // With a feed, its path is in the program on purpose.
+    let private: Vec<str> = if feed.is_empty() { [env_var("USERPROFILE") ?? "", root.clone()] } else { [] }
+    check_exe(read_bytes("dist/build/grif.exe")?.view_of(), version, private.view_of())?
+
+    step("Building the installer")
+    let stage = "dist/setup-files"
+    fresh_folder(stage)?
+    copy_to("dist/build/grif.exe", "$stage/grif.exe")?
+    for file in ["README.md", "LICENSE", "THIRD-PARTY-NOTICES.md", "CHANGELOG.md"] { copy_to(file, "$stage/$file")? }
+    copy_to("assets/fonts/Inter-LICENSE.txt", "$stage/licenses/Inter-LICENSE.txt")?
+    copy_tree("packaging/licenses", "$stage/licenses", "")?
+    run_program(inno, [
+        "/Q", "/DAppVersion=$label", "/DAppVersionNumeric=$label", "/DSourceDir=$root\\dist\\setup-files", "/DOutputDir=$root\\dist",
+        "/DIconFile=$root\\assets\\grif.ico", "$root\\packaging\\windows\\grif.iss",
+    ], "")?
+    std.sys.Fs.remove_tree(stage) catch { e => fail ExportError { message: "$stage: $e" } }
+    let name = "Grif-$label-windows-x64-setup.exe"
+    let setup = read_bytes("dist/$name")?
+    let sha256 = std.enc.hex_str(std.crypto.sha256(setup.view_of()))
+    write_file("dist/SHA256SUMS.txt", "$sha256  $name\n")?
+
+    let result = "not published (--github or --feed does that)"
+    if o.github {
+        fresh_folder("dist/github")?
+        copy_to("dist/$name", "dist/github/$name")?
+        write_manifest("dist/github", name, label, o.notes, seed, RELEASE_PUBLIC_KEY)?
+        let notes = release_notes(read_file("CHANGELOG.md")?, label)
+        write_file("dist/github/notes.md", "${if notes.is_empty() { o.notes } else { notes }}\n")?
+        result = "signed files ready for review in dist/github; not published"
+        if publish {
+            step("Publishing v$label on GitHub")
+            run_program("gh", [
+                "release", "create", "v$label", "--verify-tag", "--title", "Grif $label", "--notes-file", "dist/github/notes.md",
+                "dist/github/$name", "dist/github/$UPDATE_MANIFEST", "dist/github/$UPDATE_SIGNATURE",
+            ], "")?
+            result = "published on GitHub"
+        }
+    } else if feed.len() > 0u64 {
+        result = "not published; the feed built in is $feed"
+        if publish {
+            copy_to("dist/$name", "$feed\\$name")?
+            write_manifest(feed, name, label, o.notes, seed, RELEASE_PUBLIC_KEY)?
+            let names: Vec<str> = []
+            for entry in std.sys.Fs.list(feed) catch { e => fail ExportError { message: "$feed: $e" } } { names.push(entry.name.clone()) }
+            for old in old_installers(names.view_of()) { std.sys.Fs.remove("$feed\\$old") catch { e => fail ExportError { message: "$old: $e" } } }
+            result = "published in $feed"
+        }
+    }
+    "dist/$name (${setup.len()} bytes)\n$sha256\n$result"
+}
+
+test "package options that do not go together are refused" {
+    let o = package_options(["--github", "--notes", "Two\nlines", "--no-publish"])?
+    assert o.github && o.no_publish && !o.force && o.notes == "Two lines"
+    let bad: Vec<Vec<str>> = [["--github"], ["--github", "--notes", "x", "--feed", "f"], ["--feed"], ["--what"]]
+    for args in bad {
+        let refused = try {
+            let _ = package_options(args.view_of())?
+            false
+        } catch { ExportError { .. } => true }
+        assert refused
+    }
+}
+
+test "a packaged build says so and names its feed" {
+    provide { std.sys.Host } {
+        let info = std.sys.Fs.read_text("src/build_info.blood")?
+        let packaged = packaged_info(info, "C:\\a $$b")?
+        assert packaged.contains("BUILD_PACKAGED: bool = true")
+        assert packaged.contains("BUILD_UPDATE_FEED: str = \"C:\\\\a $$$$b\"")
+        assert windows_path("\\\\?\\C:\\x/y") == "C:\\x\\y" && windows_path("\\\\?\\UNC\\nas\\z") == "\\\\nas\\z"
+    }
+}
+
+test "paths of this computer are found in any form" {
+    let data = std.bytes.of_str("..c:/users/ME/grif..")
+    assert mentions(data, "C:\\Users\\me") && !mentions(data, "C:\\Users\\you")
+    let wide = wide_bytes("xC:\\Users\\Me\\")
+    assert mentions(wide.view_of(), "c:\\users\\me")
+}
+
+test "a published manifest is signed and names its installer" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("grif-publish")?
+        defer d.close_quiet()
+        let name = "Grif-9.9.9-windows-x64-setup.exe"
+        std.sys.write_text(host_join(d.path(), name), "setup")?
+        // Twice: the second one replaces the first.
+        for notes in ["Old", "A \"quoted\" note"] {
+            write_manifest(d.path(), name, "9.9.9", notes, TEST_SEED, test_public())?
+        }
+        let manifest = std.sys.Fs.read(host_join(d.path(), UPDATE_MANIFEST))?
+        verify_with(test_public(), manifest.view_of(), std.sys.Fs.read(host_join(d.path(), UPDATE_SIGNATURE))?.view_of())?
+        let release = Release.parse(std.text.from_utf8_slice(manifest.view_of())?)?
+        assert release.installer == name && release.size == 5u64 && release.notes == "A \"quoted\" note"
+        assert std.sys.Fs.list(d.path())?.len() == 3u64
+    }
+}
+
+test "a feed keeps its three newest installers" {
+    let names: Vec<str> = ["latest.json", "Grif-notes.txt"]
+    for v in ["0.9.0", "0.10.0", "0.2.0", "1.0.0", "0.1.9"] { names.push("Grif-$v-windows-x64-setup.exe") }
+    let old = old_installers(names.view_of())
+    assert old == ["Grif-0.2.0-windows-x64-setup.exe", "Grif-0.1.9-windows-x64-setup.exe"]
+}

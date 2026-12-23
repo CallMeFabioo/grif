@@ -1,0 +1,173 @@
+//! Gives a built grif.exe its icon, version details and window mode.
+//!
+//! Blood links every program as a console program with Blood's own version details. This replaces the
+//! version resource, adds the icon and marks the file as a windowed program, so that starting Grif never
+//! opens a console. It comes before the file is signed or hashed.
+namespace grif
+
+/// Windows' own functions for changing the resources of a program file.
+pub extern service ExeResources {
+    fn begin(@ptr file: [u16], delete_existing: i32) -> i64 = "BeginUpdateResourceW"
+    fn update(handle: i64, kind: u64, name: u64, language: u16, @ptr data: [u8], size: u32) -> i32 = "UpdateResourceW"
+    fn finish(handle: i64, discard: i32) -> i32 = "EndUpdateResourceW"
+}
+
+priv const RT_ICON: u64 = 3u64
+priv const RT_GROUP_ICON: u64 = 14u64
+priv const RT_VERSION: u64 = 16u64
+priv const LANG_ENGLISH: u16 = 0x409u16
+
+priv fn read_u16(data: [u8], at: u64) -> u64 { data[at].to_u64() + data[at + 1u64].to_u64() * 256u64 }
+priv fn read_u32(data: [u8], at: u64) -> u64 { read_u16(data, at) + read_u16(data, at + 2u64) * 65_536u64 }
+
+/// Text as UTF-16 with its final zero, as bytes.
+priv fn wide_bytes(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for unit in std.utf16.utf8_to_utf16(text) { out.push_u16_le(unit) }
+    out.push_u16_le(0u16)
+    out
+}
+
+/// A node of a VERSIONINFO resource: length, value length, whether the value is text, key, value and
+/// children, each on a 4-byte boundary.
+priv fn version_node(key: str, value: [u8], value_length: u64, is_text: bool, children: [std.bytes.Bytes]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u16_le(0u16)
+    out.push_u16_le(value_length.to_u16())
+    out.push_u16_le(if is_text { 1u16 } else { 0u16 })
+    out.push_bytes(wide_bytes(key).view_of())
+    while out.len() % 4u64 != 0u64 { out.push_byte(0u8) }
+    out.push_bytes(value)
+    for i in 0u64..children.len() {
+        while out.len() % 4u64 != 0u64 { out.push_byte(0u8) }
+        out.push_bytes(children[i].view_of())
+    }
+    let length = out.len()
+    let head = out.slice_mut(0u64, 2u64)
+    head[0u64] = (length % 256u64).to_u8()
+    head[1u64] = (length / 256u64).to_u8()
+    out
+}
+
+/// The version resource of grif.exe.
+priv fn version_info(version: semver.Version) -> std.bytes.Bytes {
+    let fixed = std.bytes.Bytes.new()
+    let high = (version.major * 65_536u64 + version.minor).to_u32()
+    let low = (version.patch * 65_536u64).to_u32()
+    // Signature, structure version, file and product version, flags mask, flags, Windows NT, program.
+    for field in [0xFEEF04BDu32, 0x10000u32, high, low, high, low, 0x3Fu32, 0u32, 0x40004u32, 1u32, 0u32, 0u32, 0u32] {
+        fixed.push_u32_le(field)
+    }
+    let label = version.to_str()
+    let entries: Vec<std.bytes.Bytes> = []
+    for (key, text) in [
+        ("CompanyName", "Grif contributors"),
+        ("FileDescription", "Grif"),
+        ("FileVersion", label.clone()),
+        ("InternalName", "grif.exe"),
+        ("LegalCopyright", "Copyright (c) 2026 Grif contributors. MIT License."),
+        ("OriginalFilename", "grif.exe"),
+        ("ProductName", "Grif"),
+        ("ProductVersion", label),
+        ("Comments", "Record a screen region and turn it into a GIF."),
+    ] {
+        let value = wide_bytes(text)
+        entries.push(version_node(key, value.view_of(), value.len() / 2u64, true, []))
+    }
+    let table = version_node("040904b0", [], 0u64, true, entries.view_of())
+    let strings = version_node("StringFileInfo", [], 0u64, true, [table])
+    let translation = version_node("Translation", [0x09u8, 0x04u8, 0xB0u8, 0x04u8], 4u64, false, [])
+    let var = version_node("VarFileInfo", [], 0u64, true, [translation])
+    version_node("VS_VERSION_INFO", fixed.view_of(), 52u64, false, [strings, var])
+}
+
+/// The images of an `.ico` file and the group resource that names them by number, from 1.
+priv fn icon_resources(ico: [u8]) -> (std.bytes.Bytes, Vec<Vec<u8>>) fails { ExportError } {
+    if ico.len() < 6u64 || read_u16(ico, 2u64) != 1u64 || read_u16(ico, 4u64) == 0u64 { fail ExportError { message: "not an icon" } }
+    let count = read_u16(ico, 4u64)
+    if ico.len() < 6u64 + 16u64 * count { fail ExportError { message: "the icon is cut short" } }
+    let group = std.bytes.Bytes.new()
+    let images: Vec<Vec<u8>> = []
+    group.push_bytes(ico[0u64..6u64])
+    for i in 0u64..count {
+        let entry = 6u64 + 16u64 * i
+        let (size, offset) = (read_u32(ico, entry + 8u64), read_u32(ico, entry + 12u64))
+        if offset + size > ico.len() { fail ExportError { message: "the icon is cut short" } }
+        images.push(ico[offset..offset + size].to_vec())
+        // In the file an image is found by its offset, in the program by its number.
+        group.push_bytes(ico[entry..entry + 12u64])
+        group.push_u16_le((i + 1u64).to_u16())
+    }
+    (group, images)
+}
+
+/// Where a program file says whether it opens a console: 3 is console, 2 is windows.
+priv fn subsystem_at(exe: [u8]) -> u64 fails { ExportError } {
+    let header = if exe.len() > 0x40u64 { read_u32(exe, 0x3Cu64) } else { exe.len() }
+    if header + 0x5Eu64 > exe.len() || read_u32(exe, header) != 0x4550u64 { fail ExportError { message: "not a Windows program" } }
+    let at = header + 0x5Cu64
+    let subsystem = read_u16(exe, at)
+    if subsystem != 2u64 && subsystem != 3u64 { fail ExportError { message: "unexpected subsystem $subsystem" } }
+    at
+}
+
+/// Whether `part` is somewhere in `data`.
+priv fn has_bytes(data: [u8], part: [u8]) -> bool {
+    if part.len() == 0u64 || part.len() > data.len() { return false }
+    for at in 0u64..=(data.len() - part.len()) {
+        if data[at] == part[0u64] && data[at..at + part.len()] == part { return true }
+    }
+    false
+}
+
+/// Stamps the program at `path`.
+pub fn stamp_exe(path: str, version: semver.Version, icon: str) needs { std.sys.Fs, ExeResources } fails { ExportError } {
+    let ico = std.sys.Fs.read(icon) catch { e => fail ExportError { message: "$icon: $e" } }
+    let (group, images) = icon_resources(ico.view_of())?
+    let details = version_info(version)
+    let name = std.utf16.utf8_to_utf16(path)
+    name.push(0u16)
+    let written = {
+        let handle = ExeResources.begin(name.view_of(), 0i32)
+        if handle == 0i64 { false } else {
+            let ok = ExeResources.update(handle, RT_GROUP_ICON, 1u64, LANG_ENGLISH, group.view_of(), group.len().to_u32()) != 0i32
+                && ExeResources.update(handle, RT_VERSION, 1u64, LANG_ENGLISH, details.view_of(), details.len().to_u32()) != 0i32
+            for i in 0u64..images.len() {
+                let image = images[i].view_of()
+                ok = ok && ExeResources.update(handle, RT_ICON, i + 1u64, LANG_ENGLISH, image, image.len().to_u32()) != 0i32
+            }
+            ExeResources.finish(handle, if ok { 0i32 } else { 1i32 }) != 0i32 && ok
+        }
+    }
+    if !written { fail ExportError { message: "could not change the resources of $path" } }
+    let exe = std.sys.Fs.read(path) catch { e => fail ExportError { message: "$path: $e" } }
+    let at = subsystem_at(exe.view_of())?
+    exe[at] = 2u8
+    if !has_bytes(exe.view_of(), details.view_of()) { fail ExportError { message: "$path did not keep its version details" } }
+    std.sys.Fs.write(path, exe) catch { e => fail ExportError { message: "$path: $e" } }
+}
+
+test "the version details have the layout Windows reads" {
+    let info = version_info(semver.Version.new(1u64, 2u64, 3u64))
+    let data = info.view_of()
+    assert read_u16(data, 0u64) == data.len() && read_u16(data, 2u64) == 52u64 && read_u16(data, 4u64) == 0u64
+    // The key takes 32 bytes after the three numbers; the fixed part starts on the next boundary.
+    assert read_u32(data, 40u64) == 0xFEEF04BDu64
+    assert read_u32(data, 48u64) == 0x10002u64 && read_u32(data, 52u64) == 0x30000u64
+    assert has_bytes(data, wide_bytes("1.2.3").view_of()) && has_bytes(data, wide_bytes("ProductVersion").view_of())
+}
+
+test "the committed icon becomes numbered images" {
+    provide { std.sys.Host } {
+        let ico = std.sys.Fs.read("assets/grif.ico")?
+        let (group, images) = icon_resources(ico.view_of())?
+        assert images.len() == read_u16(ico.view_of(), 4u64)
+        assert group.len() == 6u64 + 14u64 * images.len()
+        assert read_u16(group.view_of(), 6u64 + 12u64) == 1u64
+        let refused = try {
+            let _ = icon_resources(ico.view_of()[0u64..40u64])?
+            false
+        } catch { ExportError { .. } => true }
+        assert refused
+    }
+}

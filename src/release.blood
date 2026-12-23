@@ -1,4 +1,5 @@
-//! The maintainer's release tool: signs the update manifest and reads feeds the way the app does.
+//! The maintainer's release tool: changes the version, packages Grif, signs the update manifest and reads
+//! feeds the way the app does. Run it from the root of the repository.
 //!
 //! Installed copies accept a `latest.json` only with a `latest.json.sig` made by the release key;
 //! the public half is built into the app (`RELEASE_PUBLIC_KEY` in `update.blood`). The secret stays
@@ -6,6 +7,9 @@
 //!
 //! ```powershell
 //! blood build grif.release.main -o release-tool.exe
+//! .\release-tool.exe bump minor --commit             # the next version; --dry-run only shows it
+//! .\release-tool.exe package                          # builds the installer; see release_package.blood
+//! .\release-tool.exe stamp grif.exe 1.2.3             # icon, version details and no console
 //! .\release-tool.exe keygen                           # once: writes the secret, prints the public key
 //! .\release-tool.exe sign dist\github\latest.json
 //! .\release-tool.exe verify dist\github\latest.json
@@ -19,7 +23,7 @@
 //! longer be updated.
 namespace grif
 
-priv const RELEASE_USAGE: str = "usage: release-tool keygen | public | sign <latest.json> | verify <latest.json> | check [feed] | icon <grif.ico>"
+const RELEASE_USAGE: str = "usage: release-tool bump patch|minor|major|X.Y.Z [--dry-run] [--commit] [--tag] [--force] | package [--github --notes TEXT | --feed FOLDER] [--no-publish] [--skip-build] [--force] | stamp <grif.exe> <X.Y.Z> | keygen | public | sign <latest.json> | verify <latest.json> | check [feed] | icon <grif.ico>"
 
 priv fn release_key_path() -> str needs { WinSys } {
     let chosen = env_var("GRIF_SIGNING_KEY") ?? ""
@@ -57,9 +61,15 @@ priv fn sign_manifest(path: str, seed: [u8; 32], accepted: [u8; 32]) -> str need
 }
 
 /// Carries out one command; what to print.
-pub fn release_command_run(args: [str]) -> str needs { WinSys, WebGet, std.sys.Fs, std.sys.Random } fails { ExportError } {
+pub fn release_command_run(args: [str]) -> str needs { WinSys, WebGet, ExeResources, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Stdio } fails { ExportError } {
     let command = if args.len() > 0u64 { args[0u64] } else { "" }
     let target = if args.len() > 1u64 { args[1u64] } else { "" }
+    if command == "bump" { return bump(args[1u64..args.len()])? }
+    if command == "package" { return package_release(args[1u64..args.len()])? }
+    if command == "stamp" && args.len() == 3u64 {
+        stamp_exe(target, release_version(args[2u64])?, "assets/grif.ico")?
+        return "stamped: $target"
+    }
     let key = release_key_path()
     if command == "keygen" && args.len() == 1u64 {
         if is_file(key) { fail ExportError { message: "$key already exists; refusing to replace a signing key" } }

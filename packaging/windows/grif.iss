@@ -1,4 +1,4 @@
-; Grif installer (Inno Setup 6). Built by scripts/package-windows.ps1, which passes:
+; Grif installer (Inno Setup 6). Built by `release-tool package`, which passes:
 ;   /DAppVersion=0.1.0  /DAppVersionNumeric=0.1.0  /DSourceDir=<folder with the files>
 ;   /DOutputDir=<where the setup goes>  /DIconFile=<grif.ico>
 ;
@@ -75,7 +75,7 @@ Source: "{#SourceDir}\grif.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\Inter-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#SourceDir}\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

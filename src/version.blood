@@ -1,8 +1,8 @@
-//! The running build's version and whether it came from the packaging script.
+//! The running build's version and whether it was packaged for distribution.
 namespace grif
 
-/// The same as in `package.blood`: `scripts/bump-version.ps1` changes both.
-pub const GRIF_VERSION: str = "0.6.1"
+/// The same as in `package.blood`: `release-tool bump` changes both.
+pub const GRIF_VERSION: str = "0.7.0"
 
 /// Whether this executable was built for distribution.
 pub fn is_packaged() -> bool { BUILD_PACKAGED }
