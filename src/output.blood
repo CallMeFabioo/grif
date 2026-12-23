@@ -59,7 +59,7 @@ pub fn TempGif.create(dir: str, unique: u64) -> (TempGif, std.os.Fd) needs { std
 
 /// The temporary file's path.
 pub fn TempGif.path(t: TempGif) -> str {
-    t.path
+    t.path.clone()
 }
 
 /// Moves the temp file to `grif-<date>.gif` (or `-2`, `-3`, …) without overwriting anything.
@@ -127,18 +127,30 @@ priv fn TempGif.publish_as(
         } catch { e => .Err(e) }
         match reserved {
             .Ok(fd) => {
-                std.sys.Fs.close(fd) catch { _ => {} }
-                let renamed = try {
-                    std.sys.Fs.rename(t.path, target)?;
+                let closed: bool = try {
+                    std.sys.Fs.close(fd)?;
                     true
                 } catch { std.sys.IoError { .. } => false }
-                if renamed { return target }
-                std.sys.Fs.remove(target) catch { _ => {} }
-                t.abandon()
-                fail std.sys.io(std.sys.IoKind.Other { code: 0i32 }, target)
+                if !closed {
+                    let _ = remove_quiet(target);
+                    t.abandon()
+                    fail std.sys.io(std.sys.IoKind.Other { code: 0i32 }, target)
+                }
+                let renamed: Result<(), std.sys.IoError> = try {
+                    std.sys.Fs.rename(t.path, target)?;
+                    .Ok(())
+                } catch { e => .Err(e) }
+                match renamed {
+                    .Ok(_) => return target,
+                    .Err(e) => {
+                        let _ = remove_quiet(target);
+                        t.abandon()
+                        fail e
+                    }
+                }
             }
             .Err(e) => {
-                let taken = try { std.sys.Fs.lstat(target)?; true } catch { _ => false }
+                let taken = try { std.sys.Fs.lstat(target)?; true } catch { std.sys.IoError { .. } => false }
                 if taken { continue }
                 t.abandon()
                 fail e
@@ -149,11 +161,15 @@ priv fn TempGif.publish_as(
     fail std.sys.io(std.sys.IoKind.Exists, base)
 }
 
+/// Best-effort file removal: true when the path is gone afterwards.
+pub fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
 /// Removes the temporary file if it was never published.
-pub fn TempGif.abandon(move t: TempGif) needs { std.sys.Fs } {
-    if !t.published {
-        std.sys.Fs.remove(t.path) catch { _ => {} }
-    }
+pub fn TempGif.abandon(move t: TempGif) -> bool needs { std.sys.Fs } {
+    if t.published { return true }
+    remove_quiet(t.path)
 }
 
 /// Removes temp files left by interrupted runs. Returns how many were removed.
@@ -248,8 +264,8 @@ test "creation failure in an invalid folder is reported" {
         match outcome {
             .Err(_) => {}
             .Ok((t, fd)) => {
-                std.sys.Fs.close(fd) catch { _ => {} }
-                t.abandon()
+                let _ = try std.sys.Fs.close(fd);
+                let _abandoned = t.abandon()
             }
         }
     }

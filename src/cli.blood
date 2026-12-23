@@ -1,0 +1,59 @@
+//! Command-line mode to test capture without UI:
+//! `grif --record-region X,Y,W,H --seconds SECONDS [--output-dir OUTPUT_FOLDER] [--no-cursor] [--fps N]`.
+//! X,Y,W,H in global physical desktop pixels.
+namespace grif
+
+/// Parses `X,Y,W,H` (trimmed, signed origin, positive size) into `(x, y, w, h)`.
+pub fn parse_rect(s: str) -> Option<(i32, i32, u32, u32)> {
+    let parts = s.split(",")
+    if parts.len() != 4u64 { return .None }
+    let x = std.num.parse_i64(parts[0].trim()) ?? return .None
+    let y = std.num.parse_i64(parts[1].trim()) ?? return .None
+    let w = std.num.parse_i64(parts[2].trim()) ?? return .None
+    let h = std.num.parse_i64(parts[3].trim()) ?? return .None
+    if w <= 0i64 || h <= 0i64 || w > std.u32.MAX.to_i64() || h > std.u32.MAX.to_i64() { return .None }
+    if x < std.i32.MIN.to_i64() || x > std.i32.MAX.to_i64() || y < std.i32.MIN.to_i64() || y > std.i32.MAX.to_i64() {
+        return .None
+    }
+    .Some((x.to_i32(), y.to_i32(), w.to_u32(), h.to_u32()))
+}
+
+/// The value following `--name` in `args`, if any.
+pub fn arg_value(args: [str], name: str) -> Option<str> {
+    let i = 0u64
+    while i < args.len {
+        if args[i] == name {
+            if i + 1u64 < args.len {
+                return .Some(args[i + 1u64].clone())
+            }
+            return .None
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// True when `args` contains the exact flag `name`.
+pub fn has_flag(args: [str], name: str) -> bool {
+    for a in args {
+        if a == name { return true }
+    }
+    false
+}
+
+test "region is parsed" {
+    assert parse_rect("-10, 20,300,40") == .Some((-10i32, 20i32, 300u32, 40u32))
+    assert parse_rect("1,2,0,4") is .None
+    assert parse_rect("1,2,3") is .None
+    assert parse_rect("1,2,3,x") is .None
+    assert parse_rect("99999999999,0,1,1") is .None
+}
+
+test "arguments and flags are found positionally" {
+    let args: Vec<str> = ["grif", "--record-region", "0,0,10,10", "--fps", "20", "--no-cursor"]
+    assert arg_value(args, "--record-region") == .Some("0,0,10,10")
+    assert arg_value(args, "--fps") == .Some("20")
+    assert arg_value(args, "--seconds") is .None
+    assert has_flag(args, "--no-cursor")
+    assert !has_flag(args, "--seconds")
+}

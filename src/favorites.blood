@@ -55,7 +55,7 @@ pub fn Favorite.validate(f: Favorite, current: MonitorGeometry, max: (u32, u32))
         .Ok(f.rect.validate_size(max)?)
     } catch { err => match err {
         SelectionError.Empty => .Err(FavoriteError.Empty),
-        SelectionError.TooLarge { w, h, max } => .Err(FavoriteError.TooLarge { w, h, max }),
+        SelectionError.TooLarge { w, h, max: limit } => .Err(FavoriteError.TooLarge { w, h, max: limit }),
     } }
     match checked {
         .Ok(_) => {}
@@ -157,7 +157,10 @@ priv fn valid_favorite(item: Favorite) -> bool {
     let ex = m.origin.0.to_i64() + m.size.0.to_i64()
     let ey = m.origin.1.to_i64() + m.size.1.to_i64()
     if ex > std.i32.MAX.to_i64() || ey > std.i32.MAX.to_i64() { return false }
-    try { item.validate(m, (7680u32, 4320u32))?; true } catch { _ => false }
+    let checked: Result<(), FavoriteError> = try {
+        .Ok(item.validate(m, (7680u32, 4320u32))?)
+    } catch { err => .Err(err) }
+    checked.is_ok()
 }
 
 /// Loads valid favorites from `<config>.favorites.json`, dropping unsafe or duplicate entries.

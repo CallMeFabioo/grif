@@ -117,7 +117,7 @@ test "stale files disappear and clearing history keeps the recordings" {
             files.push(move path)
             recent.update(.None, .Some(files[files.len() - 1u64].clone()))
         }
-        try { std.sys.Fs.remove(files[5u64])? } catch { std.sys.IoError { .. } => {} }
+        let _ = try std.sys.Fs.remove(files[5u64]);
         let reloaded = Recent.load(cfg)
         let want: Vec<str> = []
         want.push(files[6u64].clone())

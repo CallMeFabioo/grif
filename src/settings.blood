@@ -341,7 +341,7 @@ test "sanitized reverts out of range values" {
         s.update_source = .Some("")
         s.profiles.truncate(0u64)
         s.profiles.push(Profile {
-            name: " good ".clone(),
+            name: " good ",
             fps: 15u32,
             cursor: true,
             max_duration_secs: 60u32,
@@ -349,7 +349,7 @@ test "sanitized reverts out of range values" {
             demo: DemoOptions {},
         })
         s.profiles.push(Profile {
-            name: "bad".clone(),
+            name: "bad",
             fps: 0u32,
             cursor: true,
             max_duration_secs: 60u32,
