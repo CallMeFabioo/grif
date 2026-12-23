@@ -1,0 +1,173 @@
+//! Small clipped overlays. Only the fixed shortcut glyphs below can become text.
+namespace grif
+
+priv const DEMO_INK: [u8; 3] = [20, 25, 36]
+priv const DEMO_WHITE: [u8; 3] = [250, 252, 255]
+
+priv fn demo_blend(mut frame: RgbaFrame, x: i32, y: i32, color: [u8; 3], opacity: f32) {
+    if x < 0i32 || y < 0i32 || x >= frame.width.to_i32() || y >= frame.height.to_i32() {
+        return
+    }
+    let offset = (y.to_u64() * frame.width.to_u64() + x.to_u64()) * 4u64
+    for c in 0..3u64 {
+        let base = frame.data[offset + c].to_f32()
+        let value = color[c].to_f32()
+        frame.data[offset + c] = fclamp(base + (value - base) * opacity, 0.0f32, 255.0f32).round().to_u8()
+    }
+}
+
+priv fn demo_circle(mut frame: RgbaFrame, at: (i32, i32), radius: f32, fill: f32, color: [u8; 3], alpha: f32) {
+    let (x, y) = at
+    let extent = radius.ceil().to_i32() + 3i32
+    for dy in -extent..=extent {
+        for dx in -extent..=extent {
+            let sq = (dx * dx + dy * dy).to_f32()
+            let distance = sq.sqrt() - radius
+            let edge = distance.abs()
+            if edge < 2.5f32 {
+                demo_blend(mut frame, x + dx, y + dy, DEMO_INK, fmin(2.5f32 - edge, 1.0f32) * 0.75f32 * alpha)
+                demo_blend(mut frame, x + dx, y + dy, color, fclamp(1.6f32 - edge, 0.0f32, 1.0f32) * alpha)
+            } else if fill > 0.0f32 && distance < 0.0f32 {
+                demo_blend(mut frame, x + dx, y + dy, color, fill * alpha)
+            }
+        }
+    }
+}
+
+/// Cursor halo: a soft yellow ring around the pointer.
+pub fn demo_halo(mut frame: RgbaFrame, at: (i32, i32)) {
+    demo_circle(mut frame, at, 19.0f32, 0.25f32, [255u8, 214u8, 51u8], 0.95f32)
+}
+
+/// Expanding click ring: blue for the left button, a double pink ring for the right.
+pub fn demo_ring(mut frame: RgbaFrame, at: (i32, i32), button: DemoButton, phase: f32) {
+    let radius = 10.0f32 + 24.0f32 * phase
+    let alpha = 1.0f32 - phase * phase
+    match button {
+        .Left => demo_circle(mut frame, at, radius, 0.0f32, [54u8, 201u8, 255u8], alpha),
+        .Right => {
+            demo_circle(mut frame, at, radius, 0.0f32, [255u8, 122u8, 156u8], alpha)
+            demo_circle(mut frame, at, radius - 6.0f32, 0.0f32, [255u8, 122u8, 156u8], alpha)
+        }
+    }
+}
+
+/// Scroll arrow drifting away from the pointer in the wheel's direction.
+pub fn demo_arrow(mut frame: RgbaFrame, at: (i32, i32), direction: DemoDirection, phase: f32) {
+    let (x, y) = at
+    let (dx, dy) = match direction {
+        .Up => (0i32, -1i32),
+        .Down => (0i32, 1i32),
+        .Left => (-1i32, 0i32),
+        .Right => (1i32, 0i32),
+    }
+    let distance = 22i32 + (phase * 15.0f32).to_i32()
+    let cx = clamp_center(x + dx * distance, frame.width)
+    let cy = clamp_center(y + dy * distance, frame.height)
+    let alpha = 1.0f32 - phase * phase
+    for along in -12i32..=12i32 {
+        for across in -12i32..=12i32 {
+            let px = cx + along * dx - across * dy
+            let py = cy + along * dy + across * dx
+            if along * along + across * across <= 144i32 {
+                demo_blend(mut frame, px, py, DEMO_INK, alpha * 0.88f32)
+            }
+            let shaft = along >= -7i32 && along <= 5i32 && across.abs() <= 1i32
+            let head = across.abs() <= 6i32 && (along + across.abs() - 6i32).abs() <= 1i32
+            if shaft || head {
+                demo_blend(mut frame, px, py, DEMO_WHITE, alpha)
+            }
+        }
+    }
+}
+
+priv fn clamp_center(pos: i32, size: u32) -> i32 {
+    let hi = std.num.max<u32>(size, 25u32).to_i32() - 13i32
+    std.num.clamp<i32>(pos, 12i32, hi)
+}
+
+/// Shortcut badge: a rounded ink pill with a 5x7 glyph row for Ctrl and the chord.
+pub fn demo_badge(mut frame: RgbaFrame, key: DemoShortcut, alpha: f32) {
+    // Five bits per row, 5x7 glyphs for Ctrl and the three allowed chords.
+    let C: [u8; 7] = [14u8, 17u8, 16u8, 16u8, 16u8, 17u8, 14u8]
+    let chord: [u8; 7] = match key {
+        .Copy => C,
+        .Paste => [17u8, 17u8, 17u8, 17u8, 17u8, 10u8, 4u8],
+        .Undo => [31u8, 1u8, 2u8, 4u8, 8u8, 16u8, 31u8],
+    }
+    let glyphs: [[u8; 7]; 5] = [
+        C,
+        [8u8, 8u8, 30u8, 8u8, 8u8, 9u8, 6u8],
+        [0u8, 0u8, 22u8, 25u8, 16u8, 16u8, 16u8],
+        [12u8, 4u8, 4u8, 4u8, 4u8, 4u8, 14u8],
+        chord,
+    ]
+    let w = frame.width.to_i32()
+    let h = frame.height.to_i32()
+    let scale = std.num.min<i32>(std.num.min<i32>(w / 43i32, h / 15i32), 3i32)
+    if scale == 0i32 {
+        return
+    }
+    let width = 43i32 * scale
+    let height = 13i32 * scale
+    let left = (w - width) / 2i32
+    let top = h - height - std.num.min<i32>(h / 12i32, 18i32)
+    for y in 0..height {
+        for x in 0..width {
+            let corner_x = std.num.max<i32>(2i32 * scale - std.num.min<i32>(x, width - 1i32 - x), 0i32)
+            let corner_y = std.num.max<i32>(2i32 * scale - std.num.min<i32>(y, height - 1i32 - y), 0i32)
+            if corner_x * corner_x + corner_y * corner_y <= 4i32 * scale * scale {
+                demo_blend(mut frame, left + x, top + y, DEMO_INK, alpha * 0.9f32)
+            }
+        }
+    }
+    for index in 0..5u64 {
+        let glyph = glyphs[index]
+        for row in 0..7u64 {
+            let bits = glyph[row]
+            for col in 0..5i32 {
+                if bits & (16u8 >> col.to_u8()) == 0u8 {
+                    continue
+                }
+                let x = left + (4i32 + index.to_i32() * 6i32 + col) * scale
+                let y = top + (3i32 + row.to_i32()) * scale
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        demo_blend(mut frame, x + dx, y + dy, DEMO_WHITE, alpha)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn blank_frame(w: u32, h: u32) -> RgbaFrame {
+    let data: Vec<u8> = Vec.new()
+    for _ in 0..(w.to_u64() * h.to_u64() * 4u64) {
+        data.push(40u8)
+    }
+    RgbaFrame { width: w, height: h, data }
+}
+
+test "halo clips at the corner and leaves the far side alone" {
+    let frame = blank_frame(160u32, 100u32)
+    let before = frame.clone()
+    demo_halo(mut frame, (0i32, 0i32))
+    assert frame.pixel(0u32, 0u32) != before.pixel(0u32, 0u32)
+    assert frame.pixel(159u32, 0u32) == before.pixel(159u32, 0u32)
+}
+
+test "left and right rings differ and badges fit small frames" {
+    let left = blank_frame(160u32, 100u32)
+    demo_ring(mut left, (80i32, 50i32), .Left, 0.0f32)
+    let right = blank_frame(160u32, 100u32)
+    demo_ring(mut right, (80i32, 50i32), .Right, 0.0f32)
+    assert left != right
+    let tiny = blank_frame(10u32, 6u32)
+    let tiny_before = tiny.clone()
+    demo_badge(mut tiny, .Copy, 1.0f32)
+    assert tiny == tiny_before
+    let normal = blank_frame(320u32, 200u32)
+    demo_badge(mut normal, .Undo, 1.0f32)
+    assert normal != blank_frame(320u32, 200u32)
+}

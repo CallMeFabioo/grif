@@ -1,7 +1,10 @@
 # Grif
 
-Grif (GIF + Rust) records one region on one Windows monitor and saves a local animated GIF.
+Grif records one region on one Windows monitor and saves a local animated GIF.
 The app ships as a per-user installer through [GitHub Releases](https://github.com/CallMeFabioo/grif/releases).
+
+Read [the migration notes](docs/blood-migration.md) first, and run `blood check`, `blood test` and
+`blood lint` after changing sources.
 
 ## Before editing
 
@@ -11,34 +14,32 @@ See [README.md](README.md) for the user workflow and [PLAN.md](PLAN.md) for scop
 
 | Task | Start with | Where to check the change |
 | --- | --- | --- |
-| Capture on Windows | `src/capture.rs`, `src/platform.rs` | [Architecture](docs/architecture.md), `examples/e2e.rs` |
-| Selection, DPI and overlays | `src/geometry.rs`, `src/ui/selector.rs`, `src/ui/indicator.rs` | Module tests and native tests on both displays |
-| Recording lifecycle | `src/session.rs`, `src/controller.rs`, `src/app.rs` | `examples/tear_controller.rs` |
-| Timing, GIF output and cleanup | `src/pipeline.rs`, `src/timeline.rs`, `src/encoder.rs`, `src/output.rs` | `examples/tear_pipeline.rs` and native capture |
-| Tray, windows and preview | `src/app.rs`, `src/ui/` | Rune headless tests, `examples/snap.rs`, native input |
-| Settings and CLI | `src/settings.rs`, `src/ui/settings_ui.rs`, `src/cli.rs` | [Configuration](docs/configuration.md) and module tests |
-| Update checks and installation | `src/update.rs`, `src/net.rs`, `src/ui/about.rs` | Signature tests and `examples/update_check.rs` |
-| CI and test selection | `.github/workflows/ci.yml`, `examples/` | [Test matrix](docs/testing.md#test-matrix) |
+| Capture on Windows | `src/capture.blood`, `native/grif_win.c` | [Architecture](docs/architecture.md), `tests/desktop` |
+| Selection, DPI and overlays | `src/geometry.blood`, `src/selector.blood`, `src/indicator.blood` | Module tests, `tests/desktop`, and a second monitor by hand |
+| Recording lifecycle | `src/session.blood`, `src/controller.blood`, `src/app.blood` | `src/controller_tests.blood` |
+| Timing, GIF output and cleanup | `src/pipeline.blood`, `src/timeline.blood`, `src/encoder.blood`, `src/output.blood` | `src/pipeline_tests.blood` and `tests/desktop` |
+| Tray, windows and preview | `src/app.blood`, `src/tray.blood`, `src/ui_*.blood`, `src/*_view.blood` | `src/ui_view_tests.blood` and `tests/desktop` |
+| Settings and CLI | `src/settings.blood`, `src/settings_view.blood`, `src/cli.blood` | [Configuration](docs/configuration.md) and module tests |
+| Update checks and installation | `src/update.blood`, `src/update_task.blood`, `src/net.blood` | Signature tests and `release-tool check` |
+| CI and test selection | `.github/workflows/ci.yml`, `tests/desktop` | [Test matrix](docs/testing.md#test-matrix) |
 | Distribution | `scripts/`, `packaging/windows/grif.iss` | [Release procedure](docs/releasing.md) |
 
 ## Scope and stack
 
 - Initial platform: Windows, first validated on Windows 11 x64. Do not promise Windows 10 support before testing it.
-- Language: Rust.
-- UI: Anomaly's Rune (`https://github.com/anomalyco/rune`), with `rune-kit` when needed.
-- The recording pipeline uses `windows-capture` for Windows Graphics Capture and `gif` for encoding.
+- Language: Blood, with every Windows call in `native/grif_win.c`. Grif was written in Rust until the tag `v0.6.1`.
+- UI: Blood's `pkg/ui` for ordinary windows, and native layered windows for the selector and the recording controls.
+- The recording pipeline uses Windows Graphics Capture and Grif's own GIF encoder.
 - Do not introduce Electron, Tauri, WebView, a remote backend, or FFmpeg without discussing the need with the user.
 - The application must work locally; do not send captures, GIFs, or telemetry to external services without explicit authorization.
 - Authorized network use (decided with the user, 2026-12-11): the update check reads the project's GitHub releases over HTTPS (`latest.json`, `latest.json.sig`, the installer), with a switch to turn it off. Do not add other network calls, or send anything in these, without discussing it.
-- Installed copies accept only update manifests signed with the release key (`src/update.rs`, `PUBLIC_KEY`). Its secret stays outside the repository; never commit it or weaken the check.
+- Installed copies accept only update manifests signed with the release key (`src/update.blood`, `RELEASE_PUBLIC_KEY`). Its secret stays outside the repository; never commit it or weaken the check.
 
-## Rune dependency
+## Blood
 
-- The reference clone is at `../rune`. Consult it to understand APIs; do not modify it implicitly as part of an application change.
-- Keep Rune and related crates on the same fixed Git revision in `Cargo.toml`. Never track a floating branch in production.
-- The name `rune` also exists in the crate registry for another project: use the correct Git source.
-- Initially avoid a fork or framework changes. If a limitation really blocks the product, present evidence and options before changing the clone.
-- The consulted clone is a sparse checkout and its workspace references `www/app`, absent from the initial checkout. Do not confuse this local issue with an application error.
+- CI pins one commit of the compiler. Move it on purpose, and run the desktop tests when you do.
+- `package.lock` pins the packages. Change it only with `blood pkg`.
+- Give builds that matter a new database (`--db DIR`); see the [migration notes](docs/blood-migration.md#port-notes).
 
 ## Architecture and behavior
 
@@ -48,7 +49,7 @@ See [README.md](README.md) for the user workflow and [PLAN.md](PLAN.md) for scop
 - Prevent simultaneous sessions. Identify sessions in asynchronous responses to ignore late events from previous sessions.
 - Keep heavy operations and encoding off the UI thread. Use channels with capacity limits and a byte budget.
 - Capture and stopping must not depend on UI redraws or the arrival of the next frame.
-- On Windows, Rune's non-activatable overlays do not receive keyboard focus. Prefer a focused, topmost, borderless normal window for the selector; reserve non-activatable overlays for the recording indicator.
+- The selector is a focused, topmost overlay, so that it receives Esc. The recording controls never take the focus.
 - Hide the selector before persisting frames. Request capture exclusion for the application's controls and verify the actual result.
 - Limit the MVP to one region within one monitor per session. Do not implement cross-monitor composition without explicitly expanding scope.
 
@@ -77,10 +78,10 @@ See [README.md](README.md) for the user workflow and [PLAN.md](PLAN.md) for scop
 - Keep the complete shortcut-to-GIF workflow working as features change. Follow [Contributing](CONTRIBUTING.md) for setup and [Testing](docs/testing.md) for validation.
 - Main criteria: correct selection, Esc cancellation, stopping on a static screen, correct GIF duration, controls outside the recording, and bounded memory.
 - Test the state machine, coordinate conversions, timestamps, queue limits, and file failures without relying on real capture.
-- Use Rune's headless runtime to test the UI; this does not replace native Windows tests for focus, hotkeys, composition, and capture.
+- Test windows without a screen in `src/ui_view_tests.blood`; this does not replace the desktop tests for focus, hotkeys, composition, and capture.
 - Manually test 100%, 125%, 150%, and 200% scales, a secondary monitor with a negative origin, shortcut conflicts, and repeated sessions.
-- Run `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. Windows CI also runs both Tear models (2000 runs each) and a release build on pushes and pull requests.
-- Before tagging, packaging or publishing, run the local Windows E2E against the release build. It takes over the mouse and keyboard. Require zero failures and passing CI before publishing. Never upload local screenshots or recordings.
-- One display suffices for the main suite. A missing secondary is a skip. Changes to monitor selection, DPI, overlay placement or native capture also require a successful secondary display test. The diagnostic `--primary-only` run writes a separate report.
-- Report exactly what ran, what passed, and what is blocked. Never present static analysis or Cargo metadata as a successful build or graphical test.
+- Run `blood check`, `blood test` and `blood lint`. Windows CI also builds the installer and starts the program on pull requests and `main`.
+- Before tagging or publishing, run the desktop tests with `--input` against the packaged program. They take over the mouse and keyboard. Require zero failures and passing CI. Never upload local screenshots or recordings.
+- Changes to monitor selection, DPI, overlay placement or native capture also need a run by hand on a second monitor.
+- Report exactly what ran, what passed, and what is blocked. Never present a passing check as a successful build or graphical test.
 - Keep changes small and do not change files or dependencies outside the authorized scope.

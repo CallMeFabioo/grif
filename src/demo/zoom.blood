@@ -1,0 +1,180 @@
+//! Zoom-in demo effect: samples each output pixel toward a focus point.
+//! Pure pixel math; the caller passes the masked crop and elapsed recording time.
+namespace grif
+
+
+
+/// What the zoom effect currently shows: the focus point and how far each
+/// output pixel samples toward it (0 = no zoom).
+@derive(Copy, Eq, std.Show)
+pub struct ZoomView {
+    pub focus: (f32, f32)
+    /// Fraction of the distance from an output pixel to the focus to sample.
+    pub inset: f32
+}
+
+@derive(Copy, Eq, std.Show)
+struct ZoomMotion {
+    start_ms: u64
+    from: ZoomView
+    target_x: i32
+    target_y: i32
+}
+
+/// Smoothstep over `t` clamped to 0..1.
+pub fn zoom_ease(t: f32) -> f32 {
+    let c = if t < 0.0f32 { 0.0f32 } else if t > 1.0f32 { 1.0f32 } else { t }
+    c * c * (3.0f32 - 2.0f32 * c)
+}
+
+/// Projects a source point onto the screen through the current zoom.
+pub fn ZoomView.project(v: ZoomView, p: (i32, i32)) -> (i32, i32) {
+    let denom_x = 1.0f32 - v.inset
+    let denom_y = denom_x
+    let sx = v.focus.0 + (p.0.to_f32() - v.focus.0) / denom_x
+    let sy = v.focus.1 + (p.1.to_f32() - v.focus.1) / denom_y
+    (sx.round().to_i32(), sy.round().to_i32())
+}
+
+/// Zoom animation state with reused scratch buffers.
+pub struct Zoom {
+    priv motion: Option<ZoomMotion>
+    priv columns: Vec<u64>
+    priv row: Vec<[u8; 4]>
+}
+
+/// A zoom that is not animating.
+pub fn Zoom.new() -> Zoom {
+    Zoom { motion: .None, columns: Vec.new(), row: Vec.new() }
+}
+
+/// Starts (or retargets) a zoom toward `target`, easing in from the current view.
+pub fn Zoom.focus(mut z: Zoom, target: (i32, i32), now_ms: u64) {
+    z.motion = .Some(ZoomMotion {
+        start_ms: now_ms,
+        from: z.view(now_ms),
+        target_x: target.0,
+        target_y: target.1,
+    })
+}
+
+/// The view at `now_ms`: eases in over 250 ms, holds, then eases out after 900 ms.
+pub fn Zoom.view(z: Zoom, now_ms: u64) -> ZoomView {
+    let .Some(motion) = z.motion else { return ZoomView { focus: (0.0f32, 0.0f32), inset: 0.0f32 } }
+    let age_ms = if now_ms > motion.start_ms { now_ms - motion.start_ms } else { 0u64 }
+    let age = age_ms.to_f32() / 1000.0f32
+    let enter = zoom_ease(age / 0.25f32)
+    let exit = zoom_ease((age - 0.9f32) / 0.4f32)
+    let from = motion.from
+    let pan_x = if from.inset == 0.0f32 {
+        motion.target_x.to_f32()
+    } else {
+        from.focus.0 + (motion.target_x.to_f32() - from.focus.0) * enter
+    }
+    let pan_y = if from.inset == 0.0f32 {
+        motion.target_y.to_f32()
+    } else {
+        from.focus.1 + (motion.target_y.to_f32() - from.focus.1) * enter
+    }
+    ZoomView {
+        focus: (pan_x, pan_y),
+        inset: (from.inset + (0.3f32 - from.inset) * enter) * (1.0f32 - exit),
+    }
+}
+
+/// Applies the zoom to `f` in place (output dimensions stay fixed) and returns the view used.
+pub fn Zoom.apply(mut z: Zoom, mut f: RgbaFrame, now_ms: u64) -> ZoomView {
+    let view = z.view(now_ms)
+    if view.inset == 0.0f32 {
+        return view
+    }
+    let w = f.width.to_u64()
+    let h = f.height.to_u64()
+    if w == 0u64 || h == 0u64 {
+        return view
+    }
+    z.columns.clear()
+    for x in 0..w {
+        z.columns.push(source_index(x, view.focus.0, view.inset, w))
+    }
+    z.row.clear()
+    for _ in 0..w {
+        z.row.push([0u8; 4])
+    }
+    let pivot = {
+        let p = view.focus.1.round()
+        if p < 0.0f32 { 0u64 } else if p > h.to_f32() { h } else { p.to_u64() }
+    }
+    // Each source lies between the output pixel and the focus. Walk both
+    // edges inward so a write never destroys a row still needed as input.
+    for y in 0..pivot {
+        zoom_shift_row(mut z, mut f, y, source_index(y, view.focus.1, view.inset, h), w)
+    }
+    loop (y: u64 = h) {
+        if y <= pivot { break }
+        let row = y - 1u64
+        zoom_shift_row(mut z, mut f, row, source_index(row, view.focus.1, view.inset, h), w)
+        continue(y - 1u64)
+    }
+    view
+}
+
+priv fn zoom_shift_row(mut z: Zoom, mut f: RgbaFrame, y: u64, sy: u64, w: u64) {
+    let start = sy * w
+    for x in 0..w {
+        let i = (start + x) * 4u64
+        z.row[x] = [f.data[i], f.data[i + 1u64], f.data[i + 2u64], f.data[i + 3u64]]
+    }
+    for x in 0..w {
+        let px = z.row[z.columns[x]]
+        let o = (y * w + x) * 4u64
+        f.data[o] = px[0]
+        f.data[o + 1u64] = px[1]
+        f.data[o + 2u64] = px[2]
+        f.data[o + 3u64] = px[3]
+    }
+}
+
+priv fn source_index(pixel: u64, center: f32, inset: f32, limit: u64) -> u64 {
+    let px = pixel.to_f32()
+    let v = (px + (center - px) * inset).round()
+    if v < 0.0f32 { 0u64 } else if v >= limit.to_f32() { limit - 1u64 } else { v.to_u64() }
+}
+test "zoom eases in keeps the focus fixed and eases out" {
+    let z = Zoom.new()
+    assert z.view(0u64).inset == 0.0f32
+    z.focus((20i32, 80i32), 0u64)
+    let entering = z.view(125u64)
+    assert entering.inset > 0.0f32 && entering.inset < 0.3f32
+    let held = z.view(400u64)
+    assert held.inset > 0.29f32 && held.focus.0 > 19.9f32 && held.focus.1 > 79.9f32
+    let project = held.project((20i32, 80i32))
+    assert project == (20i32, 80i32)
+    let leaving = z.view(1200u64)
+    assert leaving.inset < held.inset
+    assert z.view(1800u64).inset == 0.0f32
+}
+
+test "zoom rewrites pixels toward the focus and leaves the frame alone when idle" {
+    let w = 8u64
+    let h = 6u64
+    let data: Vec<u8> = Vec.new()
+    for y in 0..h {
+        for x in 0..w {
+            data.push(x.to_u8())
+            data.push(y.to_u8())
+            data.push(20u8)
+            data.push(255u8)
+        }
+    }
+    let f = RgbaFrame { width: 8u32, height: 6u32, data }
+    let before = f.clone()
+    let z = Zoom.new()
+    let copy = f.clone()
+    let _ = z.apply(mut copy, 0u64)
+    assert f == before
+    z.focus((2i32, 3i32), 0u64)
+    let _ = z.apply(mut f, 400u64)
+    assert f.pixel(2u32, 3u32) == [2u8, 3u8, 20u8, 255u8]
+    assert f != before
+}

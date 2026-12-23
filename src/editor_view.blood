@@ -1,0 +1,489 @@
+//! Quick edits for the saved GIF. Times always refer to the source, even at another speed.
+namespace grif
+
+/// Includes padding. The result window is 520 logical points wide.
+pub const EDITOR_H: f32 = 264.0
+const HANDLE: f32 = 12.0
+const TRACK: f32 = 456.0
+
+/// What a time in the editor marks.
+@derive(Copy, Eq, std.Show)
+pub enum EditMark { Start, End, Frame }
+
+@derive(Eq, std.Show)
+pub enum EditMsg {
+    Type { mark: EditMark, text: str }
+    /// Pointer over the timeline; `at` is where it is, `moved` how far it went from the press.
+    DragStart { mark: EditMark, at: f32 }
+    Drag { mark: EditMark, at: f32, moved: f32 }
+    DragCancel { mark: EditMark }
+    Step { mark: EditMark, by: i64 }
+    Limit { mark: EditMark, high: bool }
+    Freeze { text: str }
+    Plays { text: str }
+    PickSpeed { index: u64 }
+    PickLoop { index: u64 }
+    PickIdle { index: u64 }
+    Png
+    Back
+    Reset
+    Save
+}
+
+/// What the editor asks the result window for.
+@derive(Copy, Eq, std.Show)
+pub enum EditAction {
+    Save { options: EditOptions }
+    Png { at: u64 }
+    Seek { at: u64 }
+    Back
+}
+
+pub struct EditForm {
+    pub duration: u64
+    pub start: str
+    pub end: str
+    pub frame: str
+    pub freeze: str
+    pub plays: str
+    pub speed: Speed
+    pub inactivity: Inactivity
+    /// `None` uses the count in the adjacent field.
+    pub looping: Option<LoopMode>
+    /// Where the mark being dragged was when the button went down.
+    priv drag_from: u64
+}
+
+const SPEEDS: [Speed; 4] = [Speed.Half, Speed.Normal, Speed.OneAndHalf, Speed.Double]
+const IDLES: [Inactivity; 4] = [Inactivity.Original, Inactivity.Limit1s, Inactivity.Limit500ms, Inactivity.RemoveLong]
+
+/// Hundredths as seconds, "1.05".
+pub fn seconds_text(cs: u64) -> str { hundredths(cs) }
+
+/// Decimal seconds, exactly, in hundredths. Allows a comma for decimal-comma keyboards.
+pub fn parse_centis(text: str) -> Option<u64> {
+    let raw = text.trim()
+    let whole: u64 = 0u64
+    let fraction: u64 = 0u64
+    let digits: u64 = 0u64
+    let places: Option<u64> = .None
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == '.' || b == ',' {
+            if places is .Some(_) { return .None }
+            places = .Some(0u64)
+            continue
+        }
+        if b < '0' || b > '9' { return .None }
+        let d = (b - '0').to_u64()
+        digits += 1u64
+        match places {
+            .None => {
+                // Far beyond any GIF, and safe to multiply below.
+                if whole > 1_000_000_000_000u64 { return .None }
+                whole = whole * 10u64 + d
+            }
+            .Some(n) => {
+                if n == 2u64 { return .None }
+                fraction = fraction * 10u64 + d
+                places = .Some(n + 1u64)
+            }
+        }
+    }
+    if digits == 0u64 { return .None }
+    if places == Option<u64>.Some(1u64) { fraction *= 10u64 }
+    .Some(whole * 100u64 + fraction)
+}
+
+pub fn EditForm.new(duration_cs: u64) -> EditForm {
+    EditForm {
+        duration: duration_cs,
+        start: "0.00",
+        end: seconds_text(duration_cs),
+        frame: "0.00",
+        freeze: "0.00",
+        plays: "3",
+        speed: Speed.Normal,
+        inactivity: Inactivity.Original,
+        looping: .Some(LoopMode.Original),
+        drag_from: 0u64,
+    }
+}
+
+/// Why the form cannot be used as it is.
+@derive(Eq, std.Show)
+pub struct FormError {
+    pub message: str
+}
+
+fn EditForm.range(e: EditForm) -> (u64, u64) fails { FormError } {
+    let .Some(start) = parse_centis(e.start) else { fail FormError { message: "Use seconds with up to two decimal places." } }
+    let .Some(end) = parse_centis(e.end) else { fail FormError { message: "Use seconds with up to two decimal places." } }
+    if start >= end { fail FormError { message: "Start must be earlier than end." } }
+    if end > e.duration { fail FormError { message: "End exceeds the GIF duration." } }
+    (start, end)
+}
+
+fn EditForm.range_or_none(e: EditForm) -> Option<(u64, u64)> {
+    try { .Some(e.range()?) } catch { FormError { .. } => .None }
+}
+
+pub fn EditForm.frame_time(e: EditForm) -> Option<u64> {
+    let .Some(at) = parse_centis(e.frame) else { return .None }
+    if at < e.duration { .Some(at) } else { .None }
+}
+
+fn EditForm.play_count(e: EditForm) -> Option<u16> {
+    let raw = e.plays.trim()
+    if raw.len() == 0u64 || raw.len() > 5u64 { return .None }
+    let n: u32 = 0u32
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10u32 + (b - '0').to_u32()
+    }
+    if n == 0u32 || n > 65535u32 { .None } else { .Some(n.to_u16()) }
+}
+
+fn EditForm.freeze_time(e: EditForm) -> Option<u64> {
+    let .Some(cs) = parse_centis(e.freeze) else { return .None }
+    if cs < 0xffff_ffffu64 { .Some(cs) } else { .None }
+}
+
+pub fn EditForm.options(e: EditForm) -> EditOptions fails { FormError } {
+    let (start, end) = e.range()?
+    let looping = match e.looping {
+        .Some(mode) => mode,
+        .None => match e.play_count() {
+            .Some(count) => LoopMode.Plays { count },
+            .None => fail FormError { message: "Custom plays must be from 1 to 65535." },
+        },
+    }
+    let .Some(freeze_cs) = e.freeze_time() else {
+        fail FormError { message: "Enter a freeze time in seconds, such as 0.50." }
+    }
+    EditOptions {
+        start_cs: start,
+        end_cs: if end != e.duration { .Some(end) } else { .None },
+        speed: e.speed,
+        looping,
+        freeze_cs,
+        inactivity: e.inactivity,
+    }
+}
+
+/// The smallest and largest value of a mark, and where it is.
+fn EditForm.bounds(e: EditForm, mark: EditMark) -> Option<(u64, u64, u64)> {
+    match mark {
+        .Frame => .Some((0u64, if e.duration > 0u64 { e.duration - 1u64 } else { 0u64 }, e.frame_time() ?? 0u64)),
+        .Start => match e.range_or_none() {
+            .Some((start, end)) => .Some((0u64, end - 1u64, start)),
+            .None => .None,
+        },
+        .End => match e.range_or_none() {
+            .Some((start, end)) => .Some((start + 1u64, e.duration, end)),
+            .None => .None,
+        },
+    }
+}
+
+fn EditForm.write(mut e: EditForm, mark: EditMark, move text: str) {
+    match mark {
+        .Start => e.start = move text,
+        .End => e.end = move text,
+        .Frame => e.frame = move text,
+    }
+}
+
+/// Shows the image at a mark that just changed, when the form makes sense.
+fn EditForm.show(mut e: EditForm, mark: EditMark) -> Option<EditAction> {
+    let at: Option<u64> = match mark {
+        .Frame => e.frame_time(),
+        .Start => match e.range_or_none() { .Some((start, _)) => .Some(start), .None => .None },
+        .End => match e.range_or_none() { .Some((_, end)) => .Some(end - 1u64), .None => .None },
+    }
+    let .Some(cs) = at else { return .None }
+    if !(mark is .Frame) { e.frame = seconds_text(cs) }
+    .Some(EditAction.Seek { at: cs })
+}
+
+fn EditForm.place(mut e: EditForm, mark: EditMark, value: f64) -> Option<EditAction> {
+    let .Some((min, max, _)) = e.bounds(mark) else { return .None }
+    let rounded = std.f64.round(value)
+    let at = if rounded <= min.to_f64() { min } else if rounded >= max.to_f64() { max } else { rounded.to_u64() }
+    e.write(mark, seconds_text(at))
+    e.show(mark)
+}
+
+/// Applies a message and returns what the window must do about it.
+pub fn EditForm.apply(mut e: EditForm, move msg: EditMsg) -> Option<EditAction> {
+    match move msg {
+        .Type { mark, text } => {
+            e.write(mark, move text)
+            e.show(mark)
+        }
+        .DragStart { mark, at } => {
+            let .Some((_, _, now)) = e.bounds(mark) else { return .None }
+            e.drag_from = now
+            if mark is .Frame { return e.place(mark, at.to_f64() * e.duration.to_f64()) }
+            .None
+        }
+        .Drag { mark, at, moved } => {
+            let span = e.duration.to_f64()
+            let to = if mark is .Frame { at.to_f64() * span } else { e.drag_from.to_f64() + moved.to_f64() * span }
+            e.place(mark, to)
+        }
+        .DragCancel { mark } => e.place(mark, e.drag_from.to_f64()),
+        .Step { mark, by } => {
+            let .Some((_, _, now)) = e.bounds(mark) else { return .None }
+            e.place(mark, now.to_f64() + by.to_f64())
+        }
+        .Limit { mark, high } => {
+            let .Some((min, max, _)) = e.bounds(mark) else { return .None }
+            e.place(mark, if high { max.to_f64() } else { min.to_f64() })
+        }
+        .Freeze { text } => { e.freeze = move text; .None }
+        .Plays { text } => { e.plays = move text; .None }
+        .PickSpeed { index } => { e.speed = SPEEDS[index]; .None }
+        .PickLoop { index } => {
+            e.looping = match index {
+                0u64 => .Some(LoopMode.Original),
+                1u64 => .Some(LoopMode.Infinite),
+                2u64 => .Some(LoopMode.Once),
+                _ => .None,
+            }
+            .None
+        }
+        .PickIdle { index } => { e.inactivity = IDLES[index]; .None }
+        .Png => match e.frame_time() {
+            .Some(at) => .Some(EditAction.Png { at }),
+            .None => .None,
+        },
+        .Back => .Some(EditAction.Back),
+        .Reset => {
+            e = EditForm.new(e.duration)
+            e.show(.Frame)
+        }
+        .Save => try { .Some(EditAction.Save { options: e.options()? }) } catch { FormError { .. } => .None },
+    }
+}
+
+priv fn edits(move msg: EditMsg) -> UiMsg { UiMsg.Edit { msg: move msg } }
+
+/// The keys of a slider-like mark.
+priv fn mark_keys(mut v: ui.View<UiMsg>, mark: EditMark) {
+    v.on_key(.Left, ui.Mods {}, edits(.Step { mark, by: -1i64 }))
+    v.on_key(.Down, ui.Mods {}, edits(.Step { mark, by: -1i64 }))
+    v.on_key(.Right, ui.Mods {}, edits(.Step { mark, by: 1i64 }))
+    v.on_key(.Up, ui.Mods {}, edits(.Step { mark, by: 1i64 }))
+    v.on_key(.PageDown, ui.Mods {}, edits(.Step { mark, by: -10i64 }))
+    v.on_key(.PageUp, ui.Mods {}, edits(.Step { mark, by: 10i64 }))
+    v.on_key(.Home, ui.Mods {}, edits(.Limit { mark, high: false }))
+    v.on_key(.End, ui.Mods {}, edits(.Limit { mark, high: true }))
+}
+
+priv fn trim_handle(mut v: ui.View<UiMsg>, k: Skin, key: str, label: str, mark: EditMark, value: str) {
+    let style = v.style(ui.Style {
+        radius: 3.0, bg: .Some(k.text_accent), hover_bg: .Some(k.text_accent), pressed_bg: .Some(k.text_accent),
+        font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(),
+    })
+    v.button_box(key, label, pt(HANDLE), pt(24.0), style, edits(.Step { mark, by: 1i64 }))
+    v.describe(0u8, value)
+    v.on_drag(|ev: ui.DragEvent| -> Option<UiMsg> {
+        match ev.kind {
+            .Start => .Some(edits(.DragStart { mark, at: 0.0 })),
+            .Move => .Some(edits(.Drag { mark, at: 0.0, moved: ev.dx / TRACK })),
+            .End => .None,
+            .Cancel => .Some(edits(.DragCancel { mark })),
+        }
+    })
+    mark_keys(mut v, mark)
+}
+
+priv fn timeline(mut v: ui.View<UiMsg>, k: Skin, e: EditForm) {
+    let span = if e.duration > 0u64 { e.duration.to_f32() } else { 1.0 }
+    v.stack("timeline", ui.Box { w: pt(TRACK + 2.0 * HANDLE), h: pt(24.0) }) { mut v =>
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+        v.button_box("frame", "Preview frame", .Fill, .Fill, clear, edits(.Step { mark: .Frame, by: 1i64 }))
+        v.describe(0u8, "${seconds_text(e.frame_time() ?? 0u64)} s")
+        v.on_drag(|ev: ui.DragEvent| -> Option<UiMsg> {
+            let at = (ev.x - ev.rect.x - HANDLE) / TRACK
+            match ev.kind {
+                .Start => .Some(edits(.DragStart { mark: .Frame, at })),
+                .Move => .Some(edits(.Drag { mark: .Frame, at, moved: 0.0 })),
+                .End => .None,
+                .Cancel => .Some(edits(.DragCancel { mark: .Frame })),
+            }
+        })
+        mark_keys(mut v, .Frame)
+        v.row("track", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(HANDLE, 4.0) }) { mut v =>
+            v.decorative()
+            let s = v.style(ui.Style { radius: 3.0, bg: .Some(k.layer_03) })
+            v.rect("bar", ui.Box { w: .Fill, h: .Fill, style: s })
+        }
+        if e.range_or_none() is .Some((start, end)) {
+            let from = TRACK * start.to_f32() / span
+            let width = TRACK * end.to_f32() / span - from
+            v.row("selection", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: HANDLE + from, top: 4.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+                v.decorative()
+                let s = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(k.layer_03, k.text_accent, 0.32)) })
+                v.rect("bar", ui.Box { w: pt(width), h: .Fill, style: s })
+            }
+            // The handles sit outside the selection, so they never cover each other.
+            v.row("handles", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.spacer("before", pt(from), .Fill)
+                trim_handle(mut v, k, "in", "Trim start", .Start, "${seconds_text(start)} s")
+                v.spacer("between", pt(width), .Fill)
+                trim_handle(mut v, k, "out", "Trim end", .End, "${seconds_text(end)} s")
+            }
+            v.row("grips", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: from + 5.0, top: 7.0, right: 0.0, bottom: 7.0 }, gap: width + HANDLE - 2.0 }) { mut v =>
+                v.decorative()
+                let grip = v.style(ui.Style { radius: 1.0, bg: .Some(k.base) })
+                v.rect("in", ui.Box { w: pt(2.0), h: pt(10.0), style: grip })
+                v.rect("out", ui.Box { w: pt(2.0), h: pt(10.0), style: grip })
+            }
+        }
+        let at = TRACK * (e.frame_time() ?? 0u64).to_f32() / span
+        v.row("cursor", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: HANDLE + at - 1.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            let s = v.style(ui.Style { bg: .Some(k.text) })
+            v.rect("bar", ui.Box { w: pt(2.0), h: .Fill, style: s })
+        }
+    }
+}
+
+priv fn time_field(mut v: ui.View<UiMsg>, k: Skin, key: str, title: str, mark: EditMark, value: str, valid: bool) {
+    let label = ink(mut v, 13.0, FACE_MEDIUM, k.text)
+    v.text("$key-label", title, label)
+    text_input(mut v, k, key, "$title in seconds", value, pt(78.0), "s", valid, |move text| edits(.Type { mark, text: move text }))
+}
+
+/// A label column followed by a control.
+priv fn edit_row(mut v: ui.View<UiMsg>, k: Skin, key: str, title: str, body: (mut ui.View<UiMsg>) -> ()) {
+    v.row(key, ui.Box { w: .Fill, h: pt(28.0), gap: 8.0, align: .Center }) { mut v =>
+        let label = ink(mut v, 13.0, FACE_MEDIUM, k.text)
+        v.text_box("label", title, pt(72.0), .Hug, label)
+        body(mut v)
+    }
+}
+
+/// The editor's hints: what a control does, shown while the pointer rests on it.
+@derive(Copy, Eq, std.Show)
+pub enum EditHint { Png, Idle }
+
+pub fn EditHint.words(h: EditHint) -> str {
+    match h {
+        .Png => "Save the selected source frame as a PNG",
+        .Idle => "Shorten reduces pauses over 0.5 s to 0.1 s before playback speed is applied.",
+    }
+}
+
+/// The control with a hint that is under the pointer.
+pub fn edit_hint_at(mut v: ui.View<UiMsg>) -> Option<EditHint> {
+    let editor = ui.key("root").child("editor")
+    if v.is_hovered(editor.child("times").child("png")) { return .Some(.Png) }
+    if v.hover_within(editor.child("idle")) { return .Some(.Idle) }
+    .None
+}
+
+/// Draws `hint` under its control, over everything else and without taking the pointer. Goes in
+/// the preview, which is `stage` high and starts where the window does.
+pub fn edit_hint(mut v: ui.View<UiMsg>, k: Skin, hint: EditHint, stage: f32) {
+    // From the editor's top to just below the control.
+    let below: f32 = match hint { .Png => 79.0, .Idle => 190.0 }
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.row("hint", ui.Box { w: .Fill, h: pt(stage + EDITOR_H), justify: if hint == EditHint.Png { .End } else { .Start }, style: over, pad: ui.Insets { left: 20.0, top: stage + below, right: 20.0, bottom: 0.0 } }) { mut v =>
+        v.decorative()
+        let chip = v.style(ui.Style { bg: .Some(k.layer_03), radius: 4.0, border_w: 0.5, border: .Some(k.border_strong) })
+        v.row("chip", ui.Box { w: .Hug, h: pt(22.0), align: .Center, style: chip, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            let s = ink(mut v, 11.0, FACE_REGULAR, k.text)
+            v.text("text", hint.words(), s)
+        }
+    }
+}
+
+/// The editor's controls, below the preview. `notice` is why the last export failed.
+pub fn editor_controls(mut v: ui.View<UiMsg>, k: Skin, e: EditForm, notice: Option<str>) {
+    let usable = true
+    let status = ""
+    let wrong = false
+    try {
+        let opt = e.options()?
+        let end = opt.end_cs ?? e.duration
+        status = "${seconds_text(end - opt.start_cs)} s selected  ·  ${seconds_text(e.duration)} s total"
+        if e.frame_time() is .None {
+            status = "Choose a frame before the end of the GIF."
+            wrong = true
+        } else if notice is .Some(text) {
+            status = text.clone()
+            wrong = true
+        }
+    } catch {
+        FormError { message } => {
+            status = message
+            wrong = true
+            usable = false
+        }
+    }
+    v.col("editor", ui.Box { w: .Fill, h: pt(EDITOR_H), gap: 9.0, pad: ui.Insets.xy(20.0, 14.0) }) { mut v =>
+        timeline(mut v, k, e)
+        v.row("times", ui.Box { w: .Fill, h: pt(28.0), gap: 6.0, align: .Center }) { mut v =>
+            let ranged = e.range_or_none() is .Some(_)
+            time_field(mut v, k, "start", "Start", .Start, e.start, ranged)
+            v.space()
+            time_field(mut v, k, "end", "End", .End, e.end, ranged)
+            v.space()
+            time_field(mut v, k, "frame", "Frame", .Frame, e.frame, e.frame_time() is .Some(_))
+            v.space()
+            push_button(mut v, k, "png", "Save PNG", .Neutral, .Regular, e.frame_time() is .Some(_), edits(.Png))
+            if e.frame_time() is .Some(_) { v.describe(0u8, EditHint.Png.words()) }
+        }
+        edit_row(mut v, k, "speed", "Speed") { mut v =>
+            choice(mut v, k, "choice", "Playback speed", 228.0, ["0.5×", "1×", "1.5×", "2×"], index_of(SPEEDS, e.speed), |i| edits(.PickSpeed { index: i }))
+            v.space()
+            let label = ink(mut v, 13.0, FACE_MEDIUM, k.text)
+            v.text("freeze-label", "Freeze end", label)
+            text_input(mut v, k, "freeze", "Freeze last frame in seconds", e.freeze, pt(78.0), "s", e.freeze_time() is .Some(_), |move text| edits(.Freeze { text: move text }))
+        }
+        edit_row(mut v, k, "loop", "Loop") { mut v =>
+            let current: u64 = match e.looping {
+                .Some(LoopMode.Original) => 0u64,
+                .Some(LoopMode.Infinite) => 1u64,
+                .Some(LoopMode.Once) => 2u64,
+                _ => 3u64,
+            }
+            choice(mut v, k, "choice", "Looping", 308.0, ["Original", "Infinite", "Once", "Custom"], .Some(current), |i| edits(.PickLoop { index: i }))
+            if e.looping is .None {
+                text_input(mut v, k, "plays", "Total plays", e.plays, pt(84.0), "×", e.play_count() is .Some(_), |move text| edits(.Plays { text: move text }))
+            }
+        }
+        edit_row(mut v, k, "idle", "Idle time") { mut v =>
+            choice(mut v, k, "choice", "Inactive frames", 400.0, ["Original", "Max 1 s", "Max 0.5 s", "Shorten"], index_of(IDLES, e.inactivity), |i| edits(.PickIdle { index: i }))
+        }
+        let small = ink(mut v, 11.0, FACE_REGULAR, if wrong { k.danger } else { k.muted })
+        let shown = elide(mut v, status, ui.Font.sized(11.0, FACE_REGULAR), 480.0)
+        v.text_box("status", shown, .Fill, pt(16.0), small)
+        v.row("bar", ui.Box { w: .Fill, h: pt(24.0), gap: 8.0, align: .Center }) { mut v =>
+            push_button(mut v, k, "back", "Back", .Ghost, .Regular, true, edits(.Back))
+            v.space()
+            push_button(mut v, k, "reset", "Reset", .Neutral, .Regular, true, edits(.Reset))
+            push_button(mut v, k, "save", "Save GIF copy", .Contrast, .Regular, usable, edits(.Save))
+        }
+    }
+}
+
+priv fn index_of<T: std.Eq>(items: [T], item: T) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i] == item { return .Some(i) }
+    }
+    .None
+}
+
+test "times are read exactly, with a dot or a comma" {
+    assert parse_centis("1.05") == Option<u64>.Some(105u64)
+    assert parse_centis(" 2,5 ") == Option<u64>.Some(250u64)
+    assert parse_centis("3") == Option<u64>.Some(300u64)
+    assert parse_centis(".5") == Option<u64>.Some(50u64)
+    assert parse_centis("7.") == Option<u64>.Some(700u64)
+    for bad in ["", ".", "1.234", "1.2.3", "-1", "1e3", "NaN", "99999999999999999999"] { assert parse_centis(bad) is .None }
+}

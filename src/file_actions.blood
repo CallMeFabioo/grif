@@ -1,0 +1,256 @@
+//! Native actions for a single saved recording.
+namespace grif
+
+/// A failed action, with the message for the user.
+@derive(Eq, std.Show)
+pub struct FileActionError {
+    pub message: str
+}
+
+const BAD_FILE_NAME: str = "Enter a valid Windows file name without a folder."
+
+/// The system's text for a Win32 error, or its number when Windows has none.
+pub fn win_error_text(code: u32) -> str needs { WinSys } {
+    let buf = [0u8; 1024]
+    let n = WinSys.error_text(code, mut buf)
+    if n == 0u64 { return "error $code" }
+    std.text.from_utf8_slice(buf[0u64..n]) catch { std.Malformed { .. } => "error $code" }
+}
+
+/// `COPYENGINE_E_SHARING_VIOLATION_SRC`: the Shell's "file in use", which has no system text.
+const SHELL_FILE_IN_USE: u32 = 0x8027_0027u32
+
+priv fn hresult_text(code: i32) -> str needs { WinSys } {
+    let word = (code.to_i64() & 0xffff_ffffi64).to_u32()
+    if word == SHELL_FILE_IN_USE { return "the file is open in another program" }
+    win_error_text(word)
+}
+
+/// Windows also resolves device names with extensions, spaces before the first dot, and
+/// superscript digits in COM/LPT aliases.
+priv fn reserved_device(name: str) -> bool {
+    let first = (name.find(".") ?? name.len())
+    let device = std.text.ascii_upper_str(trim_end_spaces(name[0u64..first]))
+    for reserved in ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"] {
+        if device == reserved { return true }
+    }
+    if !device.starts_with("COM") && !device.starts_with("LPT") { return false }
+    let unit = device[3u64..device.len()]
+    if unit.len() == 1u64 { return unit.byte(0u64) >= '0' && unit.byte(0u64) <= '9' }
+    unit == "¹" || unit == "²" || unit == "³"
+}
+
+priv fn trim_end_spaces(s: str) -> str {
+    let end = s.len()
+    while end > 0u64 && s.byte(end - 1u64) == ' ' {
+        end -= 1u64
+    }
+    s[0u64..end].clone()
+}
+
+/// UTF-16 length, the unit of the Windows name limit.
+priv fn utf16_len(s: str) -> u64 {
+    let n = 0u64
+    for c in s.chars() {
+        n += if c > 0xffffu32 { 2u64 } else { 1u64 }
+    }
+    n
+}
+
+priv fn has_gif_extension(name: str) -> bool {
+    name.len() >= 4u64 && std.text.ascii_lower_str(name).ends_with(".gif")
+}
+
+priv fn is_forbidden(b: u8) -> bool {
+    let forbidden = "<>:\"/\\|?*"
+    for i in 0..forbidden.len() {
+        if forbidden.byte(i) == b { return true }
+    }
+    false
+}
+
+/// Checks a single name, with or without the `.gif` extension, and returns it with one.
+pub fn gif_name(name: str) -> str fails { FileActionError } {
+    let has_extension = has_gif_extension(name)
+    let stem = if has_extension { name[0u64..name.len() - 4u64].clone() } else { name.clone() }
+    let bad = stem.trim().is_empty() || stem.ends_with(" ") || stem.ends_with(".")
+    for i in 0..stem.len() {
+        let b = stem.byte(i)
+        if b < ' ' || is_forbidden(b) { bad = true }
+    }
+    if bad || reserved_device(stem) { fail FileActionError { message: BAD_FILE_NAME } }
+    if utf16_len(stem) + 4u64 > 255u64 { fail FileActionError { message: "The GIF file name is too long." } }
+    if has_extension { name.clone() } else { "${stem}.gif" }
+}
+
+/// Requires a regular `.gif` file: no folder, link or alternate stream.
+priv fn check_gif(path: str) -> () needs { std.sys.Fs } fails { FileActionError } {
+    let name = host_file_name(path) ?? ""
+    if name.len() < 5u64 || !has_gif_extension(name) || name.contains(":") {
+        fail FileActionError { message: "Choose a GIF file." }
+    }
+    let stat = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { .. } => fail FileActionError { message: "Cannot access the GIF." }
+    }
+    if stat.kind != std.sys.FileKind.File {
+        fail FileActionError { message: "The recording must be a regular file." }
+    }
+}
+
+/// Renames a recording inside its folder and returns the new path. Never replaces a file.
+pub fn rename_gif(path: str, new_name: str) -> str needs { WinSys, std.sys.Fs } fails { FileActionError } {
+    let name = gif_name(new_name)?
+    let target = if host_parent(path) is .Some(dir) { host_join(dir, name) } else { name }
+    check_gif(path)?
+    if path != target {
+        let code = WinSys.move_new(path, target)
+        if code != 0u32 {
+            fail FileActionError { message: "Could not rename the GIF: ${win_error_text(code)}" }
+        }
+    }
+    target
+}
+
+/// Moves a recording to the Recycle Bin; the caller confirms first. Nothing is deleted when
+/// recycling is unavailable.
+pub fn recycle_gif(path: str) -> () needs { WinSys, std.sys.Fs } fails { FileActionError } {
+    check_gif(path)?
+    let code = WinSys.recycle(path)
+    if code < 0i32 {
+        fail FileActionError { message: "Could not move the GIF to the Recycle Bin: ${hresult_text(code)}" }
+    }
+    // The Shell also has success codes for skipped files.
+    let kept = try {
+        let _ = std.sys.Fs.lstat(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if kept { fail FileActionError { message: "Could not move the GIF to the Recycle Bin." } }
+}
+
+/// Puts the file on the clipboard; paste keeps working after Grif closes.
+pub fn copy_gif(path: str) -> () needs { WinSys, std.sys.Fs } fails { FileActionError } {
+    check_gif(path)?
+    let code = WinSys.copy_file(path)
+    if code < 0i32 { fail FileActionError { message: "Could not copy the GIF: ${hresult_text(code)}" } }
+}
+
+/// Runs the system drag loop. Call once on the window's thread when a left-button drag crosses
+/// the threshold; cancelling is a normal outcome.
+pub fn drag_gif(path: str) -> () needs { WinSys, std.sys.Fs } fails { FileActionError } {
+    check_gif(path)?
+    let code = WinSys.drag_file(path)
+    if code < 0i32 { fail FileActionError { message: "Could not drag the GIF: ${hresult_text(code)}" } }
+}
+
+/// Opens a file with its default application or a folder in Explorer.
+pub fn open_path(path: str) -> () needs { WinSys } fails { FileActionError } {
+    let code = WinSys.open(path)
+    if code != 0u32 { fail FileActionError { message: "Could not open $path: ${win_error_text(code)}" } }
+}
+
+/// Opens the folder in Explorer with the file selected.
+pub fn reveal_path(path: str) -> () needs { WinSys } fails { FileActionError } {
+    let code = WinSys.reveal(path)
+    if code != 0u32 { fail FileActionError { message: "Could not show $path: ${win_error_text(code)}" } }
+}
+
+priv fn refuses_name(name: str) -> bool {
+    let refused: Option<FileActionError> = try {
+        let _ = gif_name(name)?
+        .None
+    } catch { e => .Some(e) }
+    refused is .Some(_)
+}
+
+test "rename rejects paths streams and devices" {
+    let invalid = [
+        "", " ", ".", "..", ".gif", "bad.", "bad ", "bad .gif", "bad\0hidden", "bad\n",
+        "..\\outside", "/other", "a/b.gif", "C:relative", "\\\\server\\share", "\\\\?\\C:\\other",
+        "gif:stream", "x?y", "a|b", "con", "Nul.gif", "AUX.txt.gif", "pRn .gif", "conIN$.gif",
+        "conOUT$", "com1.log.gif", "LPT9", "lpt².gif", "COM³",
+    ]
+    for name in invalid {
+        assert refuses_name(name)
+    }
+    let long = ""
+    for _ in 0..125 {
+        long.push("🎞")
+    }
+    assert gif_name(long)?.ends_with("🎞.gif")
+    long.push("🎞")
+    assert refuses_name(long)
+    assert gif_name("COM12")? == "COM12.gif"
+    assert gif_name("Revisão 2.0.GIF")? == "Revisão 2.0.GIF"
+}
+
+priv fn write_test_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+test "rename preserves both files on collision and stays in the folder" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-rename")?
+        defer d.close_quiet()
+        let path = host_join(d.path(), "ação 🎞.gif")
+        let taken = host_join(d.path(), "taken.gif")
+        write_test_file(path, "GIF89a")?
+        write_test_file(taken, "keep")?
+        let refused: Result<str, FileActionError> = try { .Ok(rename_gif(path, "taken")?) } catch { e => .Err(e) }
+        assert refused is .Err(_)
+        assert std.sys.Fs.read_text(taken)? == "keep"
+        assert std.sys.Fs.read_text(path)? == "GIF89a"
+
+        let renamed = rename_gif(path, "Revisão 2.0.GIF")?
+        assert renamed == host_join(d.path(), "Revisão 2.0.GIF")
+        assert !std.sys.Fs.exists(path)?
+        assert std.sys.Fs.read_text(renamed)? == "GIF89a"
+        assert rename_gif(renamed, "final")? == host_join(d.path(), "final.gif")
+    }
+}
+
+test "a folder or a non-gif is refused as the source" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-source")?
+        defer d.close_quiet()
+        let folder = host_join(d.path(), "misleading.gif")
+        let other = host_join(d.path(), "other.txt")
+        std.sys.Fs.create_dir(folder)?
+        write_test_file(other, "keep")?
+        for path in [folder, other] {
+            let renamed: Result<str, FileActionError> = try { .Ok(rename_gif(path, "new")?) } catch { e => .Err(e) }
+            assert renamed is .Err(_)
+            let recycled: Option<FileActionError> = try {
+                recycle_gif(path)?
+                .None
+            } catch { e => .Some(e) }
+            assert recycled is .Some(_)
+            assert std.sys.Fs.exists(path)?
+        }
+    }
+}
+
+test "the shell offers one unicode file without using the clipboard" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-offer")?
+        defer d.close_quiet()
+        let path = host_join(d.path(), "ação 🎞.gif")
+        write_test_file(path, "GIF89a")?
+        let buf: Vec<u8> = Vec.filled(4096u64, 0u8)
+        let count = 0u32
+        let written = 0u32
+        assert WinSys.offered_file(path, mut buf, mut count, mut written) >= 0i32
+        assert count == 1u32
+        // The Shell may expand an 8.3 alias in %TEMP%, so compare the name and the content.
+        let offered = std.text.from_utf8_slice(buf.view_of()[0u64..written.to_u64()])?
+        assert host_file_name(offered) == .Some("ação 🎞.gif")
+        assert std.sys.Fs.read_text(offered)? == "GIF89a"
+    }
+}
+
+test "system errors have a readable text" {
+    provide { WinSys } {
+        assert win_error_text(2u32).len() > 8u64
+        assert win_error_text(0x2fff_ffffu32) == "error 805306367"
+        assert hresult_text(-2144927705i32) == "the file is open in another program"
+    }
+}

@@ -35,7 +35,7 @@ keys or command-line aliases.
 
 | Key | Type | Default | Accepted or normalized values |
 | --- | --- | --- | --- |
-| `shortcut` | string | `ctrl+alt+g` | Rune shortcut syntax. An empty value loads as the default. A conflicting replacement keeps the previous registration. |
+| `shortcut` | string | `ctrl+alt+g` | Modifiers and one key, joined with `+`. An empty value loads as the default. A conflicting replacement keeps the previous registration. |
 | `fps` | integer | `15` | `1..=50` in JSON. The Settings window offers `10`, `15`, `20`, and `30`. |
 | `cursor` | boolean | `true` | Include the cursor in captured monitor frames when true. |
 | `countdown_secs` | integer | `0` | Start after 0, 3 or 5 seconds. |
@@ -149,10 +149,10 @@ Passing `--record-region` selects a diagnostic capture path instead of starting 
 region uses global physical desktop pixels and must fit inside one monitor.
 
 This example immediately records three seconds of the primary display. Use a test window
-with no personal content in the selected area. Run it from a checkout after `cargo build --locked`.
+with no personal content in the selected area. Run it from a checkout after `blood build grif.main --release -o grif-blood.exe`.
 
 ```powershell
-.\target\debug\grif.exe --record-region "100,100,480,320" --seconds 3 --fps 15 --output-dir ".\proof\cli"
+.\grif-blood.exe --record-region "100,100,480,320" --seconds 3 --fps 15 --output-dir ".\proof\cli"
 ```
 
 Pass `X,Y,WIDTH,HEIGHT` as one argument. Add `--no-cursor` to hide the pointer.
@@ -169,8 +169,8 @@ after startup. These switches do not change the saved configuration.
 
 ## Update feed
 
-Automatic checks run only in an installed release copy. A plain `cargo run` or `cargo build`
-copy is marked as development and does not poll. A packaged executable without the sibling Inno
+Automatic checks run only in an installed release copy. A copy built with a plain
+`blood build` is marked as development and does not poll. A packaged executable without the sibling Inno
 Setup uninstaller is also treated as non-installed.
 
 When enabled, the installed app checks five seconds after startup. A folder feed is checked every

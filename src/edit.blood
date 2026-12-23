@@ -1,0 +1,448 @@
+//! Edits of a single GIF playthrough. Run these blocking operations on a worker.
+//! All times are in centiseconds. Like the preview, a zero delay is one tick and Background
+//! disposal restores transparent black.
+namespace grif
+
+/// Playback speed of the edited GIF.
+@derive(Copy, Eq, std.Show)
+pub enum Speed { Half, Normal, OneAndHalf, Double }
+
+impl std.Default for Speed {
+    fn default() -> Self { Speed.Normal }
+}
+
+/// Rounds boundaries, not individual delays, to avoid drift on short frames.
+pub fn Speed.scale(sp: Speed, cs: u64) -> u64 {
+    match sp {
+        .Half => cs * 2u64,
+        .Normal => cs,
+        .OneAndHalf => (cs * 2u64 + 1u64) / 3u64,
+        .Double => (cs + 1u64) / 2u64,
+    }
+}
+
+/// How many times the edited GIF plays.
+@derive(Copy, Eq, std.Show)
+pub enum LoopMode {
+    Original
+    Infinite
+    Once
+    /// Total plays including the initial play. Zero is invalid.
+    Plays { count: u16 }
+}
+
+impl std.Default for LoopMode {
+    fn default() -> Self { LoopMode.Original }
+}
+
+/// The repetitions after the first play, as in `GifSource.repeat`.
+pub fn LoopMode.repeat(m: LoopMode, original: Option<u16>) -> Option<u16> fails { ExportError } {
+    match m {
+        .Original => original,
+        .Infinite => .Some(0u16),
+        .Once => .None,
+        .Plays { count } => match count {
+            0u16 => fail ExportError { message: "play count must be positive" },
+            1u16 => .None,
+            _ => .Some(count - 1u16),
+        },
+    }
+}
+
+/// How long holds are shortened.
+@derive(Copy, Eq, std.Show)
+pub enum Inactivity {
+    Original
+    Limit1s
+    Limit500ms
+    /// Shorten each continuous hold longer than 500 ms to 100 ms.
+    RemoveLong
+}
+
+impl std.Default for Inactivity {
+    fn default() -> Self { Inactivity.Original }
+}
+
+/// The edited delay for a source delay.
+pub fn Inactivity.shorten(i: Inactivity, cs: u64) -> u64 {
+    match i {
+        .Limit1s => std.num.min<u64>(cs, 100u64),
+        .Limit500ms => std.num.min<u64>(cs, 50u64),
+        .RemoveLong => if cs > 50u64 { 10u64 } else { cs },
+        .Original => cs,
+    }
+}
+
+/// Defaults preserve the full playthrough, speed, holds and loop count.
+/// Trim first, then shorten identical visible images, then change speed and add the freeze.
+@derive(Copy, Eq, std.Show)
+pub struct EditOptions {
+    /// Inclusive source time.
+    pub start_cs: u64 = 0u64
+    /// Exclusive source time, clipped to the end of the GIF. None means through the end.
+    pub end_cs: Option<u64> = .None
+    pub speed: Speed = Speed.Normal
+    pub looping: LoopMode = LoopMode.Original
+    /// Extra output time on the last selected image, unaffected by speed or inactivity.
+    pub freeze_cs: u64 = 0u64
+    pub inactivity: Inactivity = Inactivity.Original
+}
+
+/// The longest edited GIF: the preview counts centiseconds in 32 bits.
+const EDIT_MAX_CS: u64 = 0xffff_ffffu64
+
+priv fn read_gif(input: str) -> Vec<u8> needs { std.sys.Fs } fails { ExportError } {
+    std.sys.Fs.read(input) catch { e => fail ExportError { message: "could not open GIF: ${e}" } }
+}
+
+priv fn read_failure(e: GifReadError) -> ExportError {
+    ExportError { message: e.message() }
+}
+
+priv fn encode_failure(e: GifError) -> ExportError {
+    ExportError { message: "could not encode the GIF (${e})" }
+}
+
+/// Saves the composition visible at exactly `at_cs` as an original-resolution PNG.
+pub fn extract_png(input: str, at_cs: u64, stop: () -> bool) -> str needs { std.sys.Fs, WinSys } fails { ExportError } {
+    check_stop(stop)?
+    let data = read_gif(input)?
+    let found = gif_image_at(move data, at_cs, stop) catch { e => fail read_failure(e) }
+    check_stop(stop)?
+    let .Some(frame) = found else { fail ExportError { message: "frame time is outside the GIF" } }
+    let png = image.png_encode(image.Image { w: frame.width, h: frame.height, pixels: move frame.data }) catch {
+        _ => fail ExportError { message: "could not encode the PNG" }
+    }
+    publish_bytes(input, "frame", "png", png.view_of(), stop)?
+}
+
+/// Writes a new adjacent GIF without replacing the source or existing edits. `stop` is checked
+/// between frames, during long holds and immediately before publication.
+pub fn edit(input: str, options: EditOptions, stop: () -> bool) -> str needs { std.sys.Fs, WinSys } fails { ExportError } {
+    check_stop(stop)?
+    let bytes = edit_gif(read_gif(input)?, options, stop)?
+    publish_bytes(input, "edited", "gif", bytes.view_of(), stop)?
+}
+
+/// The edited GIF of `data`.
+pub fn edit_gif(move data: Vec<u8>, options: EditOptions, stop: () -> bool) -> Vec<u8> fails { ExportError } {
+    let end = options.end_cs ?? std.u64.MAX
+    if options.start_cs >= end { fail ExportError { message: "select a non-empty time range" } }
+    let source = GifSource.open(move data) catch { e => fail read_failure(e) }
+    let repeat = options.looping.repeat(source.repeat)?
+    let canvas = GifCanvas.new(source)
+    let e = Editor {
+        options,
+        writer: GifWriter.with_global(source.width, source.height, source.global.view_of(), repeat),
+        pending: .None,
+        elapsed: 0u64,
+        rebuild: false,
+    }
+    let start = 0u64
+    loop {
+        check_stop(stop)?
+        let next_frame = source.next() catch { e => fail read_failure(e) }
+        let .Some(frame) = next_frame else { break }
+        let next = start + std.num.max<u64>(frame.delay_cs.to_u64(), 1u64)
+        let from = std.num.max<u64>(start, options.start_cs)
+        let to = std.num.min<u64>(next, end)
+        canvas.draw(frame) catch { e => fail read_failure(e) }
+        if to > from {
+            e.push(canvas, move frame, to - from, stop)?
+        } else {
+            e.rebuild = true
+        }
+        if next >= end { break }
+        start = next
+    }
+    e.finish(stop)?
+    e.writer.finish()
+}
+
+/// One pending hold lets us add a freeze even when the last frame isn't known in advance.
+priv struct Hold {
+    frame: GifFrameData
+    duration: u64
+    /// The visible image, only when a later decision needs it.
+    pixels: Vec<u8>
+}
+
+/// Resets the output canvas before a new full image is written. A partial Background rectangle
+/// would leave old opaque pixels behind newly transparent ones.
+priv fn Hold.clear_after(mut h: Hold, canvas: GifCanvas) -> () fails { ExportError } {
+    if !canvas.is_covered_by(h.frame) {
+        h.frame = whole_image(canvas, h.pixels.view_of())?
+    }
+    h.frame.disposal = GIF_BACKGROUND
+}
+
+priv fn whole_image(canvas: GifCanvas, pixels: [u8]) -> GifFrameData fails { ExportError } {
+    full_frame(canvas.width.to_u16(), canvas.height.to_u16(), pixels, 0u16) catch { e => fail encode_failure(e) }
+}
+
+priv struct Editor {
+    options: EditOptions
+    writer: GifWriter
+    pending: Option<Hold>
+    /// Elapsed source time after shortening pauses, before changing speed.
+    elapsed: u64
+    /// True when the next delta can't use the original underlying image.
+    rebuild: bool
+}
+
+priv fn Editor.push(
+    mut e: Editor,
+    canvas: GifCanvas,
+    move frame: GifFrameData,
+    duration: u64,
+    stop: () -> bool,
+) -> () fails { ExportError } {
+    let options = e.options
+    let speed = options.speed
+    if std.mem.take(mut e.pending) is .Some(held) {
+        let prev = move held
+        if options.inactivity != Inactivity.Original && std.bytes.eq(prev.pixels.view_of(), canvas.pixels.view_of()) {
+            prev.duration += duration
+            // Equal displayed pixels can still leave different post-disposal canvases.
+            if prev.frame.is_transient() || frame.is_transient() {
+                prev.clear_after(canvas)?
+                e.rebuild = true
+            }
+            e.pending = .Some(move prev)
+            return
+        }
+        let delay = e.advance(prev.duration)?
+        if delay == 0u64 {
+            // A one-tick source image can disappear when rounding at higher speeds.
+            e.rebuild = true
+        } else {
+            if speed.scale(e.elapsed + duration) == speed.scale(e.elapsed) {
+                // Clear the entire image before a skipped frame. Its disposal might otherwise
+                // leave stale opaque pixels under the following delta.
+                prev.clear_after(canvas)?
+                e.rebuild = true
+            }
+            write_hold(mut e.writer, move prev.frame, delay, stop)?
+        }
+    }
+
+    // Keep the source color table and indices whenever the delta still has its base.
+    let output = move frame
+    if e.rebuild {
+        e.rebuild = output.is_transient()
+        if !canvas.is_covered_by(output) || output.transparent is .Some(_) {
+            output = whole_image(canvas, canvas.pixels.view_of())?
+        }
+        output.disposal = if e.rebuild { GIF_BACKGROUND } else { GIF_KEEP }
+    }
+    let save_pixels = options.inactivity != Inactivity.Original
+        || (!canvas.is_covered_by(output) && (speed == Speed.OneAndHalf || speed == Speed.Double))
+    let pixels: Vec<u8> = if save_pixels { canvas.pixels.clone() } else { [] }
+    e.pending = .Some(Hold { frame: move output, duration, pixels: move pixels })
+}
+
+/// Moves past a hold and returns its edited length.
+priv fn Editor.advance(mut e: Editor, duration: u64) -> u64 fails { ExportError } {
+    let speed = e.options.speed
+    let start = speed.scale(e.elapsed)
+    e.elapsed += e.options.inactivity.shorten(duration)
+    let end = speed.scale(e.elapsed)
+    // Also reject excessive freezes before splitting them into GIF frames.
+    if e.options.freeze_cs > EDIT_MAX_CS || end + e.options.freeze_cs > EDIT_MAX_CS {
+        fail ExportError { message: "edited GIF duration exceeds the preview limit" }
+    }
+    end - start
+}
+
+priv fn Editor.finish(mut e: Editor, stop: () -> bool) -> () fails { ExportError } {
+    let .Some(last) = std.mem.take(mut e.pending) else {
+        fail ExportError { message: "selected range contains no frames" }
+    }
+    let delay = e.advance(last.duration)? + e.options.freeze_cs
+    write_hold(mut e.writer, move last.frame, delay, stop)?
+}
+
+/// Writes `frame` for `delay` centiseconds, in chunks of what a GIF delay can hold.
+priv fn write_hold(mut w: GifWriter, move frame: GifFrameData, delay: u64, stop: () -> bool) -> () fails { ExportError } {
+    // Repeating Previous restores the same base between chunks. Background must only clear the
+    // rectangle after the final chunk, especially when the patch has holes.
+    let disposal = frame.disposal
+    let part = move frame
+    let left = delay
+    let max = std.u16.MAX.to_u64()
+    while left > 0u64 {
+        check_stop(stop)?
+        // Avoid leaving a one-tick tail that browsers may stretch to 100 ms.
+        let chunk = if left == max + 1u64 { max - 1u64 } else { std.num.min<u64>(left, max) }
+        left -= chunk
+        part.delay_cs = chunk.to_u16()
+        part.disposal = if left > 0u64 && disposal == GIF_BACKGROUND { GIF_KEEP } else { disposal }
+        w.write_frame(part) catch { e => fail encode_failure(e) }
+        if left > 0u64 && !part.is_transient() && disposal != GIF_BACKGROUND {
+            // Further chunks only hold the already visible image.
+            part = delay_only_frame(0u16)
+        }
+    }
+}
+
+priv fn edit_test(frames: [GifFrameData], options: EditOptions) -> Vec<(str, u64)> fails { GifError, GifReadError, ExportError } {
+    gif_test_visible(edit_gif(gif_test_file(frames)?, options, || false)?)?
+}
+
+priv fn edit_delays(seen: [(str, u64)]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for (_, delay) in seen { out.push(delay) }
+    out
+}
+
+priv fn trim_sample() -> Vec<GifFrameData> {
+    let local = gif_test_patch(1u16, [0u8, 3u8], 3u8, 10u16)
+    local.palette = [0u8, 255u8, 0u8, 255u8, 0u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8]
+    [
+        gif_test_solid(0u8, 10u16),
+        local,
+        gif_test_patch(0u16, [2u8, 3u8], 2u8, 10u16),
+        gif_test_patch(2u16, [1u8], 1u8, 10u16),
+    ]
+}
+
+test "trimming inside deltas keeps the image visible at the source time" {
+    let seen = edit_test(trim_sample(), EditOptions { start_cs: 13u64, end_cs: .Some(34u64) })?
+    assert seen == [("RRRRGR", 7u64), ("RRRBRR", 10u64), ("RRR..G", 4u64)]
+}
+
+test "speed and plays keep palettes and offsets without rounding drift" {
+    let delta = gif_test_patch(1u16, [2u8, 3u8], 1u8, 5u16)
+    delta.palette = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8]
+    let file = gif_test_file([gif_test_solid(0u8, 5u16), delta.clone(), gif_test_solid(1u8, 5u16)])?
+    let cases = [
+        (Speed.Normal, LoopMode.Original, 4u32, [5u16, 5u16, 5u16]),
+        (Speed.Half, LoopMode.Once, 99u32, [10u16, 10u16, 10u16]),
+        (Speed.OneAndHalf, LoopMode.Plays { count: 3u16 }, 2u32, [3u16, 4u16, 3u16]),
+        (Speed.Double, LoopMode.Infinite, 0u32, [3u16, 2u16, 3u16]),
+        (Speed.Normal, LoopMode.Plays { count: 1u16 }, 99u32, [5u16, 5u16, 5u16]),
+    ]
+    for (speed, looping, repeat, delays) in cases {
+        let source = GifSource.open(edit_gif(file.clone(), EditOptions { speed, looping }, || false)?)?
+        assert (if source.repeat is .Some(n) { n.to_u32() } else { 99u32 }) == repeat
+        assert std.bytes.eq(source.global.view_of(), GIF_TEST_PALETTE)
+        for i in 0..3u64 {
+            let .Some(frame) = source.next()? else { assert false; return }
+            assert frame.delay_cs == delays[i]
+            if i == 1u64 {
+                let expected = delta.clone()
+                expected.delay_cs = delays[i]
+                assert frame == expected
+            }
+        }
+        assert source.next()? is .None
+    }
+}
+
+test "visually equal holds join after trim and before speed and freeze" {
+    let frames = [
+        gif_test_solid(0u8, 80u16),
+        gif_test_patch(0u16, [3u8], 1u8, 60u16),
+        gif_test_solid(1u8, 50u16),
+        gif_test_solid(2u8, 120u16),
+    ]
+    for (inactivity, delays) in [
+        (Inactivity.Limit1s, [50u64, 25u64, 45u64]),
+        (Inactivity.Limit500ms, [25u64, 25u64, 45u64]),
+        (Inactivity.RemoveLong, [5u64, 25u64, 45u64]),
+    ] {
+        let seen = edit_test(frames, EditOptions {
+            start_cs: 10u64, end_cs: .Some(230u64), inactivity, speed: Speed.Double, freeze_cs: 25u64,
+        })?
+        assert edit_delays(seen) == delays
+    }
+}
+
+test "speeding past a one-tick disposal leaves no stale pixels" {
+    let seen = edit_test([
+        gif_test_solid(0u8, 3u16),
+        gif_test_patch(0u16, [1u8], 2u8, 1u16),
+        gif_test_patch(1u16, [2u8], 1u8, 2u16),
+    ], EditOptions { speed: Speed.Double })?
+    assert seen == [("RRRRRR", 2u64), ("RRR.BR", 1u64)]
+}
+
+test "long delays split without disposing transparent patches too early" {
+    let seen = edit_test([
+        gif_test_solid(0u8, 10u16),
+        gif_test_patch(1u16, [3u8, 1u8], 2u8, std.u16.MAX),
+        gif_test_patch(0u16, [2u8], 1u8, 5u16),
+    ], EditOptions { speed: Speed.Half, freeze_cs: 70_000u64 })?
+    let total = 0u64
+    for d in edit_delays(seen) { total += d }
+    assert total == 201_100u64
+    assert seen[1u64].0 == "RRRRRG"
+    assert seen[1u64] == seen[2u64]
+    assert seen[3u64].0 == "RRRB.."
+    assert seen[3u64].0 == seen[4u64].0
+}
+
+/// Whether the edit fails with `message`, or with anything when it is empty.
+priv fn edit_refused(input: str, options: EditOptions, stop: () -> bool, message: str) -> bool needs { std.sys.Fs, WinSys } {
+    try {
+        let _ = edit(input, options, stop)?
+        false
+    } catch { e => message.len() == 0u64 || e.message == message }
+}
+
+test "exports skip taken names, keep the source and clean up after failures" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-edit")?
+        defer d.close_quiet()
+        let input = d.join("á.gif")?
+        let original = gif_test_file(trim_sample())?
+        std.sys.Fs.write(input, original)?
+        for options in [
+            EditOptions { start_cs: 40u64 },
+            EditOptions { start_cs: 2u64, end_cs: .Some(2u64) },
+            EditOptions { looping: LoopMode.Plays { count: 0u16 } },
+            EditOptions { freeze_cs: std.u64.MAX },
+        ] {
+            assert edit_refused(input, options, || false, "")
+        }
+        assert edit_refused(input, EditOptions {}, || true, "cancelled")
+        std.sys.Fs.write(input, original.slice(0u64, original.len() - 5u64))?
+        assert edit_refused(input, EditOptions {}, || false, "")
+        std.sys.Fs.write(input, original)?
+        assert std.sys.Fs.list(d.path())?.len() == 1u64
+
+        std.sys.write_text(d.join("á-edited.gif")?, "keep")?
+        std.sys.Fs.create_dir(d.join("á-edited-2.gif")?)?
+        let out = edit(input, EditOptions {}, || false)?
+        assert out == d.join("á-edited-3.gif")?
+        assert std.sys.Fs.read_text(d.join("á-edited.gif")?)? == "keep"
+        assert std.sys.Fs.read(input)? == original
+        assert gif_test_visible(std.sys.Fs.read(out)?)? == gif_test_visible(original)?
+    }
+}
+
+test "png exports show the image visible at the source time" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-png")?
+        defer d.close_quiet()
+        let input = d.join("clip.gif")?
+        std.sys.Fs.write(input, gif_test_file(trim_sample())?)?
+        // The color of the fifth pixel, (1, 1).
+        for (at, rgba) in [
+            (0u64, [255u8, 0u8, 0u8, 255u8]),
+            (10u64, [0u8, 255u8, 0u8, 255u8]),
+            (19u64, [0u8, 255u8, 0u8, 255u8]),
+            (20u64, [255u8, 0u8, 0u8, 255u8]),
+            (39u64, [0u8, 0u8, 0u8, 0u8]),
+        ] {
+            let path = extract_png(input, at, || false)?
+            assert (host_file_name(path) ?? "").starts_with("clip-frame")
+            let data = std.sys.Fs.read(path)?
+            let png = image.decode(data.view_of(), image.Caps.default())?
+            assert png.w == 3u32 && png.h == 2u32
+            assert std.bytes.eq(png.pixels.view_of()[16u64..20u64], rgba)
+        }
+        let late = try { let _ = extract_png(input, 40u64, || false)?; false } catch { ExportError { .. } => true }
+        assert late
+    }
+}

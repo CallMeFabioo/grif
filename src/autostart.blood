@@ -1,0 +1,74 @@
+//! Start with Windows through `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at
+//! the running executable. Per user, so no administrator rights.
+namespace grif
+
+/// The value the installer's "Start Grif with Windows" task writes
+/// (`packaging/windows/grif.iss`, removed again on uninstall).
+pub const RUN_VALUE: str = "Grif"
+
+/// The per-user key Windows reads at sign-in.
+priv const RUN_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+
+/// The `Run` command for `exe`: its path in quotes, as the installer writes it.
+pub fn run_command(exe: str) -> str {
+    "\"$exe\""
+}
+
+/// The running executable's path.
+pub fn exe_path() -> Option<str> needs { WinSys } {
+    let buf: Vec<u8> = Vec.filled(98_304u64, 0u8)
+    let n = WinSys.exe_path(mut buf)
+    if n == 0u64 { return .None }
+    let path = std.text.from_utf8_slice(buf.view_of()[0u64..n]) catch { std.Malformed { .. } => return .None }
+    .Some(path)
+}
+
+/// Whether Windows starts Grif at sign-in.
+pub fn starts_with_windows() -> bool needs { WinSys } {
+    WinSys.run_exists(RUN_KEY, RUN_VALUE) != 0i32
+}
+
+/// Turns starting at sign-in on or off.
+pub fn set_starts_with_windows(on: bool) -> () needs { WinSys } fails { FileActionError } {
+    set_run_value(RUN_KEY, RUN_VALUE, on)?
+}
+
+/// `set_starts_with_windows` under any key, so tests never touch what Windows starts.
+priv fn set_run_value(key: str, name: str, on: bool) -> () needs { WinSys } fails { FileActionError } {
+    if !on {
+        let code = WinSys.run_delete(key, name)
+        if code != 0u32 {
+            fail FileActionError { message: "Could not turn off Start with Windows: ${win_error_text(code)}" }
+        }
+        return
+    }
+    let .Some(exe) = exe_path() else {
+        fail FileActionError { message: "Could not find grif.exe to start with Windows." }
+    }
+    let code = WinSys.run_set(key, name, run_command(exe))
+    if code != 0u32 {
+        fail FileActionError { message: "Could not turn on Start with Windows: ${win_error_text(code)}" }
+    }
+}
+
+test "the run command quotes the path like the installer" {
+    assert run_command("C:\\Users\\Some One\\AppData\\Local\\Programs\\Grif\\grif.exe") ==
+        "\"C:\\Users\\Some One\\AppData\\Local\\Programs\\Grif\\grif.exe\""
+}
+
+test "a sign-in value can be set and removed" {
+    provide { std.sys.Host, WinSys } {
+        // Its own key: a test program must not add itself to what Windows starts.
+        let key = "Software\\GrifTest-${std.os.current_pid()}"
+        assert WinSys.run_exists(key, RUN_VALUE) == 0i32
+        set_run_value(key, RUN_VALUE, true)?
+        let present = WinSys.run_exists(key, RUN_VALUE) != 0i32
+        set_run_value(key, RUN_VALUE, false)?
+        let left = WinSys.run_exists(key, RUN_VALUE) != 0i32
+        // Turning it off twice is fine.
+        set_run_value(key, RUN_VALUE, false)?
+        let dropped = WinSys.run_drop_empty(key)
+        assert present && !left
+        assert dropped == 0u32
+    }
+}

@@ -1,0 +1,122 @@
+//! Active recording time: excludes pauses, caps at the limit and rejects stale frames.
+//!
+//! Instants are 100 ns ticks of the system performance counter, the same base as the capture
+//! timestamps. The caller guards a shared `Timing` with a `std.sync.Mutex`; only short clock
+//! operations may hold that lock, never a GPU readback or a pipeline operation.
+namespace grif
+
+/// Ticks per microsecond.
+const TICKS_PER_US: u64 = 10u64
+
+/// Timestamps from the capture pool can predate delivery. After a resume, reject anything
+/// composed before the current interval, even if delivered while running.
+@derive(Copy, Eq, std.Show)
+pub enum Interval {
+    Initial { start: i64 }
+    Resumed { start: i64 }
+    Paused
+    Stopped
+}
+
+/// The clock of one recording.
+@derive(Copy, Eq, std.Show)
+pub struct Timing {
+    pub interval: Interval
+    priv accumulated_us: u64
+    pub limit_us: u64
+}
+
+/// Starts counting at `start`; `limit_us` caps the active time (`std.u64.MAX` for no limit).
+pub fn Timing.new(start: i64, limit_us: u64) -> Timing {
+    Timing { interval: .Initial { start }, accumulated_us: 0u64, limit_us }
+}
+
+/// Active microseconds at `now`, never above the limit.
+pub fn Timing.elapsed(t: Timing, now: i64) -> u64 {
+    let running = match t.interval {
+        .Initial { start } => ticks_since(start, now),
+        .Resumed { start } => ticks_since(start, now),
+        .Paused => 0u64,
+        .Stopped => 0u64,
+    }
+    std.num.min<u64>(t.accumulated_us + running / TICKS_PER_US, t.limit_us)
+}
+
+priv fn ticks_since(start: i64, now: i64) -> u64 {
+    if now > start { (now - start).to_u64() } else { 0u64 }
+}
+
+/// Active time of a frame composed at `timestamp` (unknown: delivered at `now`), or `None` when
+/// it must not enter the recording.
+pub fn Timing.frame_time(t: Timing, timestamp: Option<i64>, now: i64) -> Option<u64> {
+    let at = match t.interval {
+        .Initial { .. } => timestamp ?? now,
+        .Resumed { start } => {
+            let .Some(at) = timestamp else { return .None }
+            if at < start { return .None }
+            at
+        }
+        .Paused => return .None,
+        .Stopped => return .None,
+    }
+    let elapsed = t.elapsed(at)
+    // Leave room for the GIF's minimum final delay even when Stop is delivered late.
+    let tail = MIN_DELAY_CS * 10_000u64
+    if t.limit_us < tail || elapsed > t.limit_us - tail { .None } else { .Some(elapsed) }
+}
+
+/// Pauses or resumes at `now`; repeating the current state does nothing.
+pub fn Timing.set_paused(mut t: Timing, paused: bool, now: i64) {
+    let running = match t.interval {
+        .Initial { .. } => true,
+        .Resumed { .. } => true,
+        .Paused => false,
+        .Stopped => return,
+    }
+    if running && paused {
+        t.accumulated_us = t.elapsed(now)
+        t.interval = Interval.Paused
+    } else if !running && !paused {
+        t.interval = Interval.Resumed { start: now }
+    }
+}
+
+/// Freezes the clock and returns the final active time.
+pub fn Timing.stop(mut t: Timing, now: i64) -> u64 {
+    t.accumulated_us = t.elapsed(now)
+    t.interval = Interval.Stopped
+    t.accumulated_us
+}
+
+const TEST_SECOND: i64 = 10_000_000i64
+
+test "limit counts only active intervals and caps a delayed stop" {
+    let clock = Timing.new(0i64, 5_000_000u64)
+    clock.set_paused(true, TEST_SECOND)
+    clock.set_paused(false, 11i64 * TEST_SECOND)
+    clock.set_paused(true, 13i64 * TEST_SECOND)
+    assert clock.elapsed(100i64 * TEST_SECOND) == 3_000_000u64
+    clock.set_paused(false, 100i64 * TEST_SECOND)
+    assert clock.frame_time(.Some(101i64 * TEST_SECOND), 0i64) == .Some(4_000_000u64)
+    assert clock.frame_time(.Some(102i64 * TEST_SECOND), 0i64) is .None
+    assert clock.elapsed(120i64 * TEST_SECOND) == 5_000_000u64
+}
+
+test "paused and delayed frames never enter the recording" {
+    let clock = Timing.new(TEST_SECOND, 60_000_000u64)
+    assert clock.frame_time(.Some(TEST_SECOND), 0i64) == .Some(0u64)
+    // The initial frame may have been composed before the start, or carry no timestamp.
+    assert clock.frame_time(.Some(0i64), 0i64) == .Some(0u64)
+    assert clock.frame_time(.None, 2i64 * TEST_SECOND) == .Some(1_000_000u64)
+    clock.set_paused(true, 3i64 * TEST_SECOND)
+    assert clock.frame_time(.Some(5i64 * TEST_SECOND), 0i64) is .None
+    clock.set_paused(false, 10i64 * TEST_SECOND)
+    assert clock.frame_time(.Some(9i64 * TEST_SECOND), 0i64) is .None
+    assert clock.frame_time(.None, 11i64 * TEST_SECOND) is .None
+    assert clock.frame_time(.Some(11i64 * TEST_SECOND), 0i64) == .Some(3_000_000u64)
+    clock.set_paused(true, 15i64 * TEST_SECOND)
+    assert clock.stop(120i64 * TEST_SECOND) == 7_000_000u64
+    clock.set_paused(false, 121i64 * TEST_SECOND)
+    assert clock.interval == Interval.Stopped
+    assert clock.elapsed(200i64 * TEST_SECOND) == 7_000_000u64
+}

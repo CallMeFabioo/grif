@@ -1,0 +1,664 @@
+//! The task that owns Grif's ordinary windows, and the tasks that do their slow work.
+//!
+//! Windows belong to the OS thread that opened them, so `ui_task` keeps the event loop, the native
+//! finishing touches and drag and drop. The app writes to its mailbox; it answers through the
+//! app's. Exports, file changes and the folder dialog run elsewhere, so the windows stay alive.
+namespace grif
+
+/// What reaches the window task.
+pub enum UiMail {
+    /// A recording is running: gets the result's window ready out of sight, or lets it go.
+    Prepare { on: bool }
+    ShowSaved { path: str, can_repeat: bool }
+    ShowFailed { message: str }
+    /// The shown GIF went to the clipboard after saving, or why it did not.
+    Copied { failure: Option<str> }
+    HideResult
+    OpenSettings
+    OpenAbout
+    /// Another launch of Grif: bring what is open to the front.
+    Raise
+    SettingsChanged { settings: Settings }
+    ShortcutTried { text: str, failure: Option<ShortcutError> }
+    Preview { news: PreviewNews }
+    JobDone { token: u64, job: UiJob, outcome: Result<Option<str>, str> }
+    FolderPicked { outcome: Result<Option<str>, str> }
+    Update { status: UpdateStatus }
+    UpdateFound { release: Release }
+    Updated { outcome: UpdateOutcome }
+    Quit
+}
+
+/// What the windows and the updater tell the app.
+pub enum AppMail {
+    /// Whether windows are open: then the app leaves processor time to them while it waits.
+    Active { on: bool }
+    RecordAgain
+    Dismiss
+    Preview { path: str }
+    /// A GIF appeared, moved or went away.
+    FileChanged { old: Option<str>, new: Option<str> }
+    SaveSettings { settings: Settings }
+    TryShortcut { text: str }
+    CheckUpdates
+    InstallUpdate
+    Update { news: UpdateNews }
+    /// A window could not open; this is what it would have said.
+    NoWindow { message: str }
+}
+
+/// Slow work on the shown GIF.
+@derive(Eq, std.Show)
+pub enum UiJob {
+    Export { path: str, job: Export }
+    Rename { path: str, name: str }
+    Recycle { path: str }
+}
+
+pub struct UiOrder {
+    /// The GIF on screen when it was asked for.
+    pub token: u64
+    pub job: UiJob
+}
+
+/// Pause between turns while a window is open. Input waits at most this long, and other tasks
+/// get the processor on machines with few cores.
+const UI_PAUSE_MS: i64 = 8
+/// The same after a while without anything to do.
+const UI_REST_MS: i64 = 30
+const UI_REST_AFTER: u64 = 250u64
+/// Turns between looks at the system's light or dark setting.
+const DARK_EVERY: u64 = 64u64
+/// How long the pointer rests on a control before its hint shows.
+const HINT_DELAY_MS: u64 = 500u64
+/// Preview frames queued before `preview_task` starts dropping them.
+const PREVIEW_QUEUE: u64 = 8u64
+
+/// Sleeps without holding a processor; a cancelled task just goes on to its end.
+pub fn nap(ms: i64) needs { std.sys.Clock, std.tasks.Tasks } {
+    let _ = try {
+        std.tasks.sleep(std.time.millis(ms))?
+        true
+    } catch { std.tasks.Cancelled { .. } => false }
+}
+
+/// Posts to the app and wakes it.
+pub fn tell_app(app: std.sync.Sink<AppMail>, shell: u64, move mail: AppMail) needs { WinSys } {
+    // Only a closed mailbox refuses, and then the app is gone.
+    let _ = app.try_send(move mail)
+    WinSys.shell_wake(shell)
+}
+
+/// How far a declared window has come.
+@derive(Copy, Eq, std.Show)
+priv enum WindowStage {
+    Closed
+    /// Created and painted, but not on screen: it still has the wrong place and frame.
+    Hidden
+    /// In place; the next turn shows it.
+    Placed
+    Shown
+}
+
+priv const WINDOWS: [GrifWindow; 4] = [GrifWindow.Result, GrifWindow.Failure, GrifWindow.Settings, GrifWindow.About]
+
+pub fn GrifWindow.title(w: GrifWindow) -> str {
+    match w {
+        .Result => "Grif",
+        .Failure => "Grif — Attention",
+        .Settings => "Grif — Settings",
+        .About => "Grif — About",
+    }
+}
+
+fn GrifWindow.size(w: GrifWindow) -> (f32, f32) {
+    match w {
+        .Result => RESULT_SIZE,
+        .Failure => RESULT_SIZE_FAILED,
+        .Settings => SETTINGS_SIZE,
+        .About => ABOUT_SIZE,
+    }
+}
+
+/// What a recording left behind shows over everything else, in the corner.
+fn GrifWindow.stays_above(w: GrifWindow) -> bool { w == GrifWindow.Result || w == GrifWindow.Failure }
+
+fn GrifWindow.slot(w: GrifWindow) -> u64 {
+    match w { .Result => 0u64, .Failure => 1u64, .Settings => 2u64, .About => 3u64 }
+}
+
+/// A preview frame waiting for its window.
+priv struct Frame {
+    width: u32
+    height: u32
+    rgba: Vec<u8>
+}
+
+/// When to show a hint: the pointer rested on its control and nothing was pressed since.
+struct HintWait {
+    over: Option<EditHint>
+    since_ms: u64
+    pressed: bool
+}
+
+fn HintWait.new() -> HintWait { HintWait { over: .None, since_ms: 0u64, pressed: false } }
+
+/// The hint to show at `now_ms`, with the pointer over `over`.
+fn HintWait.at(mut w: HintWait, over: Option<EditHint>, now_ms: u64) -> Option<EditHint> {
+    if w.over != over {
+        w.over = over
+        w.since_ms = now_ms
+        w.pressed = false
+    }
+    if w.pressed || now_ms - w.since_ms < HINT_DELAY_MS { .None } else { over }
+}
+
+test "a hint waits for the pointer to rest and goes away with a press" {
+    let w = HintWait.new()
+    let png: Option<EditHint> = .Some(.Png)
+    assert w.at(png, 1000u64) is .None
+    assert w.at(png, 1499u64) is .None
+    assert w.at(png, 1500u64) == png
+    // Another control starts over.
+    assert w.at(.Some(.Idle), 1600u64) is .None
+    assert w.at(.Some(.Idle), 2100u64) == Option<EditHint>.Some(.Idle)
+    w.pressed = true
+    assert w.at(.Some(.Idle), 9000u64) is .None
+    assert w.at(.None, 9100u64) is .None
+    assert w.at(.Some(.Idle), 9200u64) is .None
+    assert w.at(.Some(.Idle), 9700u64) == Option<EditHint>.Some(.Idle)
+}
+
+priv struct Windows {
+    stages: [WindowStage; 4]
+    /// Goes up with every GIF shown or hidden, so late answers about another are told apart.
+    token: u64
+    frame: Option<Frame>
+    icon: Vec<u8>
+    icon_size: u32
+    quit: bool
+}
+
+fn UiState.declares(s: UiState, w: GrifWindow) -> bool {
+    match w {
+        .Result => s.prepared || s.result.outcome is .Some(.Saved { .. }),
+        .Failure => s.result.outcome is .Some(.Failed { .. }),
+        .Settings => s.settings_open,
+        .About => s.about_open,
+    }
+}
+
+fn Windows.any_declared(w: Windows, s: UiState) -> bool {
+    for id in WINDOWS { if s.declares(id) || w.stages[id.slot()] != WindowStage.Closed { return true } }
+    false
+}
+
+/// Opens, draws and closes Grif's windows until `Quit` or until `mail` closes.
+///
+/// `jobs`, `orders` and `folders` lead to the tasks below, `app` to the app.
+pub fn ui_task(
+    mail: std.sync.Channel<UiMail>,
+    app: std.sync.Sink<AppMail>,
+    shell: u64,
+    orders: std.sync.Channel<PreviewOrder>,
+    jobs: std.sync.Channel<UiOrder>,
+    folders: std.sync.Channel<str>,
+    wanted: std.sync.Atomic<u64>,
+    facts: AppFacts,
+    settings: Settings,
+) needs { ui.WindowHost, WinSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let (icon_size, icon) = app_icon(64u32)
+    let w = Windows { stages: [WindowStage.Closed; 4], token: 0u64, frame: .None, icon, icon_size, quit: false }
+    let s = UiState.new(WinSys.dark_mode() != 0i32, facts, settings)
+    let r = ui.app.Runner.open<GrifWindow, UiMsg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    r.set_idle_wait_ms(1u64)
+    for index in 0u32..3u32 {
+        let face = FACE_REGULAR + index.to_u8()
+        // Without the file, Windows' own font.
+        if inter_file(index) is .Some(path) { r.font(face, path) } else { r.font(face, "Segoe UI", index.to_u8()) }
+    }
+    let quiet = 0u64
+    let turns = 0u64
+    // Drawing knows where the pointer is: 0 is nowhere special, else the hint's place plus one.
+    let pointed = std.sync.Atomic.new(0u64)
+    let hints = HintWait.new()
+    while !w.quit {
+        if !w.any_declared(s) {
+            tell_app(app, shell, .Active { on: false })
+            let first: Option<UiMail> = try { .Some(mail.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+            tell_app(app, shell, .Active { on: true })
+            let .Some(letter) = move first else { break }
+            s.set_dark(WinSys.dark_mode() != 0i32)
+            w.take(mut s, move letter, app, shell, orders, wanted)
+        }
+        let busy = false
+        loop {
+            let next: Option<UiMail> = try { .Some(mail.try_recv()?) } catch { std.sync.TryRecvError.Empty | std.sync.TryRecvError.Closed => .None }
+            let .Some(letter) = move next else { break }
+            busy = true
+            w.take(mut s, move letter, app, shell, orders, wanted)
+        }
+        if w.quit { break }
+        if turns % DARK_EVERY == 0u64 && s.set_dark(WinSys.dark_mode() != 0i32) { busy = true }
+        turns += 1u64
+        if busy { r.invalidate_all() }
+        let stages = w.stages
+        let _ = r.next(mut s, |s, mut sh| declare_windows(s, stages, mut sh), |window, s, mut v| {
+            if window == GrifWindow.Result {
+                pointed.store(match edit_hint_at(mut v) { .None => 0u64, .Some(.Png) => 1u64, .Some(.Idle) => 2u64 }, std.sync.Ordering.Relaxed)
+            }
+            ui_draw(window, s, mut v)
+        }, |mut s, move msg, mut cmds| {
+            hints.pressed = true
+            let naming = !(s.result.panel is .Rename)
+            s.apply(move msg)
+            // The field exists from the next drawing on; the command waits for it.
+            if naming && s.result.panel is .Rename { cmds.focus(ui.key("root").child("panel").child("name").child("field")) }
+        })
+        let over: Option<EditHint> = match pointed.load(std.sync.Ordering.Relaxed) { 1u64 => .Some(.Png), 2u64 => .Some(.Idle), _ => .None }
+        let hint = hints.at(over, std.sys.Clock.now() / 1_000_000u64)
+        if s.result.hint != hint {
+            s.result.hint = hint
+            r.invalidate(GrifWindow.Result)
+        }
+        w.follow_up(mut r, mut s, app, shell)
+        w.show_frame(mut r, mut s)
+        if w.read_keys(mut s) {
+            busy = true
+            r.invalidate_all()
+        }
+        let requests = std.mem.take(mut s.outbox)
+        if requests.len() > 0u64 {
+            busy = true
+            let window = r.window_handle(if s.about_open { GrifWindow.About } else { GrifWindow.Result })
+            for request in requests { w.carry_out(mut s, request, window, app, shell, orders, jobs, folders, wanted) }
+            r.invalidate_all()
+        }
+        quiet = if busy { 0u64 } else { quiet + 1u64 }
+        nap(if quiet > UI_REST_AFTER { UI_REST_MS } else { UI_PAUSE_MS })
+    }
+    let _ = WinSys.keys_watch(0u32)
+    // Ends a running export.
+    wanted.store(std.u64.MAX, std.sync.Ordering.Release)
+}
+
+priv fn declare_windows(s: UiState, stages: [WindowStage; 4], mut sh: ui.app.Shell<GrifWindow, UiMsg>) {
+    for id in WINDOWS {
+        if !s.declares(id) { continue }
+        let (w, h) = id.size()
+        let size = ui.app.Size { w, h }
+        let visible = stages[id.slot()] == WindowStage.Placed || stages[id.slot()] == WindowStage.Shown
+        sh.window_with(id, id.title(), ui.app.WindowSpec {
+            kind: .Standard { initial_size: size, min: .Some(size), close: .Ask, visible },
+            theme: Skin.of(s.dark).theme(),
+        })
+        sh.on_close(UiMsg.Closed { window: id })
+    }
+}
+
+/// Dresses windows that were just created, brings placed ones forward and forgets closed ones.
+priv fn Windows.follow_up(mut w: Windows, mut r: ui.app.Runner<GrifWindow, UiMsg>, mut s: UiState, app: std.sync.Sink<AppMail>, shell: u64) needs { ui.WindowHost, WinSys } {
+    for id in WINDOWS {
+        let at = id.slot()
+        if !s.declares(id) {
+            w.stages[at] = WindowStage.Closed
+            continue
+        }
+        if !r.is_open(id) {
+            if r.has_open_error(id) {
+                tell_app(app, shell, .NoWindow { message: s.words_for(id) })
+                s.close(id)
+            }
+            continue
+        }
+        match w.stages[at] {
+            .Closed => {
+                if id == GrifWindow.About {
+                    let side = w.icon_size.to_u64()
+                    let _ = ui.WindowHost.image(r.window_handle(id), ABOUT_IMAGE.to_u64(), w.icon.view_of(), side, side)
+                    r.invalidate(id)
+                }
+                w.stages[at] = WindowStage.Hidden
+            }
+            .Hidden => {
+                // A prepared window waits here for its GIF.
+                if id == GrifWindow.Result && !(s.result.outcome is .Some(.Saved { .. })) { continue }
+                let (width, height) = id.size()
+                let corner = if id.stays_above() { 1u32 } else { 0u32 }
+                let _ = WinSys.dress(id.title(), width.to_i32(), height.to_i32(), corner, w.icon.view_of(), w.icon_size)
+                w.stages[at] = WindowStage.Placed
+            }
+            .Placed => {
+                WinSys.front(id.title(), if id.stays_above() { 1u32 } else { 0u32 })
+                w.stages[at] = WindowStage.Shown
+            }
+            .Shown => {}
+        }
+    }
+}
+
+/// Uploads the newest preview frame, once the window is there to take it.
+priv fn Windows.show_frame(mut w: Windows, mut r: ui.app.Runner<GrifWindow, UiMsg>, mut s: UiState) needs { ui.WindowHost } {
+    if !r.is_open(GrifWindow.Result) { return }
+    let .Some(f) = std.mem.take(mut w.frame) else { return }
+    let window = r.window_handle(GrifWindow.Result)
+    if ui.WindowHost.image(window, PREVIEW_IMAGE.to_u64(), f.rgba.view_of(), f.width.to_u64(), f.height.to_u64()) != 0u64 {
+        s.result.image = .Some((f.width, f.height))
+        r.invalidate(GrifWindow.Result)
+    }
+}
+
+/// Hands the keys pressed meanwhile to the shortcut recorder; whether that changed anything.
+priv fn Windows.read_keys(w: Windows, mut s: UiState) -> bool needs { WinSys } {
+    let changed = false
+    while s.settings.is_recording() {
+        let key = [0u32; 2]
+        let found = WinSys.keys_next(mut key)
+        if found == 0i32 { return changed }
+        changed = true
+        if found < 0i32 {
+            // The key that asked for the recorder may still be on its way to the hook.
+            s.settings.stop_recording(mut s.outbox)
+            return true
+        }
+        s.settings.key(key[0u64], key[1u64], mut s.outbox)
+    }
+    changed
+}
+
+/// The app's answer to every request about the current GIF starts over.
+priv fn Windows.renew(mut w: Windows, wanted: std.sync.Atomic<u64>) {
+    w.token += 1u64
+    w.frame = .None
+    wanted.store(w.token, std.sync.Ordering.Release)
+}
+
+priv fn Windows.show(mut w: Windows, mut s: UiState, move outcome: Outcome, wanted: std.sync.Atomic<u64>) {
+    w.renew(wanted)
+    s.result.set(move outcome)
+    // Also where the pointer is now, when the window is already open.
+    for id in [GrifWindow.Result, GrifWindow.Failure] {
+        if w.stages[id.slot()] == WindowStage.Shown { w.stages[id.slot()] = WindowStage.Hidden }
+    }
+}
+
+priv fn Windows.hide(mut w: Windows, mut s: UiState, orders: std.sync.Channel<PreviewOrder>, wanted: std.sync.Atomic<u64>) {
+    if s.result.outcome is .None { return }
+    w.renew(wanted)
+    s.result.outcome = .None
+    let _ = orders.try_send(.Close)
+}
+
+priv fn Windows.raise(mut w: Windows, id: GrifWindow) {
+    if w.stages[id.slot()] == WindowStage.Shown { w.stages[id.slot()] = WindowStage.Placed }
+}
+
+/// Handles one letter.
+priv fn Windows.take(
+    mut w: Windows,
+    mut s: UiState,
+    move letter: UiMail,
+    app: std.sync.Sink<AppMail>,
+    shell: u64,
+    orders: std.sync.Channel<PreviewOrder>,
+    wanted: std.sync.Atomic<u64>,
+) needs { WinSys } {
+    match move letter {
+        .ShowSaved { path, can_repeat } => {
+            w.show(mut s, .Saved { path: path.clone() }, wanted)
+            s.result.can_repeat = can_repeat
+            let _ = orders.try_send(.Show { id: w.token, path })
+        }
+        .ShowFailed { message } => {
+            w.show(mut s, .Failed { message }, wanted)
+            let _ = orders.try_send(.Close)
+        }
+        .Copied { failure } => match failure {
+            .None => s.result.copied = true,
+            .Some(why) => s.result.notice = .Some("Saved. Couldn't copy the file. $why"),
+        },
+        .Prepare { on } => s.prepared = on,
+        .HideResult => w.hide(mut s, orders, wanted),
+        .OpenSettings => {
+            if !s.settings_open {
+                s.settings.start_with_windows = starts_with_windows()
+                s.settings_open = true
+            }
+            w.raise(.Settings)
+        }
+        .OpenAbout => {
+            s.about.copied = false
+            s.about_open = true
+            w.raise(.About)
+        }
+        .Raise => for id in WINDOWS { w.raise(id) },
+        .SettingsChanged { settings } => {
+            s.about.set_settings(settings)
+            // An open form is newer than the file.
+            if !s.settings_open { s.settings.settings = move settings }
+        }
+        .ShortcutTried { text, failure } => s.settings.shortcut_tried(text, failure, mut s.outbox),
+        .Preview { news } => w.preview(mut s, move news),
+        .JobDone { token, job, outcome } => w.job_done(mut s, token, move job, move outcome, app, shell, orders, wanted),
+        .FolderPicked { outcome } => match move outcome {
+            .Ok(picked) => s.settings.folder_chosen(picked, mut s.outbox),
+            .Err(message) => s.settings.folder_error = .Some(message),
+        },
+        .Update { status } => s.about.status = move status,
+        .UpdateFound { release } => s.about.set_update(release),
+        .Updated { outcome } => {
+            s.about.set_outcome(outcome)
+            if outcome is .Failed { .. } { s.about_open = true }
+        }
+        .Quit => w.quit = true,
+    }
+}
+
+priv fn Windows.preview(mut w: Windows, mut s: UiState, move news: PreviewNews) needs { WinSys } {
+    match move news {
+        .Image { id, width, height, rgba } => if id == w.token { w.frame = .Some(Frame { width, height, rgba }) },
+        .Ready { id, info } => if id == w.token { s.result.preview = .Ready { info } },
+        .Unavailable { id, reason } => if id == w.token {
+            WinSys.log("preview unavailable: $reason")
+            s.result.preview = .Unavailable
+        },
+    }
+}
+
+priv fn Windows.job_done(
+    mut w: Windows,
+    mut s: UiState,
+    token: u64,
+    move job: UiJob,
+    move outcome: Result<Option<str>, str>,
+    app: std.sync.Sink<AppMail>,
+    shell: u64,
+    orders: std.sync.Channel<PreviewOrder>,
+    wanted: std.sync.Atomic<u64>,
+) needs { WinSys } {
+    let current = token == w.token
+    let is_png = match job { .Export { job: .Png { .. }, .. } => true, _ => false }
+    match move outcome {
+        .Ok(new) => {
+            if is_png {
+                if !current { return }
+                s.result.panel = Panel.Edit
+                if new is .Some(path) { s.result.notice = reveal_failure(path) }
+                return
+            }
+            let old: Option<str> = match job {
+                .Export { .. } => .None,
+                .Rename { path, .. } | .Recycle { path } => .Some(path.clone()),
+            }
+            tell_app(app, shell, .FileChanged { old, new: new.clone() })
+            if !current { return }
+            if new is .Some(path) {
+                tell_app(app, shell, .Preview { path: path.clone() })
+            } else {
+                w.hide(mut s, orders, wanted)
+                tell_app(app, shell, .Dismiss)
+            }
+        }
+        .Err(message) => if current {
+            s.result.notice = .Some(message)
+            s.result.panel = match job {
+                .Export { job: .Optimize { .. }, .. } => Panel.Main,
+                .Export { .. } => Panel.Edit,
+                _ => Panel.Files,
+            }
+        },
+    }
+}
+
+/// Carries out what a window asked for.
+priv fn Windows.carry_out(
+    mut w: Windows,
+    mut s: UiState,
+    request: UiRequest,
+    window: u64,
+    app: std.sync.Sink<AppMail>,
+    shell: u64,
+    orders: std.sync.Channel<PreviewOrder>,
+    jobs: std.sync.Channel<UiOrder>,
+    folders: std.sync.Channel<str>,
+    wanted: std.sync.Atomic<u64>,
+) needs { ui.WindowHost, WinSys, std.sys.Fs } {
+    match request {
+        .CopyFile { path } => {
+            let failure: Option<str> = try {
+                copy_gif(path)?
+                .None
+            } catch { FileActionError { message } => .Some(message) }
+            if failure is .Some(_) { s.result.copied = false }
+            s.result.notice = failure
+        }
+        .CopyText { text } => if ui.WindowHost.clipboard_write(window, text) == 0u64 {
+            s.result.copied_path = false
+            s.about.copied = false
+        },
+        .Open { path } => s.result.notice = open_failure(path),
+        .Reveal { path } => s.result.notice = reveal_failure(path),
+        .Drag { path } => s.result.notice = try {
+            drag_gif(path)?
+            .None
+        } catch { FileActionError { message } => .Some(message) },
+        .Rename { path, name } => w.order(jobs, .Rename { path: path.clone(), name: name.clone() }),
+        .Recycle { path } => w.order(jobs, .Recycle { path: path.clone() }),
+        .Export { path, job } => w.order(jobs, .Export { path: path.clone(), job: job }),
+        .Seek { at } => { let _ = orders.try_send(.Seek { at }) }
+        // Done with the message that opened the panel.
+        .SelectName => {}
+        .RecordAgain => tell_app(app, shell, .RecordAgain),
+        .Dismiss => {
+            w.hide(mut s, orders, wanted)
+            tell_app(app, shell, .Dismiss)
+        }
+        .SaveSettings { settings } => {
+            s.about.set_settings(settings)
+            tell_app(app, shell, .SaveSettings { settings: settings.clone() })
+        }
+        .WatchKeys { on } => { let _ = WinSys.keys_watch(if on { 1u32 } else { 0u32 }) }
+        .TryShortcut { text } => tell_app(app, shell, .TryShortcut { text: text.clone() }),
+        .ChooseFolder { from } => { let _ = folders.try_send(from.clone()) }
+        .OpenFolder { path } => s.settings.folder_error = open_folder(path),
+        .SetAutostart { on } => {
+            let failure: Option<str> = try {
+                set_starts_with_windows(on)?
+                .None
+            } catch { FileActionError { message } => .Some(message) }
+            s.settings.autostart_set(on, failure)
+        }
+        .CloseSettings => s.close(.Settings),
+        .CheckUpdates => tell_app(app, shell, .CheckUpdates),
+        .InstallUpdate => tell_app(app, shell, .InstallUpdate),
+        .CloseAbout => s.close(.About),
+    }
+}
+
+priv fn Windows.order(w: Windows, jobs: std.sync.Channel<UiOrder>, move job: UiJob) {
+    let _ = jobs.try_send(UiOrder { token: w.token, job })
+}
+
+/// Creates the folder when needed and opens it; says why when it cannot.
+pub fn open_folder(path: str) -> Option<str> needs { WinSys, std.sys.Fs } {
+    let made = try {
+        std.sys.Fs.make_dir_all(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if made { open_failure(path) } else { .Some("Could not create $path.") }
+}
+
+pub fn reveal_failure(path: str) -> Option<str> needs { WinSys } {
+    try {
+        reveal_path(path)?
+        .None
+    } catch { FileActionError { message } => .Some(message) }
+}
+
+pub fn open_failure(path: str) -> Option<str> needs { WinSys } {
+    try {
+        open_path(path)?
+        .None
+    } catch { FileActionError { message } => .Some(message) }
+}
+
+/// Passes the preview's news on. Frames are dropped while the windows cannot keep up.
+pub fn preview_letters(orders: std.sync.Channel<PreviewOrder>, mail: std.sync.Channel<UiMail>) needs { std.sys.Fs, std.sys.Clock } {
+    preview_task(orders, |move news| {
+        if news is .Image { .. } && mail.len() > PREVIEW_QUEUE { return }
+        let _ = mail.try_send(.Preview { news: move news })
+    })
+}
+
+/// Does the jobs in order until the channel closes. One about a GIF no longer shown stops early.
+pub fn jobs_task(jobs: std.sync.Channel<UiOrder>, mail: std.sync.Channel<UiMail>, wanted: std.sync.Atomic<u64>) needs { WinSys, std.sys.Fs } {
+    loop {
+        let next: Option<UiOrder> = try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+        let .Some(order) = move next else { return }
+        let UiOrder { token, job } = move order
+        let outcome = do_job(job, || wanted.load(std.sync.Ordering.Acquire) != token)
+        let _ = mail.try_send(.JobDone { token, job, outcome })
+    }
+}
+
+/// The path of the result; `None` after a file went to the Recycle Bin.
+fn do_job(job: UiJob, stop: () -> bool) -> Result<Option<str>, str> needs { WinSys, std.sys.Fs } {
+    match job {
+        .Export { path, job } => try {
+            .Ok(.Some(match job {
+                .Optimize { max_bytes } => optimize(path, max_bytes, stop)?,
+                .Gif { options } => edit(path, options, stop)?,
+                .Png { at } => extract_png(path, at, stop)?,
+            }))
+        } catch { ExportError { message } => .Err(message) },
+        // Never half done, so these do not stop.
+        .Rename { path, name } => try { .Ok(.Some(rename_gif(path, name)?)) } catch { FileActionError { message } => .Err(message) },
+        .Recycle { path } => try {
+            recycle_gif(path)?
+            .Ok(.None)
+        } catch { FileActionError { message } => .Err(message) },
+    }
+}
+
+/// Runs the folder dialog, one at a time, until the channel closes.
+pub fn folders_task(folders: std.sync.Channel<str>, mail: std.sync.Channel<UiMail>) needs { WinSys } {
+    loop {
+        let next: Option<str> = try { .Some(folders.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+        let .Some(from) = move next else { return }
+        let out: Vec<u8> = Vec.filled(98_304u64, 0u8)
+        let written = 0u32
+        let code = WinSys.pick_folder("Choose the folder for your GIFs", from, mut out, mut written)
+        let outcome: Result<Option<str>, str> = if code == 0i32 {
+            .Ok(.None)
+        } else if code < 0i32 {
+            .Err("Could not open the folder dialog.")
+        } else {
+            try { .Ok(.Some(std.text.from_utf8_slice(out.view_of()[0u64..written.to_u64()])?)) } catch {
+                std.Malformed { .. } => .Err("That folder's name cannot be used."),
+            }
+        }
+        let _ = mail.try_send(.FolderPicked { outcome })
+    }
+}

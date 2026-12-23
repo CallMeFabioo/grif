@@ -1,0 +1,322 @@
+//! Persistent selection geometry. A display handle is valid only for the running
+//! process, so reopening a favorite resolves the display and asks the user to confirm.
+namespace grif
+
+pub const FAVORITES_LIMIT: u64 = 4u64
+const FAVORITES_MAX_BYTES: u64 = 64u64 * 1024u64
+
+/// A saved region and its redaction masks on one monitor geometry.
+@derive(Eq, std.Show)
+pub struct Favorite {
+    pub monitor: MonitorGeometry
+    pub rect: MonitorRect
+    pub masks: Vec<MonitorRect>
+}
+
+/// Why a saved favorite cannot be reopened on the current display.
+@derive(Copy, Eq)
+pub enum FavoriteError {
+    DisplayChanged
+    Empty
+    TooLarge { w: u32, h: u32, max: (u32, u32) }
+    InvalidMasks
+    NotFound
+    SaveFailed
+}
+
+impl std.Show for FavoriteError {
+    fn show(e: FavoriteError, mut s: str) {
+        match e {
+            .DisplayChanged => s.push("This display has changed. Select the area again."),
+            .Empty => s.push("the selection is empty"),
+            .TooLarge { w, h, max } => {
+                s.push("the selection ")
+                s.push_u64(w.to_u64())
+                s.push("×")
+                s.push_u64(h.to_u64())
+                s.push(" exceeds the limit ")
+                s.push_u64(max.0.to_u64())
+                s.push("×")
+                s.push_u64(max.1.to_u64())
+            }
+            .InvalidMasks => s.push("Keep all masks inside the selection or undo them first."),
+            .NotFound => s.push("The favorite no longer exists."),
+            .SaveFailed => s.push("Could not save favorite regions"),
+        }
+    }
+}
+
+/// Validates the saved region against the current display and size limit.
+pub fn Favorite.validate(f: Favorite, current: MonitorGeometry, max: (u32, u32)) -> () fails { FavoriteError } {
+    if current != f.monitor || !f.rect.fits(current.size) {
+        fail FavoriteError.DisplayChanged
+    }
+    let checked: Result<MonitorRect, FavoriteError> = try {
+        .Ok(f.rect.validate_size(max)?)
+    } catch { err => match err {
+        SelectionError.Empty => .Err(FavoriteError.Empty),
+        SelectionError.TooLarge { w, h, max: limit } => .Err(FavoriteError.TooLarge { w, h, max: limit }),
+    } }
+    match checked {
+        .Ok(_) => {}
+        .Err(e) => fail e,
+    }
+    if !validate_masks(f.rect, f.masks) {
+        fail FavoriteError.InvalidMasks
+    }
+}
+
+/// Human label for a favorite in menus: size and global desktop position.
+pub fn Favorite.label(f: Favorite) -> str {
+    let area = f.monitor.to_desktop(f.rect)
+    let label = "${area.w} × ${area.h} at ${area.x}, ${area.y}"
+    if f.masks.len() > 0u64 {
+        label.push(" · Masked")
+    }
+    label
+}
+
+/// Persistent favorites file paired with the config path.
+pub struct Favorites {
+    priv file: str
+    pub items: Vec<Favorite>
+}
+
+priv fn fav_with_extension(p: str, ext: str) -> str {
+    return std.path.with_extension_in(std.path.host_flavor(), p, ext) ?? p
+}
+
+priv fn fav_jget(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    try { .Some(v.get(key)?) } catch { std.NotFound {} => .None }
+}
+
+priv fn fav_jat(v: std.json.Value, i: u64) -> Option<std.json.Value> {
+    try { .Some(v.at(i)?) } catch { std.NotFound {} => .None }
+}
+
+priv fn fav_parse_rect(v: std.json.Value) -> Option<MonitorRect> {
+    let .Some(x) = fav_jget(v, "x") else { return .None }
+    let .Some(y) = fav_jget(v, "y") else { return .None }
+    let .Some(w) = fav_jget(v, "w") else { return .None }
+    let .Some(h) = fav_jget(v, "h") else { return .None }
+    let .Some(xv) = x.as_u64() else { return .None }
+    let .Some(yv) = y.as_u64() else { return .None }
+    let .Some(wv) = w.as_u64() else { return .None }
+    let .Some(hv) = h.as_u64() else { return .None }
+    if xv > std.u32.MAX.to_u64() || yv > std.u32.MAX.to_u64()
+        || wv > std.u32.MAX.to_u64() || hv > std.u32.MAX.to_u64() {
+        return .None
+    }
+    .Some(MonitorRect { x: xv.to_u32(), y: yv.to_u32(), w: wv.to_u32(), h: hv.to_u32() })
+}
+
+priv fn fav_parse_favorite(v: std.json.Value) -> Option<Favorite> {
+    let .Some(monv) = fav_jget(v, "monitor") else { return .None }
+    let .Some(ov) = fav_jget(monv, "origin") else { return .None }
+    let .Some(sv) = fav_jget(monv, "size") else { return .None }
+    let .Some(sc) = fav_jget(monv, "scale") else { return .None }
+    let .Some(ox) = fav_jat(ov, 0u64) else { return .None }
+    let .Some(oy) = fav_jat(ov, 1u64) else { return .None }
+    let .Some(sw) = fav_jat(sv, 0u64) else { return .None }
+    let .Some(sh) = fav_jat(sv, 1u64) else { return .None }
+    let .Some(oxv) = ox.as_i64() else { return .None }
+    let .Some(oyv) = oy.as_i64() else { return .None }
+    let .Some(swv) = sw.as_u64() else { return .None }
+    let .Some(shv) = sh.as_u64() else { return .None }
+    let .Some(scale) = sc.as_f64() else { return .None }
+    if oxv < std.i32.MIN.to_i64() || oxv > std.i32.MAX.to_i64()
+        || oyv < std.i32.MIN.to_i64() || oyv > std.i32.MAX.to_i64()
+        || swv > std.u32.MAX.to_u64() || shv > std.u32.MAX.to_u64() {
+        return .None
+    }
+    let .Some(rectv) = fav_jget(v, "rect") else { return .None }
+    let .Some(rect) = fav_parse_rect(rectv) else { return .None }
+    let .Some(masksv) = fav_jget(v, "masks") else { return .None }
+    if !masksv.is_array() { return .None }
+    let masks: Vec<MonitorRect> = Vec.new()
+    for i in 0..masksv.len() {
+        let .Some(mv) = fav_jat(masksv, i) else { return .None }
+        let .Some(m) = fav_parse_rect(mv) else { return .None }
+        masks.push(move m)
+    }
+    .Some(Favorite {
+        monitor: MonitorGeometry {
+            origin: (oxv.to_i32(), oyv.to_i32()),
+            size: (swv.to_u32(), shv.to_u32()),
+            scale,
+        },
+        rect,
+        masks,
+    })
+}
+
+priv fn fav_is_valid(item: Favorite) -> bool {
+    let m = item.monitor
+    if !(m.scale >= 0.25f64 && m.scale <= 8.0f64) { return false }
+    if m.size.0 > 65535u32 || m.size.1 > 65535u32 { return false }
+    let ex = m.origin.0.to_i64() + m.size.0.to_i64()
+    let ey = m.origin.1.to_i64() + m.size.1.to_i64()
+    if ex > std.i32.MAX.to_i64() || ey > std.i32.MAX.to_i64() { return false }
+    let checked: Result<(), FavoriteError> = try {
+        .Ok(item.validate(m, (7680u32, 4320u32))?)
+    } catch { err => .Err(err) }
+    checked.is_ok()
+}
+
+/// Loads valid favorites from `<config>.favorites.json`, dropping unsafe or duplicate entries.
+pub fn Favorites.load(config: str) -> Favorites needs { std.sys.Fs } {
+    let file = fav_with_extension(config, "favorites.json")
+    let items: Vec<Favorite> = Vec.new()
+    let data: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(file)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(bytes) = data else { return Favorites { file, items } }
+    if bytes.len() == 0u64 || bytes.len() > FAVORITES_MAX_BYTES {
+        return Favorites { file, items }
+    }
+    let parsed: Result<std.json.Value, std.json.Bad> = try {
+        .Ok(std.json.Value.parse_bytes(bytes)?)
+    } catch { err => .Err(err) }
+    let .Ok(doc) = parsed else { return Favorites { file, items } }
+    if !doc.is_array() { return Favorites { file, items } }
+    for i in 0..doc.len() {
+        let .Some(entry) = fav_jat(doc, i) else { break }
+        let .Some(item) = fav_parse_favorite(entry) else { continue }
+        if fav_is_valid(item) && !items.contains(item) {
+            items.push(move item)
+            if items.len() == FAVORITES_LIMIT { break }
+        }
+    }
+    Favorites { file, items }
+}
+
+priv fn push_rect(mut out: str, r: MonitorRect) {
+    out.push("{\"x\":")
+    out.push_u64(r.x.to_u64())
+    out.push(",\"y\":")
+    out.push_u64(r.y.to_u64())
+    out.push(",\"w\":")
+    out.push_u64(r.w.to_u64())
+    out.push(",\"h\":")
+    out.push_u64(r.h.to_u64())
+    out.push("}")
+}
+
+priv fn write_favorite(mut out: str, f: Favorite) {
+    let m = f.monitor
+    out.push("{\"monitor\":{\"origin\":[")
+    out.push_i64(m.origin.0.to_i64())
+    out.push(",")
+    out.push_i64(m.origin.1.to_i64())
+    out.push("],\"size\":[")
+    out.push_u64(m.size.0.to_u64())
+    out.push(",")
+    out.push_u64(m.size.1.to_u64())
+    out.push("],\"scale\":")
+    out.push(std.json.encode<f64>(m.scale))
+    out.push("},\"rect\":")
+    push_rect(mut out, f.rect)
+    out.push(",\"masks\":[")
+    for i in 0..f.masks.len() {
+        if i > 0u64 { out.push(",") }
+        push_rect(mut out, f.masks[i])
+    }
+    out.push("]}")
+}
+
+/// Encodes favorites in the same JSON shape serde produced for existing installations.
+pub fn favorites_json(items: [Favorite]) -> str {
+    let out = std.text.with_capacity(64u64)
+    out.push("[")
+    for i in 0..items.len() {
+        if i > 0u64 { out.push(",") }
+        write_favorite(mut out, items[i])
+    }
+    out.push("]")
+    out
+}
+
+/// Replace the selected favorite, add a new one, unstar it, or clear the list.
+/// Saves whole regions including their masks in one atomic update.
+pub fn Favorites.update(mut f: Favorites, old: Option<u64>, move new: Option<Favorite>) -> () needs { std.sys.Fs } fails { FavoriteError } {
+    let items = f.items.clone()
+    match old {
+        .Some(index) => {
+            if index >= items.len() { fail FavoriteError.NotFound }
+            let kept: Vec<Favorite> = Vec.new()
+            for i in 0..items.len() {
+                if i != index { kept.push(items[i].clone()) }
+            }
+            items = kept
+        }
+        .None => {
+            if new is .None { items.clear() }
+        }
+    }
+    match new {
+        .Some(item) => {
+            item.validate(item.monitor, (7680u32, 4320u32))?
+            let kept: Vec<Favorite> = Vec.new()
+            for i in 0..items.len() {
+                if items[i] != item { kept.push(items[i].clone()) }
+            }
+            let next: Vec<Favorite> = Vec.new()
+            next.push(move item)
+            for old_item in move kept {
+                next.push(move old_item)
+            }
+            if next.len() > FAVORITES_LIMIT { next.truncate(FAVORITES_LIMIT) }
+            items = next
+        }
+        .None => {}
+    }
+    if f.items != items {
+        let raw = favorites_json(items)
+        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+        bytes.push_str(raw)
+        let saved = try {
+            std.sys.Fs.write_atomic(f.file, std.bytes.Bytes.into_vec(move bytes))?;
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !saved { fail FavoriteError.SaveFailed }
+        f.items = items
+    }
+}
+
+test "restores the whole region or refuses an unsafe favorite" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("grif-favorites")?
+        defer dir.close_quiet()
+        let cfg = dir.join("config.json")?
+        let fs = Favorites.load(cfg)
+        let monitor = MonitorGeometry { origin: (-1920i32, 30i32), size: (1920u32, 1080u32), scale: 1.25f64 }
+        let entry = Favorite {
+            monitor,
+            rect: MonitorRect { x: 50u32, y: 29u32, w: 320u32, h: 180u32 },
+            masks: [MonitorRect { x: 12u32, y: 0u32, w: 308u32, h: 30u32 }],
+        }
+        fs.update(.None, .Some(entry.clone()))?
+        let restored = Favorites.load(cfg)
+        assert restored.items == [entry.clone()]
+        let changed = MonitorGeometry { origin: monitor.origin, size: monitor.size, scale: 1.5f64 }
+        let bad_display: Result<(), FavoriteError> = try {
+            .Ok(restored.items[0].validate(changed, (1920u32, 1200u32))?)
+        } catch { err => .Err(err) }
+        assert bad_display is .Err(FavoriteError.DisplayChanged)
+        let edited = entry.clone()
+        edited.rect.x = 200u32
+        restored.update(.Some(0u64), .Some(edited.clone()))?
+        assert Favorites.load(cfg).items == [edited.clone()]
+        let bad = edited.clone()
+        bad.masks[0].x = std.u32.MAX
+        let bad_list: Vec<Favorite> = []
+        bad_list.push(move bad)
+        let raw = favorites_json(bad_list)
+        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+        bytes.push_str(raw)
+        std.sys.Fs.write_atomic(restored.file, std.bytes.Bytes.into_vec(move bytes))?
+        assert Favorites.load(cfg).items.is_empty()
+    }
+}

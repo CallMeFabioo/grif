@@ -1,7 +1,9 @@
 # Technical investigation — Grif
 
 > **Reading guide** — Sections 1–13 preserve the original investigation, including proposals and
-> limitations at the time. For current behavior, start with [decision status](#14-decision-status),
+> limitations at the time. Grif was written in Rust until 0.6.1: file names ending in `.rs`, Rune and Cargo
+> refer to that version, which is at the tag `v0.6.1`. It is now in
+> [Blood](docs/blood-migration.md). For current behavior, start with [decision status](#14-decision-status),
 > [architecture](docs/architecture.md) and [test coverage](docs/testing.md).
 
 ## 1. Objective
@@ -486,7 +488,7 @@ Rune's `rust-toolchain.toml` pins **1.99.1**, with Clippy and rustfmt. An initia
 ### 14.1 Implemented and verified
 
 Grif integrates Rune, Windows Graphics Capture through `windows-capture` and the `gif` encoder.
-The [native test](docs/testing.md#native-windows-end-to-end-test) exercises the complete path.
+The [native test](docs/testing.md#desktop-tests) exercises the complete path.
 The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) is public.
 
 - **Name**: **Grif** (GIF + Rust), chosen on November 13, 2026.
@@ -543,7 +545,7 @@ The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) i
   compressed frames within 64 MiB in addition to the bounded raw queue. Only Save writes a file.
 - The changed-region encoder uses Keep disposal and falls back to an opaque full frame if
   quantization maps a visible pixel to the transparent index. The synthetic comparison lives in
-  [bench_gif.rs](examples/bench_gif.rs). At 384 × 216 over 24 frames of 70 ms each, text with a
+  [bench_gif.rs](https://github.com/CallMeFabioo/grif/blob/v0.6.1/examples/bench_gif.rs). At 384 × 216 over 24 frames of 70 ms each, text with a
   moving cursor went from 588,975 to 29,378 bytes and a gradient with a cursor went from
   324,778 to 21,536 bytes. An animated gradient stayed at 327,384 bytes. RGB root mean square
   error decreased in each synthetic scene. These are content-specific measurements.

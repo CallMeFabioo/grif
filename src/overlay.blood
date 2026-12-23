@@ -1,0 +1,248 @@
+//! Drawings for Grif's overlay windows (selector, recording frame, recording controls) and the
+//! native windows that show them.
+//!
+//! A `Drawing` is plain data in physical pixels of its window, so layouts are tested without
+//! opening one. The native side repaints only the shapes that changed.
+namespace grif
+
+/// Rectangle in physical pixels, local to a window or a monitor. May start outside it.
+@derive(Copy, Eq, std.Show)
+pub struct PxRect {
+    pub x: i32
+    pub y: i32
+    pub w: i32
+    pub h: i32
+}
+
+pub fn PxRect.new(x: i32, y: i32, w: i32, h: i32) -> PxRect {
+    PxRect { x, y, w: if w > 0i32 { w } else { 0i32 }, h: if h > 0i32 { h } else { 0i32 } }
+}
+
+pub fn PxRect.right(r: PxRect) -> i32 { r.x + r.w }
+pub fn PxRect.bottom(r: PxRect) -> i32 { r.y + r.h }
+
+pub fn PxRect.contains(r: PxRect, p: (i32, i32)) -> bool {
+    p.0 >= r.x && p.0 < r.right() && p.1 >= r.y && p.1 < r.bottom()
+}
+
+/// The same pixels as signed coordinates.
+pub fn MonitorRect.px(r: MonitorRect) -> PxRect {
+    PxRect { x: r.x.to_i32(), y: r.y.to_i32(), w: r.w.to_i32(), h: r.h.to_i32() }
+}
+
+/// Logical points to whole pixels.
+pub fn points(value: i32, scale: f64) -> i32 {
+    (value.to_f64() * scale).round().to_i32()
+}
+
+/// Straight 0xAARRGGBB colors.
+pub const WHITE: u32 = 0xffff_ffffu32
+pub const BLACK: u32 = 0xff00_0000u32
+/// The recording red of the frame, the dot and Stop.
+pub const RED: u32 = 0xfff6_7c7cu32
+
+/// `color` with an opacity in percent.
+pub fn faded(color: u32, percent: u32) -> u32 {
+    (color & 0x00ff_ffffu32) | (((percent * 255u32 + 50u32) / 100u32) << 24u32)
+}
+
+/// The two text styles, in points.
+@derive(Copy, Eq, std.Show)
+pub enum TextStyle {
+    Title
+    Label
+}
+
+pub fn TextStyle.height(t: TextStyle, scale: f64) -> i32 {
+    match t { .Title => points(13i32, scale), .Label => points(12i32, scale) }
+}
+
+pub fn TextStyle.weight(t: TextStyle) -> u32 {
+    match t { .Title => 600u32, .Label => 500u32 }
+}
+
+@derive(Eq, std.Show)
+pub enum Shape {
+    Fill { rect: PxRect, radius: i32, color: u32 }
+    /// Sets the pixels, transparency included, instead of painting over.
+    Replace { rect: PxRect, color: u32 }
+    /// A square frame inside the rectangle.
+    Border { rect: PxRect, width: i32, color: u32 }
+    /// One line, vertically centered in its rectangle.
+    Text { rect: PxRect, text: str, height: i32, weight: u32, color: u32, centered: bool }
+    /// Not painted: tells screen readers that the rectangle is a button, and whether it is on.
+    Button { rect: PxRect, name: str, on: bool }
+}
+
+/// What an overlay shows, back to front.
+@derive(Eq, std.Show)
+pub struct Drawing {
+    pub shapes: Vec<Shape>
+}
+
+pub fn Drawing.new() -> Drawing { Drawing { shapes: [] } }
+
+pub fn Drawing.fill(mut d: Drawing, rect: PxRect, radius: i32, color: u32) {
+    d.shapes.push(Shape.Fill { rect, radius, color })
+}
+
+pub fn Drawing.text(mut d: Drawing, rect: PxRect, text: str, style: TextStyle, scale: f64, color: u32, centered: bool) {
+    d.shapes.push(Shape.Text {
+        rect,
+        text: text.clone(),
+        height: style.height(scale),
+        weight: style.weight(),
+        color,
+        centered,
+    })
+}
+
+pub fn Drawing.button(mut d: Drawing, rect: PxRect, name: str, on: bool) {
+    d.shapes.push(Shape.Button { rect, name: name.clone(), on })
+}
+
+/// Whether some line of the drawing is exactly `text`.
+pub fn Drawing.shows(d: Drawing, wanted: str) -> bool {
+    for shape in d.shapes {
+        if shape is .Text { text, .. } {
+            if text == wanted { return true }
+        }
+    }
+    false
+}
+
+/// Eleven numbers per shape and the text they point into, as `grif_win_overlay_draw` reads them.
+priv fn Drawing.encode(d: Drawing) -> (Vec<i64>, str) {
+    let words: Vec<i64> = Vec.with_capacity<i64>(d.shapes.len() * 11u64)
+    let block = ""
+    for shape in d.shapes {
+        let (kind, r, color, size) = match shape {
+            .Fill { rect, radius, color } => (0i64, rect, color, radius),
+            .Replace { rect, color } => (1i64, rect, color, 0i32),
+            .Border { rect, width, color } => (2i64, rect, color, width),
+            .Text { rect, height, color, .. } => (3i64, rect, color, height),
+            .Button { rect, .. } => (4i64, rect, 0u32, 0i32),
+        }
+        for n in [kind, r.x.to_i64(), r.y.to_i64(), r.w.to_i64(), r.h.to_i64(), color.to_i64(), size.to_i64()] {
+            words.push(n)
+        }
+        if shape is .Text { text, weight, centered, .. } {
+            words.push(weight.to_i64())
+            words.push(if centered { 1i64 } else { 0i64 })
+            words.push(block.len().to_i64())
+            words.push(text.len().to_i64())
+            block.push(text)
+        } else if shape is .Button { name, on, .. } {
+            for n in [if on { 1i64 } else { 0i64 }, 0i64, block.len().to_i64(), name.len().to_i64()] { words.push(n) }
+            block.push(name)
+        } else {
+            for _ in 0..4 { words.push(0i64) }
+        }
+    }
+    (words, block)
+}
+
+/// Width of one line in pixels.
+pub fn text_width(text: str, style: TextStyle, scale: f64) -> i32 needs { WinSys } {
+    WinSys.text_width(text, style.height(scale).to_u32(), style.weight())
+}
+
+/// The overlay windows. Each is also its native slot.
+@derive(Copy, Eq, std.Show)
+pub enum OverlayKind {
+    /// Covers a monitor and takes the keyboard.
+    Selector
+    /// Around the recorded area. Every click reaches the app below; never recorded.
+    Frame
+    /// The recording controls. Never takes the keyboard; never recorded.
+    Controls
+}
+
+pub fn OverlayKind.slot(k: OverlayKind) -> u32 {
+    match k { .Selector => 0u32, .Frame => 1u32, .Controls => 2u32 }
+}
+
+priv fn OverlayKind.flags(k: OverlayKind) -> u32 {
+    match k { .Selector => 1u32, .Frame => 2u32 | 4u32, .Controls => 4u32 }
+}
+
+pub fn overlay_kind(slot: i32) -> Option<OverlayKind> {
+    match slot {
+        0i32 => .Some(OverlayKind.Selector),
+        1i32 => .Some(OverlayKind.Frame),
+        2i32 => .Some(OverlayKind.Controls),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, std.Show)
+pub enum PointerShape {
+    Arrow
+    Crosshair
+    Hand
+}
+
+/// Creates the window at physical desktop pixels, replacing an open one of the same kind. The
+/// first drawing shows it.
+pub fn Tray.open_overlay(t: Tray, kind: OverlayKind, at: PxRect) -> () needs { WinSys } fails { TrayError } {
+    let code = WinSys.overlay_open(t.handle, kind.slot(), at.x, at.y, at.w, at.h, kind.flags())
+    if code != 0u32 { fail TrayError { code } }
+}
+
+pub fn Tray.draw_overlay(t: Tray, kind: OverlayKind, drawing: Drawing) -> () needs { WinSys } fails { TrayError } {
+    let (words, block) = drawing.encode()
+    let code = WinSys.overlay_draw(t.handle, kind.slot(), words, block)
+    if code != 0u32 { fail TrayError { code } }
+}
+
+/// Closing a closed overlay is fine.
+pub fn Tray.close_overlay(t: Tray, kind: OverlayKind) needs { WinSys } {
+    WinSys.overlay_close(t.handle, kind.slot())
+}
+
+pub fn Tray.set_pointer(t: Tray, kind: OverlayKind, shape: PointerShape) needs { WinSys } {
+    WinSys.overlay_cursor(t.handle, kind.slot(), match shape { .Arrow => 0u32, .Crosshair => 1u32, .Hand => 2u32 })
+}
+
+/// The visible part, on monitor `m`, of the topmost window under a monitor pixel.
+pub fn window_under(m: MonitorGeometry, p: (i32, i32)) -> Option<MonitorRect> needs { WinSys } {
+    let out = [0i32; 4]
+    if WinSys.window_at(m.origin.0 + p.0, m.origin.1 + p.1, mut out) == 0i32 { return .None }
+    clip_to_monitor(m, out)
+}
+
+/// Clips global edges `[left, top, right, bottom]` to monitor pixels.
+priv fn clip_to_monitor(m: MonitorGeometry, edges: [i32]) -> Option<MonitorRect> {
+    let a = (local_edge(edges[0u64], m.origin.0, m.size.0), local_edge(edges[1u64], m.origin.1, m.size.1))
+    let b = (local_edge(edges[2u64], m.origin.0, m.size.0), local_edge(edges[3u64], m.origin.1, m.size.1))
+    if a.0 < b.0 && a.1 < b.1 { .Some(MonitorRect.between(a, b)) } else { .None }
+}
+
+priv fn local_edge(edge: i32, origin: i32, size: u32) -> u32 {
+    std.num.clamp<i64>(edge.to_i64() - origin.to_i64(), 0i64, size.to_i64()).to_u32()
+}
+
+test "a window across monitors only offers its visible pixels" {
+    let m = MonitorGeometry { origin: (-1920i32, -200i32), size: (1920u32, 1080u32), scale: 1.5 }
+    assert clip_to_monitor(m, [-500i32, -220i32, 300i32, 550i32]) ==
+        .Some(MonitorRect { x: 1420u32, y: 0u32, w: 500u32, h: 750u32 })
+    assert clip_to_monitor(m, [0i32, -220i32, 300i32, 550i32]) is .None
+}
+
+test "a drawing encodes eleven numbers per shape and shares one text block" {
+    let d = Drawing.new()
+    d.fill(PxRect.new(1i32, 2i32, 3i32, 4i32), 5i32, WHITE)
+    d.text(PxRect.new(0i32, 0i32, 9i32, 9i32), "é", TextStyle.Title, 1.0, RED, true)
+    d.text(PxRect.new(-1i32, 0i32, 9i32, 9i32), "ab", TextStyle.Label, 2.0, RED, false)
+    d.button(PxRect.new(5i32, 6i32, 7i32, 8i32), "Stop", true)
+    let (words, block) = d.encode()
+    let expected: Vec<i64> = [
+        0i64, 1i64, 2i64, 3i64, 4i64, 0xffff_ffffi64, 5i64, 0i64, 0i64, 0i64, 0i64,
+        3i64, 0i64, 0i64, 9i64, 9i64, 0xfff6_7c7ci64, 13i64, 600i64, 1i64, 0i64, 2i64,
+        3i64, -1i64, 0i64, 9i64, 9i64, 0xfff6_7c7ci64, 24i64, 500i64, 0i64, 2i64, 2i64,
+        4i64, 5i64, 6i64, 7i64, 8i64, 0i64, 0i64, 1i64, 0i64, 4i64, 4i64,
+    ]
+    assert words == expected
+    assert block == "éabStop"
+    assert faded(WHITE, 100u32) == WHITE && faded(BLACK, 20u32) == 0x3300_0000u32
+}

@@ -1,0 +1,28 @@
+//! Optional effects for one active recording. Always pass a fresh copy of the
+//! masked crop, including on timer ticks between Windows capture frames.
+namespace grif
+
+@derive(Copy, Eq, std.Show, std.Json)
+pub struct DemoOptions {
+    pub cursor_highlight: bool = false
+    pub clicks: bool = false
+    pub scroll: bool = false
+    pub shortcuts: bool = false
+    pub zoom: bool = false
+}
+
+/// True when at least one demo effect is enabled.
+pub fn DemoOptions.enabled(o: DemoOptions) -> bool {
+    o.cursor_highlight || o.clicks || o.scroll || o.shortcuts || o.zoom
+}
+/// Mouse button a click ring is drawn for.
+@derive(Copy, Eq, std.Show)
+pub enum DemoButton { Left, Right }
+
+/// Wheel direction an arrow is drawn for.
+@derive(Copy, Eq, std.Show)
+pub enum DemoDirection { Up, Down, Left, Right }
+
+/// Shortcut chord a badge is drawn for.
+@derive(Copy, Eq, std.Show)
+pub enum DemoShortcut { Copy, Paste, Undo }

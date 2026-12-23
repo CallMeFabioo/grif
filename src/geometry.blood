@@ -1,0 +1,240 @@
+/// Coordinate spaces for the selection.
+///
+/// - `LogicalPoint`: logical points of the UI, local to the selector window.
+/// - `DesktopRect`: global physical desktop pixels (origins may be negative).
+/// - `MonitorRect`: physical pixels local to the captured monitor (origin 0,0).
+namespace grif
+
+/// Point in logical points, relative to the top-left corner of the selector window.
+@derive(Copy)
+pub struct LogicalPoint {
+    pub x: f32
+    pub y: f32
+}
+
+/// Rectangle in global physical desktop pixels.
+@derive(Copy, Eq, std.Show)
+pub struct DesktopRect {
+    pub x: i32
+    pub y: i32
+    pub w: u32
+    pub h: u32
+}
+
+/// Rectangle in physical pixels local to the monitor.
+@derive(Copy, Eq, std.Show)
+pub struct MonitorRect {
+    pub x: u32
+    pub y: u32
+    pub w: u32
+    pub h: u32
+}
+
+/// Monitor where the selection happens: global physical origin, physical size, and scale.
+@derive(Copy, Eq, std.Show)
+pub struct MonitorGeometry {
+    pub origin: (i32, i32)
+    pub size: (u32, u32)
+    pub scale: f64
+}
+
+/// Smallest accepted side, in physical pixels.
+pub const MIN_SIDE: u32 = 8u32
+
+/// Maximum number of redaction masks in one selection.
+pub const MAX_MASKS: u64 = 32u64
+
+/// A selection failure during drag normalization, clamping, or size validation.
+@derive(Copy, Eq)
+pub enum SelectionError {
+    /// Empty area (or smaller than the minimum) after normalizing and clamping to the monitor.
+    Empty
+    /// Area larger than the configured limit.
+    TooLarge { w: u32, h: u32, max: (u32, u32) }
+}
+
+impl std.Show for SelectionError {
+    fn show(e: SelectionError, mut s: str) {
+        match e {
+            .Empty => s.push("the selection is empty"),
+            .TooLarge { w, h, max } => {
+                s.push("the selection ")
+                s.push_u64(w.to_u64())
+                s.push("×")
+                s.push_u64(h.to_u64())
+                s.push(" exceeds the limit ")
+                s.push_u64(max.0.to_u64())
+                s.push("×")
+                s.push_u64(max.1.to_u64())
+            }
+        }
+    }
+}
+
+/// Normalizes the two drag endpoints into a rectangle of physical pixels.
+pub fn MonitorRect.between(a: (u32, u32), b: (u32, u32)) -> MonitorRect {
+    let x = if a.0 < b.0 { a.0 } else { b.0 }
+    let y = if a.1 < b.1 { a.1 } else { b.1 }
+    let w = if a.0 > b.0 { a.0 - b.0 } else { b.0 - a.0 }
+    let h = if a.1 > b.1 { a.1 - b.1 } else { b.1 - a.1 }
+    MonitorRect { x, y, w, h }
+}
+
+/// True when the rectangle has positive area and fits within a `w` by `h` frame.
+/// Also safe for untrusted coordinates loaded from disk.
+pub fn MonitorRect.fits(r: MonitorRect, size: (u32, u32)) -> bool {
+    r.w > 0u32
+        && r.h > 0u32
+        && r.x.to_u64() + r.w.to_u64() <= size.0.to_u64()
+        && r.y.to_u64() + r.h.to_u64() <= size.1.to_u64()
+}
+
+/// Validates the rectangle against the minimum side and the configured maximum size.
+pub fn MonitorRect.validate_size(r: MonitorRect, max: (u32, u32)) -> MonitorRect fails { SelectionError } {
+    if r.w < MIN_SIDE || r.h < MIN_SIDE {
+        fail SelectionError.Empty
+    }
+    if r.w > max.0 || r.h > max.1 {
+        fail SelectionError.TooLarge { w: r.w, h: r.h, max }
+    }
+    r
+}
+
+/// Right edge in monitor-local physical pixels.
+pub fn MonitorRect.right(r: MonitorRect) -> u32 { r.x + r.w }
+
+/// Bottom edge in monitor-local physical pixels.
+pub fn MonitorRect.bottom(r: MonitorRect) -> u32 { r.y + r.h }
+
+/// A crop and every one of its redactions must be valid before capture can start.
+/// Never drop or clip an invalid mask while reloading a favorite.
+pub fn validate_masks(rect: MonitorRect, masks: [MonitorRect]) -> bool {
+    if masks.len() > MAX_MASKS { return false }
+    for m in masks {
+        if !m.fits((rect.w, rect.h)) { return false }
+    }
+    true
+}
+
+priv fn clamped_pixel(value: f32, scale: f64, hi: u32) -> u32 {
+    let v = (value.to_f64() * scale).round()
+    let hi_f = hi.to_f64()
+    if !(v > 0.0) { 0u32 }
+    else if v >= hi_f { hi }
+    else { v.to_u32() }
+}
+
+/// Pixel under a logical point, clamped to the monitor.
+pub fn MonitorGeometry.pixel(m: MonitorGeometry, p: LogicalPoint) -> (u32, u32) {
+    let scale = if m.scale > 0.01 { m.scale } else { 0.01 }
+    (
+        clamped_pixel(p.x, scale, m.size.0),
+        clamped_pixel(p.y, scale, m.size.1),
+    )
+}
+
+/// Converts a drag in logical points local to the window covering the monitor
+/// into a rectangle in physical pixels local to the monitor.
+///
+/// Normalizes any drag direction, clamps to the monitor bounds, and rejects empty areas.
+/// Scale is applied only to local offsets, never to the monitor's global origin.
+pub fn MonitorGeometry.selection(
+    m: MonitorGeometry,
+    a: LogicalPoint,
+    b: LogicalPoint,
+    max: (u32, u32),
+) -> MonitorRect fails { SelectionError } {
+    let (ax, ay) = m.pixel(a)
+    let (bx, by) = m.pixel(b)
+    let r = MonitorRect.between((ax, ay), (bx, by))
+    r.validate_size(max)?
+}
+
+/// Converts a rectangle local to the monitor into global physical desktop pixels.
+pub fn MonitorGeometry.to_desktop(m: MonitorGeometry, r: MonitorRect) -> DesktopRect {
+    DesktopRect {
+        x: m.origin.0 + r.x.to_i32(),
+        y: m.origin.1 + r.y.to_i32(),
+        w: r.w,
+        h: r.h,
+    }
+}
+
+/// Converts a rectangle local to the monitor into logical points local to the window covering it.
+pub fn MonitorGeometry.to_logical(m: MonitorGeometry, r: MonitorRect) -> [f32; 4] {
+    let scale = if m.scale > 0.01 { m.scale } else { 0.01 }
+    [
+        (r.x.to_f64() / scale).to_f32(),
+        (r.y.to_f64() / scale).to_f32(),
+        (r.w.to_f64() / scale).to_f32(),
+        (r.h.to_f64() / scale).to_f32(),
+    ]
+}
+
+priv fn logical(x: f32, y: f32) -> LogicalPoint { LogicalPoint { x, y } }
+
+priv fn mon(origin: (i32, i32), size: (u32, u32), scale: f64) -> MonitorGeometry {
+    MonitorGeometry { origin, size, scale }
+}
+
+test "drag in any direction produces the same rectangle" {
+    let m = mon((0, 0), (1920, 1080), 1.0)
+    let want = MonitorRect { x: 100, y: 50, w: 200, h: 150 }
+    let cases = [
+        (logical(100.0, 50.0), logical(300.0, 200.0)),
+        (logical(300.0, 200.0), logical(100.0, 50.0)),
+        (logical(300.0, 50.0), logical(100.0, 200.0)),
+        (logical(100.0, 200.0), logical(300.0, 50.0)),
+    ]
+    for (a, b) in cases {
+        assert m.selection(a, b, (1920, 1200))? == want
+    }
+}
+
+test "fractional scale only affects the local offset" {
+    // Secondary monitor to the left and above, 150%.
+    let m = mon((-2880, -200), (2880, 1620), 1.5)
+    let r = m.selection(logical(10.0, 20.0), logical(110.0, 70.0), (1920, 1200)) ?? MonitorRect { x: 0, y: 0, w: 0, h: 0 }
+    assert r == MonitorRect { x: 15, y: 30, w: 150, h: 75 }
+    assert m.to_desktop(r) == DesktopRect { x: -2865, y: -170, w: 150, h: 75 }
+    let l = m.to_logical(r)
+    assert l[0] == 10.0f32 && l[1] == 20.0f32 && l[2] == 100.0f32 && l[3] == 50.0f32
+}
+
+test "common scales round to integer pixels" {
+    for scale in [1.0f64, 1.25, 1.5, 2.0] {
+        let m = mon((0, 0), (3840, 2160), scale)
+        let r = m.selection(logical(33.3, 17.7), logical(233.3, 117.7), (4000, 4000)) ?? MonitorRect { x: 0, y: 0, w: 0, h: 0 }
+        let want = (233.3f64 * scale).round() - (33.3f64 * scale).round()
+        assert r.w.to_f64() == want
+        assert r.right() <= 3840 && r.bottom() <= 2160
+    }
+}
+
+test "selection is limited to monitor bounds" {
+    let m = mon((1920, 0), (1280, 720), 1.0)
+    let r = m.selection(logical(-50.0, -50.0), logical(5000.0, 5000.0), (1920, 1200)) ?? MonitorRect { x: 0, y: 0, w: 0, h: 0 }
+    assert r == MonitorRect { x: 0, y: 0, w: 1280, h: 720 }
+    assert m.to_desktop(r).x == 1920
+}
+
+test "empty or tiny area is rejected" {
+    let m = mon((0, 0), (1920, 1080), 1.0)
+    let max: (u32, u32) = (1920, 1200)
+    let same: Result<MonitorRect, SelectionError> = try { .Ok(m.selection(logical(10.0, 10.0), logical(10.0, 10.0), max)?) } catch { err => .Err(err) }
+    assert same == .Err(SelectionError.Empty)
+    let tiny: Result<MonitorRect, SelectionError> = try { .Ok(m.selection(logical(10.0, 10.0), logical(500.0, 12.0), max)?) } catch { err => .Err(err) }
+    assert tiny == .Err(SelectionError.Empty)
+    // Entirely outside the monitor.
+    let outside: Result<MonitorRect, SelectionError> = try { .Ok(m.selection(logical(-100.0, -100.0), logical(-10.0, -10.0), max)?) } catch { err => .Err(err) }
+    assert outside == .Err(SelectionError.Empty)
+}
+
+test "area above limit is rejected" {
+    let m = mon((0, 0), (3840, 2160), 1.0)
+    let too_large: Result<MonitorRect, SelectionError> = try { .Ok(m.selection(logical(0.0, 0.0), logical(3000.0, 100.0), (1920, 1200))?) } catch { err => .Err(err) }
+    assert match too_large {
+        .Err(SelectionError.TooLarge { w, .. }) => w == 3000
+        _ => false,
+    }
+}

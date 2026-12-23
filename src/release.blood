@@ -1,0 +1,126 @@
+//! The maintainer's release tool: signs the update manifest and reads feeds the way the app does.
+//!
+//! Installed copies accept a `latest.json` only with a `latest.json.sig` made by the release key;
+//! the public half is built into the app (`RELEASE_PUBLIC_KEY` in `update.blood`). The secret stays
+//! on the maintainer's computer, never in the repository.
+//!
+//! ```powershell
+//! blood build grif.release.main -o release-tool.exe
+//! .\release-tool.exe keygen                           # once: writes the secret, prints the public key
+//! .\release-tool.exe sign dist\github\latest.json
+//! .\release-tool.exe verify dist\github\latest.json
+//! .\release-tool.exe public                           # the public key, in hex
+//! .\release-tool.exe check [FEED]                     # what a feed offers; GitHub by default
+//! .\release-tool.exe icon assets\grif.ico              # after changing the drawing in `icon.blood`
+//! ```
+//!
+//! The secret is read from `GRIF_SIGNING_KEY` (a file path) or, by default,
+//! `%APPDATA%\Grif-release\update-signing.key`. Keep a backup: without it, installed copies can no
+//! longer be updated.
+namespace grif
+
+priv const RELEASE_USAGE: str = "usage: release-tool keygen | public | sign <latest.json> | verify <latest.json> | check [feed] | icon <grif.ico>"
+
+priv fn release_key_path() -> str needs { WinSys } {
+    let chosen = env_var("GRIF_SIGNING_KEY") ?? ""
+    if chosen.len() > 0u64 { return chosen }
+    host_join(host_join(env_var("APPDATA") ?? ".", "Grif-release"), "update-signing.key")
+}
+
+/// The secret in `path`: 64 hex digits.
+priv fn load_seed(path: str) -> [u8; 32] needs { std.sys.Fs } fails { ExportError } {
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => {
+        fail ExportError { message: "could not read $path; run keygen once, or set GRIF_SIGNING_KEY" }
+    } }
+    let seed = [0u8; 32]
+    let trimmed = text.trim()
+    let n = if trimmed.len() == 64u64 { std.enc.hex_decode(trimmed, mut seed) ?? 0u64 } else { 0u64 }
+    if n != 32u64 { fail ExportError { message: "$path does not hold a signing key" } }
+    seed
+}
+
+/// Signs the manifest at `path`, leaving `path`.sig beside it, unless the app would refuse it.
+priv fn sign_manifest(path: str, seed: [u8; 32], accepted: [u8; 32]) -> str needs { std.sys.Fs } fails { ExportError } {
+    let manifest = std.sys.Fs.read(path) catch { e => fail ExportError { message: "$path: $e" } }
+    let signature = "${std.enc.hex_str(std.crypto.ed25519_sign_bytes(seed, manifest.view_of()))}\n"
+    try {
+        let _ = Release.parse(std.text.from_utf8_slice(manifest.view_of())?)?
+        verify_with(accepted, manifest.view_of(), std.bytes.of_str(signature))?
+    } catch {
+        UpdateError.NotSigned => fail ExportError { message: "the app would refuse this key's signature" }
+        std.Malformed { .. } => fail ExportError { message: "$path is not text" }
+        e => fail ExportError { message: "$e" }
+    }
+    let out = "$path.sig"
+    std.sys.Fs.write(out, std.bytes.of_str(signature)) catch { e => fail ExportError { message: "$out: $e" } }
+    out
+}
+
+/// Carries out one command; what to print.
+pub fn release_command_run(args: [str]) -> str needs { WinSys, WebGet, std.sys.Fs, std.sys.Random } fails { ExportError } {
+    let command = if args.len() > 0u64 { args[0u64] } else { "" }
+    let target = if args.len() > 1u64 { args[1u64] } else { "" }
+    let key = release_key_path()
+    if command == "keygen" && args.len() == 1u64 {
+        if is_file(key) { fail ExportError { message: "$key already exists; refusing to replace a signing key" } }
+        let raw = std.sys.Random.bytes(32) catch { e => fail ExportError { message: "$e" } }
+        let seed = [0u8; 32]
+        for i in 0..32u64 { seed[i] = raw[i] }
+        let dir = host_parent(key) ?? "."
+        std.sys.Fs.make_dir_all(dir) catch { e => fail ExportError { message: "$dir: $e" } }
+        std.sys.Fs.write(key, std.bytes.of_str("${std.enc.hex_str(seed)}\n")) catch { e => fail ExportError { message: "$key: $e" } }
+        return "secret: $key (back it up; never commit it)\npublic: ${std.enc.hex_str(std.crypto.ed25519_public(seed))}"
+    }
+    if command == "public" && args.len() == 1u64 {
+        return std.enc.hex_str(std.crypto.ed25519_public(load_seed(key)?))
+    }
+    if command == "sign" && args.len() == 2u64 {
+        return "signed: ${sign_manifest(target, load_seed(key)?, RELEASE_PUBLIC_KEY)?}"
+    }
+    if command == "verify" && args.len() == 2u64 {
+        let manifest = std.sys.Fs.read(target) catch { e => fail ExportError { message: "$target: $e" } }
+        let signature = std.sys.Fs.read("$target.sig") catch { e => fail ExportError { message: "$target.sig: $e" } }
+        verify(manifest.view_of(), signature.view_of()) catch { e => fail ExportError { message: "$e" } }
+        return "valid: $target"
+    }
+    if command == "check" && args.len() <= 2u64 {
+        return try {
+            let feed = Feed.parse(if target.len() > 0u64 { target } else { GITHUB_FEED })?
+            let release = latest(feed)?
+            let state = if release.is_newer_than(current_version()) { "update offered" } else { "up to date" }
+            "feed: ${feed.describe()}\nlatest: ${release.label()} (${release.installer}, ${release.size} bytes, sha256 ${release.sha256}) signature: valid\nthis build: $GRIF_VERSION -> $state"
+        } catch { e => fail ExportError { message: "$e" } }
+    }
+    if command == "icon" && args.len() == 2u64 {
+        let data = app_ico()?
+        std.sys.Fs.write(target, data) catch { e => fail ExportError { message: "$target: $e" } }
+        return "written: $target (${data.len()} bytes)"
+    }
+    fail ExportError { message: RELEASE_USAGE }
+}
+
+test "a manifest is signed only with the key the app accepts" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("grif-sign")?
+        defer d.close_quiet()
+        let path = host_join(d.path(), UPDATE_MANIFEST)
+        std.sys.write_text(path, test_manifest("9.9.9"))?
+        let refused = try { sign_manifest(path, [9u8; 32], test_public())? } catch { ExportError { message } => message }
+        assert refused == "the app would refuse this key's signature"
+        assert !is_file("$path.sig")
+        assert sign_manifest(path, TEST_SEED, test_public())? == "$path.sig"
+        verify_with(test_public(), std.sys.Fs.read(path)?.view_of(), std.sys.Fs.read("$path.sig")?.view_of())?
+        // Not a manifest at all.
+        std.sys.write_text(path, "{}")?
+        assert try { sign_manifest(path, TEST_SEED, test_public())? } catch { ExportError { message } => message } != "$path.sig"
+        // The key file is hex, with or without a line end.
+        let key = host_join(d.path(), "key")
+        std.sys.write_text(key, "${std.enc.hex_str(TEST_SEED)}\n")?
+        assert load_seed(key)? == TEST_SEED
+        std.sys.write_text(key, "07")?
+        assert try {
+            let _ = load_seed(key)?
+            false
+        } catch { ExportError { .. } => true }
+    }
+}

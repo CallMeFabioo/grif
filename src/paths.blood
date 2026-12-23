@@ -1,0 +1,37 @@
+//! Host-flavored path helpers. `std.path.join`, `parent` and `file_name` split on `/`
+//! (the POSIX flavor); Windows paths need `*_in(std.path.host_flavor(), ...)` instead.
+namespace grif
+
+/// Joins with the host's separator (`\` on Windows, `/` elsewhere).
+pub fn host_join(base: str, child: str) -> str {
+    std.path.join_in(std.path.host_flavor(), base, child)
+}
+
+/// The parent directory of a host path, or `None` at a root or for an empty path.
+pub fn host_parent(p: str) -> Option<str> {
+    match std.path.parent_view_in(std.path.host_flavor(), p) {
+        .Some(view) => .Some(view.to_owned()),
+        .None => .None,
+    }
+}
+
+/// The final component of a host path, or `None` for a root or empty path.
+pub fn host_file_name(p: str) -> Option<str> {
+    match std.path.file_name_view_in(std.path.host_flavor(), p) {
+        .Some(view) => .Some(view.to_owned()),
+        .None => .None,
+    }
+}
+
+/// `p` with its host leaf extension replaced.
+pub fn host_with_extension(p: str, ext: str) -> str {
+    std.path.with_extension_in(std.path.host_flavor(), p, ext) ?? p
+}
+
+test "host paths split on backslashes" {
+    let p = "C:\\Users\\me\\Videos\\a.gif"
+    assert host_join("C:\\Users\\me\\Videos", "a.gif") == p
+    assert host_parent(p) == .Some("C:\\Users\\me\\Videos")
+    assert host_file_name(p) == .Some("a.gif")
+    assert host_with_extension(p, "png") == "C:\\Users\\me\\Videos\\a.png"
+}

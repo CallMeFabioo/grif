@@ -1,0 +1,331 @@
+//! A running Grif and what the tests do with it.
+//!
+//! Grif runs with settings of its own in a temporary folder, a shortcut nobody uses and no update check,
+//! so an installed Grif is left alone. Clicks and keys are posted to Grif's own windows.
+namespace desktop
+
+/// Why a test failed.
+@derive(Eq, std.Show)
+pub struct Failed {
+    pub why: str
+}
+
+pub fn check(ok: bool, why: str) fails { Failed } {
+    if !ok { fail Failed { why: why.clone() } }
+}
+
+@derive(Copy, Eq)
+pub enum Part { Shell, Selector, Bar, Frame, Ordinary }
+
+@derive(Copy, Eq, std.Show)
+pub struct At {
+    pub x: i32
+    pub y: i32
+}
+
+pub const KEY_ENTER: u64 = 0x0Du64
+pub const KEY_ESC: u64 = 0x1Bu64
+const KEY_DOWN: u64 = 0x28u64
+const WM_KEYDOWN: u32 = 0x100u32
+const WM_CHAR: u32 = 0x102u32
+const WM_MOUSEMOVE: u32 = 0x200u32
+const WM_LBUTTONDOWN: u32 = 0x201u32
+const WM_LBUTTONUP: u32 = 0x202u32
+const WM_RBUTTONUP: u32 = 0x205u32
+/// What Grif's tray icon sends to its hidden window.
+const TRAY_MESSAGE: u32 = 0x8001u32
+
+/// The area the tests record, in screen pixels: 400 × 240, on the backdrop.
+const AREA_FROM: At = At { x: 300, y: 260 }
+const AREA_TO: At = At { x: 700, y: 500 }
+
+pub linear struct Grif {
+    process: i64
+    pub shell: i64
+    pub exe: str
+    pub folder: str
+    pub gifs: str
+    pub config: str
+}
+
+fn read_text(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) catch { _ => "" }
+}
+
+fn write_text(path: str, text: str) needs { std.sys.Fs } fails { Failed } {
+    std.sys.write_text(path, text) catch { _ => fail Failed { why: "could not write $path" } }
+}
+
+/// Starts `exe` with `args`. `settings` are more JSON fields, such as `"countdown_secs":3`.
+pub fn Grif.start(exe: str, args: str, settings: str) -> Grif needs { Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Failed } {
+    let folder = try { std.r#test.TempDir.with_prefix("grif-test")?.keep() } catch { _ => fail Failed { why: "no temporary folder" } }
+    let gifs = "$folder/gifs"
+    std.sys.Fs.make_dir_all(gifs) catch { _ => fail Failed { why: "could not make $gifs" } }
+    let config = "$folder/config.json"
+    let more = if settings.len() > 0u64 { ",$settings" } else { "" }
+    write_text(config, "{\"shortcut\":\"ctrl+alt+shift+super+f24\",\"output_dir\":${std.json.encode(gifs)},\"check_for_updates\":false$more}")?
+    let process = Sys.start(std.bytes.of_str("\"$exe\" $args"), std.bytes.of_str(config), std.bytes.of_str("$folder/log.txt"))
+    check(process != 0, "could not start $exe")?
+    let g = Grif { process, shell: 0, exe: exe.clone(), folder, gifs, config }
+    // A first start also loads fonts, which takes long on a slow machine.
+    g.shell = g.find(.Shell, "", 60_000u32)
+    if g.shell == 0 {
+        g.end(true)
+        fail Failed { why: "Grif did not start" }
+    }
+    Sys.sleep(300u32)
+    g
+}
+
+/// Ends Grif and removes its folder, printing what it said when the test failed.
+pub fn Grif.end(move g: Grif, failed: bool) needs { Sys, std.sys.Fs, std.sys.Stdio } {
+    let Grif { process, folder, .. } = move g
+    Sys.end(process)
+    if failed { std.sys.Stdio.eprintln(read_text("$folder/log.txt").trim()) }
+    std.sys.Fs.remove_tree(folder) catch { _ => {} }
+}
+
+/// Waits up to `ms` for a window; 0 when there is none.
+pub fn Grif.find(g: Grif, part: Part, title: str, ms: u32) -> i64 needs { Sys } {
+    let kind: u32 = match part { .Shell => 0u32, .Selector => 1u32, .Bar => 2u32, .Frame => 3u32, .Ordinary => 4u32 }
+    let name = std.bytes.of_str(title)
+    loop (left: u32 = ms / 20u32) {
+        let window = Sys.window(Sys.pid(g.process), kind, name)
+        if window != 0 || left == 0u32 || Sys.exit(g.process, 0u32) >= 0 { return window }
+        Sys.sleep(20u32)
+        continue(left - 1u32)
+    }
+}
+
+pub fn Grif.need(g: Grif, part: Part) -> i64 needs { Sys } fails { Failed } {
+    let window = g.find(part, "", 6_000u32)
+    check(window != 0, match part { .Selector => "no selector", .Bar => "no recording bar", _ => "no frame around the area" })?
+    Sys.sleep(200u32)
+    window
+}
+
+/// An ordinary window: "Grif" is the result, the others are "Grif — Settings" and so on.
+pub fn Grif.need_window(g: Grif, title: str) -> i64 needs { Sys } fails { Failed } {
+    let window = g.find(.Ordinary, title, 60_000u32)
+    check(window != 0, "no window called $title")?
+    // Its content comes right after the window.
+    Sys.sleep(800u32)
+    window
+}
+
+pub fn Grif.need_gone(g: Grif, part: Part, title: str) needs { Sys } fails { Failed } {
+    for _ in 0u64..250u64 {
+        if g.find(part, title, 0u32) == 0 { return }
+        Sys.sleep(20u32)
+    }
+    fail Failed { why: "a window stayed open" }
+}
+
+/// The names in the output folder.
+pub fn Grif.files(g: Grif) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries = std.sys.Fs.list(g.gifs) catch { _ => return out }
+    for entry in entries { out.push(entry.name.clone()) }
+    out.sort()
+    out
+}
+
+/// The saved recordings, once there are `count`.
+pub fn Grif.need_saved(g: Grif, count: u64) -> Vec<str> needs { Sys, std.sys.Fs } fails { Failed } {
+    for _ in 0u64..500u64 {
+        let names = g.files()
+        if names.len() == count && !names.any({ n => !n.ends_with(".gif") }) { return names }
+        Sys.sleep(20u32)
+    }
+    fail Failed { why: "expected $count recordings, found ${std.text.join(g.files(), ", ")}" }
+}
+
+/// Waits until the settings file contains `text`.
+pub fn Grif.need_setting(g: Grif, text: str) needs { Sys, std.sys.Fs } fails { Failed } {
+    for _ in 0u64..250u64 {
+        if read_text(g.config).replace(" ", "").contains(text) { return }
+        Sys.sleep(20u32)
+    }
+    fail Failed { why: "the settings do not have $text" }
+}
+
+/// Asks Grif to quit the way the installer does.
+pub fn Grif.quit(g: Grif) needs { Sys } fails { Failed } {
+    let ask = Sys.start(std.bytes.of_str("\"${g.exe}\" grif://quit"), std.bytes.of_str(g.config), std.bytes.of_str("${g.folder}/log.txt"))
+    check(ask != 0, "could not ask Grif to quit")?
+    let asked = Sys.exit(ask, 15_000u32)
+    Sys.end(ask)
+    check(asked == 0, "the quit request failed")?
+    let code = Sys.exit(g.process, 15_000u32)
+    check(code == 0, if code < 0 { "Grif did not quit" } else { "Grif quit with code $code" })?
+}
+
+// Using it
+
+fn post_mouse(window: i64, message: u32, button: u64, at: At) needs { Sys } {
+    Sys.post(window, message, button, at.y.to_i64() * 65_536 + at.x.to_i64())
+    Sys.sleep(50u32)
+}
+
+pub fn tap(window: i64, at: At) needs { Sys } {
+    post_mouse(window, WM_MOUSEMOVE, 0u64, at)
+    post_mouse(window, WM_LBUTTONDOWN, 1u64, at)
+    post_mouse(window, WM_LBUTTONUP, 0u64, at)
+    Sys.sleep(200u32)
+}
+
+pub fn press(window: i64, key: u64) needs { Sys } {
+    Sys.post(window, WM_KEYDOWN, key, 1)
+    Sys.sleep(60u32)
+}
+
+pub fn write(window: i64, text: str) needs { Sys } {
+    for letter in text.chars() {
+        Sys.post(window, WM_CHAR, letter.to_u64(), 1)
+        Sys.sleep(50u32)
+    }
+    Sys.sleep(200u32)
+}
+
+/// What a screen reader finds in a window. With `button`, also presses the first one that starts with it.
+pub fn read_window(window: i64, button: str) -> str needs { Sys } fails { Failed } {
+    let out: Vec<u8> = Vec.filled(16_384u64, 0u8)
+    let n = Sys.read(window, std.bytes.of_str(button), mut out)
+    check(n > 0u64, if button.len() > 0u64 { "a screen reader cannot press $button" } else { "a screen reader cannot read the window" })?
+    std.text.from_utf8_slice(out.view_of()[0u64..n]) catch { _ => fail Failed { why: "the window's text is broken" } }
+}
+
+pub fn frame_of(window: i64) -> [i32; 4] needs { Sys } {
+    let out = [0i32; 4]
+    Sys.frame(window, mut out)
+    out
+}
+
+/// A place in a window's content, on the screen.
+pub fn on_screen(window: i64, at: At) -> At needs { Sys } {
+    let (x, y) = (at.x, at.y)
+    Sys.to_screen(window, mut x, mut y)
+    At { x, y }
+}
+
+pub fn is_uncovered(window: i64, at: At) -> bool needs { Sys } {
+    let place = on_screen(window, at)
+    Sys.window_at(place.x, place.y) == window
+}
+
+pub fn Grif.click_tray(g: Grif) needs { Sys } {
+    Sys.post(g.shell, TRAY_MESSAGE, 1u64, WM_LBUTTONUP.to_i64())
+}
+
+pub fn Grif.open_selector(g: Grif) -> i64 needs { Sys } fails { Failed } {
+    g.click_tray()
+    g.need(.Selector)?
+}
+
+pub fn drag(window: i64, start: At, end: At) needs { Sys } {
+    post_mouse(window, WM_MOUSEMOVE, 0u64, start)
+    post_mouse(window, WM_LBUTTONDOWN, 1u64, start)
+    post_mouse(window, WM_MOUSEMOVE, 1u64, At { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 })
+    post_mouse(window, WM_MOUSEMOVE, 1u64, end)
+    Sys.sleep(100u32)
+    post_mouse(window, WM_LBUTTONUP, 0u64, end)
+}
+
+/// Drags over the test area.
+pub fn drag_area(selector: i64) needs { Sys } { drag(selector, AREA_FROM, AREA_TO) }
+
+/// Selects the test area, which starts a recording. Returns the bar.
+pub fn Grif.select(g: Grif) -> i64 needs { Sys } fails { Failed } {
+    drag_area(g.open_selector()?)
+    g.need(.Bar)?
+}
+
+/// Records the test area for `ms` and returns the result window.
+pub fn Grif.record(g: Grif, ms: u32) -> i64 needs { Sys } fails { Failed } {
+    let _ = g.select()?
+    Sys.sleep(ms)
+    g.click_tray()
+    g.need_window("Grif")?
+}
+
+/// The tray menu's items. With `choose`, picks the first one that contains it.
+pub fn Grif.menu(g: Grif, choose: str) -> Vec<str> needs { Sys } fails { Failed } {
+    Sys.post(g.shell, TRAY_MESSAGE, 1u64, WM_RBUTTONUP.to_i64())
+    let out: Vec<u8> = Vec.filled(8_192u64, 0u8)
+    let n = 0u64
+    for _ in 0u64..150u64 {
+        n = Sys.menu(mut out)
+        if n > 0u64 { break }
+        Sys.sleep(20u32)
+    }
+    check(n > 0u64, "no tray menu")?
+    Sys.sleep(200u32)
+    let text = std.text.from_utf8_slice(out.view_of()[0u64..n]) catch { _ => "" }
+    let items = text.trim().split("\n")
+    if choose.len() == 0u64 {
+        press(g.shell, KEY_ESC)
+        return items
+    }
+    for item in items {
+        press(g.shell, KEY_DOWN)
+        if item.contains(choose) {
+            press(g.shell, KEY_ENTER)
+            Sys.sleep(200u32)
+            return items
+        }
+    }
+    press(g.shell, KEY_ESC)
+    fail Failed { why: "no $choose in the menu: ${std.text.join(items, ", ")}" }
+}
+
+/// Private memory in KiB.
+pub fn Grif.memory(g: Grif) -> u64 needs { Sys } { Sys.memory(g.process) }
+
+/// The backdrop's color at a place of the recorded area. `native/desktop.c` paints it.
+fn backdrop_color(x: i32, y: i32) -> [i32; 3] {
+    let (column, row) = ((x + AREA_FROM.x - 200) / 40, (y + AREA_FROM.y - 100) / 40)
+    if (column + row) % 2 == 1 { [40 + column * 4, 128, 96] } else { [48, 56, 64] }
+}
+
+/// Every frame of a recording of the test area shows the backdrop and nothing of Grif. `masked` is a
+/// corner and its opposite, in the area's pixels, that must be black.
+pub fn Grif.check_colors(g: Grif, name: str, masked: Option<(At, At)>) needs { std.sys.Fs } fails { Failed } {
+    let gif = std.sys.Fs.read("${g.gifs}/$name") catch { _ => fail Failed { why: "could not read $name" } }
+    let bad = try {
+        let reader = image.gif_open(gif.view_of(), image.Caps.default())?
+        let worst = 0u64
+        while image.gif_next(gif.view_of(), mut reader)? is .Some(_) {
+            let wrong = 0u64
+            // The middle of each square.
+            for row in 0i32..6i32 {
+                for column in 1i32..10i32 {
+                    let (x, y) = (column * 40, 20 + row * 40)
+                    let hidden = if masked is .Some((a, b)) { x > a.x && x < b.x && y > a.y && y < b.y } else { false }
+                    let want = if hidden { [0i32, 0i32, 0i32] } else { backdrop_color(x, y) }
+                    let at = (y.to_u64() * reader.frame.w.to_u64() + x.to_u64()) * 4u64
+                    let off = 0i32
+                    for k in 0u64..3u64 {
+                        let d = reader.frame.pixels[at + k].to_i32() - want[k]
+                        off = std.num.max<i32>(off, std.num.max<i32>(d, 0 - d))
+                    }
+                    if off > 12i32 { wrong += 1u64 }
+                }
+            }
+            worst = std.num.max<u64>(worst, wrong)
+        }
+        worst
+    } catch { _ => fail Failed { why: "$name is not a good GIF" } }
+    // The real pointer may be in the area.
+    check(bad <= 2u64, "$bad of 54 places have the wrong color")?
+}
+
+/// Width, height and milliseconds of a recording.
+pub fn Grif.length(g: Grif, name: str) -> (u32, u32, u64) needs { std.sys.Fs } fails { Failed } {
+    try {
+        let gif = std.sys.Fs.read("${g.gifs}/$name")?
+        let reader = image.gif_open(gif.view_of(), image.Caps.default())?
+        let ms = 0u64
+        while image.gif_next(gif.view_of(), mut reader)? is .Some(frame) { ms += frame.delay_ms.to_u64() }
+        (reader.frame.w, reader.frame.h, ms)
+    } catch { _ => fail Failed { why: "$name is not a good GIF" } }
+}

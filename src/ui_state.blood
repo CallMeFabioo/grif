@@ -1,0 +1,134 @@
+//! What Grif's windows show and what they ask for. Applying a message never does I/O: requests go
+//! to `UiState.outbox`, and `ui_task` carries them out.
+namespace grif
+
+/// Grif's windows. A failure has its own, smaller one instead of the result's.
+@derive(Copy, Eq, std.Show)
+pub enum GrifWindow { Result, Failure, Settings, About }
+
+@derive(Eq, std.Show)
+pub enum UiMsg {
+    Result { msg: ResultMsg }
+    Edit { msg: EditMsg }
+    Settings { msg: SettingsMsg }
+    About { msg: AboutMsg }
+    /// The user closed the window from its title bar.
+    Closed { window: GrifWindow }
+    /// Wakes the window task's loop.
+    Tick
+}
+
+/// Work for the task that owns the windows.
+@derive(Eq, std.Show)
+pub enum UiRequest {
+    CopyFile { path: str }
+    CopyText { text: str }
+    Open { path: str }
+    Reveal { path: str }
+    Drag { path: str }
+    Rename { path: str, name: str }
+    Recycle { path: str }
+    Export { path: str, job: Export }
+    /// Holds the preview at a time, or lets it play again.
+    Seek { at: Option<u64> }
+    /// Puts the keyboard in the rename field.
+    SelectName
+    RecordAgain
+    Dismiss
+    SaveSettings { settings: Settings }
+    /// Sends the keys pressed in Grif's windows to the shortcut recorder.
+    WatchKeys { on: bool }
+    TryShortcut { text: str }
+    ChooseFolder { from: str }
+    OpenFolder { path: str }
+    SetAutostart { on: bool }
+    CloseSettings
+    CheckUpdates
+    InstallUpdate
+    CloseAbout
+}
+
+pub struct UiState {
+    pub dark: bool
+    pub result: ResultForm
+    pub settings: SettingsForm
+    pub about: AboutForm
+    pub settings_open: bool
+    pub about_open: bool
+    /// A GIF will probably be shown soon.
+    pub prepared: bool
+    pub outbox: Vec<UiRequest>
+}
+
+/// What the windows need to know about Grif itself.
+pub struct AppFacts {
+    pub version: str
+    pub build: str
+    pub config: str
+}
+
+pub fn UiState.new(dark: bool, facts: AppFacts, settings: Settings) -> UiState {
+    UiState {
+        dark,
+        result: ResultForm.new(),
+        settings: SettingsForm.new(settings),
+        about: AboutForm.new(facts.version, facts.build, settings, facts.config),
+        settings_open: false,
+        about_open: false,
+        prepared: false,
+        outbox: [],
+    }
+}
+
+pub fn UiState.apply(mut s: UiState, move msg: UiMsg) {
+    match move msg {
+        .Result { msg } => s.result.apply(move msg, mut s.outbox),
+        .Edit { msg } => if s.result.editor.apply(move msg) is .Some(action) { s.result.act(action, mut s.outbox) },
+        .Settings { msg } => s.settings.apply(move msg, mut s.outbox),
+        .About { msg } => s.about.apply(move msg, mut s.outbox),
+        .Closed { window } => s.outbox.push(match window {
+            .Result | .Failure => UiRequest.Dismiss,
+            .Settings => UiRequest.CloseSettings,
+            .About => UiRequest.CloseAbout,
+        }),
+        .Tick => (),
+    }
+}
+
+pub fn ui_draw(window: GrifWindow, s: UiState, mut v: ui.View<UiMsg>) {
+    let k = Skin.of(s.dark)
+    match window {
+        .Result | .Failure => result_view(mut v, k, s.result),
+        .Settings => settings_view(mut v, k, s.settings),
+        .About => about_view(mut v, k, s.about),
+    }
+}
+
+/// Follows the system's light or dark setting; whether it changed.
+pub fn UiState.set_dark(mut s: UiState, dark: bool) -> bool {
+    let changed = s.dark != dark
+    s.dark = dark
+    changed
+}
+
+/// Forgets a window, and what only makes sense while it is open.
+pub fn UiState.close(mut s: UiState, window: GrifWindow) {
+    match window {
+        .Result | .Failure => s.result.outcome = .None,
+        .Settings => {
+            s.settings.stop_recording(mut s.outbox)
+            s.settings_open = false
+        }
+        .About => s.about_open = false,
+    }
+}
+
+/// What a window has to say, for when it cannot be shown.
+pub fn UiState.words_for(s: UiState, window: GrifWindow) -> str {
+    match s.result.outcome {
+        .Some(.Saved { path }) => if window == GrifWindow.Result { return "Recording saved: $path" },
+        .Some(.Failed { message }) => if window == GrifWindow.Failure { return message.clone() },
+        .None => {}
+    }
+    "Could not open the window."
+}

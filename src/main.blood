@@ -1,0 +1,45 @@
+//! Entry point: the resident app, or the command-line recorder.
+namespace grif
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, WinSys, WebGet.WinHttp } {
+        let args = std.os.args()
+        if arg_value(args, "--record-region") is .Some(area) {
+            return try {
+                std.sys.Stdio.write_out("${record_command(args, area)?}\n")?
+                0u8
+            } catch {
+                CliError { message } => {
+                    std.sys.Stdio.eprintln("error: $message")
+                    1u8
+                }
+                std.sys.IoError { .. } => 1u8
+            }
+        }
+        let quit = false
+        let launch = Launch {}
+        for arg in args {
+            match arg {
+                "--settings" => launch.settings = true,
+                "--about" => launch.about = true,
+                // From the installer: closes the running copy before its files are replaced.
+                "grif://quit" | "grif://quit/" => quit = true,
+                _ => {
+                    std.sys.Stdio.eprintln(CLI_USAGE)
+                    return 2u8
+                }
+            }
+        }
+        // The running copy has been told; without one there is nothing to quit.
+        if WinSys.claim_instance(if quit { 1u32 } else { 0u32 }) == 0i32 || quit { return 0u8 }
+        try {
+            run_app(launch)?
+            0u8
+        } catch {
+            TrayError { code } => {
+                std.sys.Stdio.eprintln("error: could not start: ${win_error_text(code)}")
+                1u8
+            }
+        }
+    }
+}

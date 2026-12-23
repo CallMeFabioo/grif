@@ -1,0 +1,201 @@
+//! About window: icon, version, shortcut, paths, update status and the version details to paste
+//! into a bug report. The app supplies the update actions; this module only shows them.
+namespace grif
+
+pub const ABOUT_SIZE: (f32, f32) = (480.0, 490.0)
+/// The app icon in the window.
+pub const ABOUT_IMAGE: u32 = 2u32
+const PATH_MAX: u64 = 48u64
+
+/// What the Updates line says.
+@derive(Eq, std.Show)
+pub enum UpdateStatus {
+    Idle
+    Checking
+    UpToDate
+    Available
+    Downloading { done: u64, total: u64 }
+    Verifying
+    Installing
+    Updated { label: str, notes: str }
+    Failed { message: str }
+    Unavailable { reason: str }
+}
+
+@derive(Eq, std.Show)
+pub enum AboutMsg { Check, Install, Copy, Close }
+
+pub struct AboutForm {
+    pub version: str
+    /// The first line of a bug report.
+    pub build: str
+    pub shortcut: str
+    pub config: str
+    pub output: str
+    pub copied: bool
+    pub update: Option<Release>
+    pub status: UpdateStatus
+}
+
+pub fn AboutForm.new(version: str, build: str, settings: Settings, config: str) -> AboutForm {
+    let f = AboutForm {
+        version: version.clone(),
+        build: build.clone(),
+        shortcut: "",
+        config: shorten(config, PATH_MAX),
+        output: "",
+        copied: false,
+        update: .None,
+        status: UpdateStatus.Idle,
+    }
+    f.set_settings(settings)
+    f
+}
+
+/// The shortcut and output folder after a settings change.
+pub fn AboutForm.set_settings(mut f: AboutForm, settings: Settings) {
+    f.shortcut = pretty_shortcut(settings.shortcut)
+    f.output = shorten(settings.output_dir, PATH_MAX)
+    f.copied = false
+}
+
+/// The feed has a newer build.
+pub fn AboutForm.set_update(mut f: AboutForm, release: Release) {
+    f.update = .Some(release.clone())
+    f.status = UpdateStatus.Available
+}
+
+/// What the copy the installer started learned about the update.
+pub fn AboutForm.set_outcome(mut f: AboutForm, outcome: UpdateOutcome) {
+    match outcome {
+        .Done { label, notes } => {
+            f.update = .None
+            f.status = UpdateStatus.Updated { label: label.clone(), notes: notes.clone() }
+        }
+        .Failed { label, log } => f.status = UpdateStatus.Failed { message: "Update to $label failed; see $log" },
+    }
+}
+
+priv fn with_notes(text: str, notes: str) -> str { if notes.len() == 0u64 { text.clone() } else { "$text · $notes" } }
+
+pub fn AboutForm.status_text(f: AboutForm) -> str {
+    match f.status {
+        .Idle => "Not checked yet",
+        .Checking => "Checking…",
+        .UpToDate => "Up to date",
+        .Available => match f.update {
+            .Some(r) => with_notes("${r.label()} available", r.notes),
+            .None => "Update available",
+        },
+        .Downloading { done, total } => if total == 0u64 { "Downloading…" } else { "Downloading ${human_bytes(done)} of ${human_bytes(total)}" },
+        .Verifying => "Verifying the installer…",
+        .Installing => "Installing; Grif reopens in a moment.",
+        .Updated { label, notes } => with_notes("Updated to $label", notes),
+        .Failed { message } => message.clone(),
+        .Unavailable { reason } => reason.clone(),
+    }
+}
+
+/// A check or an install is running.
+pub fn AboutForm.busy(f: AboutForm) -> bool {
+    match f.status {
+        .Checking | .Downloading { .. } | .Verifying | .Installing => true,
+        _ => false,
+    }
+}
+
+priv fn AboutForm.can_check(f: AboutForm) -> bool { !f.busy() && !(f.status is .Unavailable { .. }) }
+
+priv fn AboutForm.can_install(f: AboutForm) -> bool {
+    f.update is .Some(_) && !f.busy() && !(f.status is .Updated { .. })
+}
+
+/// What the copy button writes: what a bug report needs.
+pub fn AboutForm.details(f: AboutForm) -> str {
+    "${f.build}\nShortcut: ${f.shortcut}\nConfiguration: ${f.config}\nGIF folder: ${f.output}\nUpdates: ${f.status_text()}"
+}
+
+pub fn AboutForm.apply(mut f: AboutForm, move msg: AboutMsg, mut out: Vec<UiRequest>) {
+    match move msg {
+        .Check => if f.can_check() { out.push(.CheckUpdates) },
+        .Install => if f.can_install() { out.push(.InstallUpdate) },
+        .Copy => {
+            f.copied = true
+            out.push(.CopyText { text: f.details() })
+        }
+        .Close => out.push(.CloseAbout),
+    }
+}
+
+priv fn tells(move msg: AboutMsg) -> UiMsg { UiMsg.About { msg: move msg } }
+
+/// Text cut in the middle with "…" when it is wider than `max`: both ends of a path matter.
+priv fn elide_middle(mut v: ui.View<UiMsg>, text: str, font: ui.Font, max: f32) -> str {
+    if v.measure_text(text, font) <= max { return text.clone() }
+    let ends = char_ends(text)
+    let count = ends.len() - 1u64
+    let keep = count - 1u64
+    while keep > 0u64 {
+        let head = (keep + 1u64) / 2u64
+        let out = "${text[0u64..ends[head]]}…${text[ends[count - (keep - head)]..text.len()]}"
+        if v.measure_text(out, font) <= max { return out }
+        keep -= 1u64
+    }
+    "…"
+}
+
+/// A compact label/value line for the card.
+priv fn about_line(mut v: ui.View<UiMsg>, k: Skin, key: str, label: str, value: str) {
+    v.row(key, ui.Box { h: pt(44.0), gap: 16.0, align: .Center, pad: ui.Insets.xy(ROW_PX, 0.0) }) { mut v =>
+        let quiet = ink(mut v, 13.0, FACE_REGULAR, k.muted)
+        v.text_box("label", label, pt(150.0), .Hug, quiet)
+        let strong = ink(mut v, 13.0, FACE_REGULAR, k.text)
+        let shown = elide_middle(mut v, value, ui.Font.sized(13.0, FACE_REGULAR), 248.0)
+        v.text("value", shown, strong)
+    }
+}
+
+/// A button that keeps Enter for itself while it has the keyboard.
+priv fn about_button(mut v: ui.View<UiMsg>, k: Skin, key: str, label: str, kind: ButtonKind, enabled: bool, move msg: AboutMsg) {
+    let same = msg.clone()
+    push_button(mut v, k, key, label, kind, .Regular, enabled, tells(move msg))
+    if enabled { v.on_key(.Enter, ui.Mods {}, tells(move same)) }
+}
+
+pub fn about_view(mut v: ui.View<UiMsg>, k: Skin, f: AboutForm) {
+    v.key(.Escape, ui.Mods {}, tells(.Close))
+    // Enter on a button presses that button instead; see `about_button`.
+    v.key(.Enter, ui.Mods {}, tells(.Close))
+    let all = open_page(mut v, k, "About Grif")
+    v.row("header", ui.Box { h: pt(56.0), gap: 16.0, align: .Center, pad: ui.Insets.xy(ROW_PX, 0.0) }) { mut v =>
+        v.image("icon", ui.Size { w: 56.0, h: 56.0 }, ui.ImageId { raw: ABOUT_IMAGE })
+        v.col("name", ui.Box { gap: 2.0 }) { mut v =>
+            let big = ink(mut v, 24.0, FACE_SEMIBOLD, k.text)
+            v.text("title", "Grif", big)
+            let quiet = ink(mut v, 13.0, FACE_REGULAR, k.muted)
+            v.text("version", "Version ${f.version}", quiet)
+        }
+    }
+    section(mut v, k, "application", "Application") { mut v =>
+        about_line(mut v, k, "shortcut", "Recording shortcut", f.shortcut)
+        separator(mut v, k, "sep1")
+        about_line(mut v, k, "config", "Configuration file", f.config)
+        separator(mut v, k, "sep2")
+        about_line(mut v, k, "output", "GIF folder", f.output)
+        separator(mut v, k, "sep3")
+        about_line(mut v, k, "updates", "Updates", f.status_text())
+    }
+    v.spacer("gap", .Fill, .Fill)
+    v.row("legal", ui.Box { h: .Hug, pad: ui.Insets.xy(ROW_PX, 0.0) }) { mut v =>
+        let quiet = ink(mut v, 12.0, FACE_REGULAR, k.muted)
+        v.text_box("license", "Grif is MIT-licensed. It uses Blood's UI, image and semver packages (MIT) and the Inter font (OFL).", .Fill, .Hug, quiet)
+    }
+    v.row("actions", ui.Box { h: pt(24.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(ROW_PX, 0.0) }) { mut v =>
+        about_button(mut v, k, "check", "Check now", .Neutral, f.can_check(), .Check)
+        if f.update is .Some(r) { about_button(mut v, k, "install", "Install ${r.label()}", .Contrast, f.can_install(), .Install) }
+        about_button(mut v, k, "copy", if f.copied { "Copied" } else { "Copy version" }, .Neutral, true, .Copy)
+        v.space()
+        push_button(mut v, k, "close", "Close", .Ghost, .Regular, true, tells(.Close))
+    }
+    v.end(move all)
+}

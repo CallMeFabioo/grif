@@ -1,0 +1,102 @@
+//! Runs the desktop tests against a built grif.exe.
+//!
+//! ```powershell
+//! blood build desktop.main -o desktop-tests.exe          # in tests/desktop
+//! .\desktop-tests.exe ..\..\grif-blood.exe                # posts its clicks
+//! .\desktop-tests.exe ..\..\grif-blood.exe --input        # also uses the mouse and keyboard
+//! .\desktop-tests.exe ..\..\grif-blood.exe -k "starts"    # only the tests whose name has this
+//! ```
+namespace desktop
+
+const USAGE: str = "usage: desktop-tests GRIF.EXE [--input] [-k TEXT]"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Sys } {
+        let args = std.os.args()
+        let exe = ""
+        let input = false
+        let only = ""
+        let i = 0u64
+        while i < args.len() {
+            if args[i] == "--input" {
+                input = true
+            } else if args[i] == "-k" && i + 1u64 < args.len() {
+                only = args[i + 1u64].clone()
+                i += 1u64
+            } else if exe.len() == 0u64 && !args[i].starts_with("-") {
+                exe = args[i].clone()
+            } else {
+                std.sys.Stdio.eprintln(USAGE)
+                return 2u8
+            }
+            i += 1u64
+        }
+        let found = std.sys.Fs.exists(exe) catch { _ => false }
+        if !found {
+            std.sys.Stdio.eprintln(USAGE)
+            return 2u8
+        }
+        exe = std.sys.Fs.resolve(exe) catch { _ => exe.clone() }
+        Sys.prepare()
+        run_all(exe, input, only)
+    }
+}
+
+/// Why a test cannot run here, or "".
+fn missing(needs: Needs, input: bool) -> str needs { Sys } {
+    if needs == .Desktop { return "" }
+    let screen = [0i32; 3]
+    Sys.screen(mut screen)
+    if screen[0u64] < 1920 || screen[1u64] < 1080 || screen[2u64] != 96 { return "needs a main screen of 1920 × 1080 or more at 100%" }
+    if needs == .Backdrop { return "" }
+    if !input { return "uses the mouse and keyboard; add --input" }
+    // Another case may just have moved the pointer itself.
+    for _ in 0u64..60u64 {
+        if Sys.idle() > 5_000u32 { return "" }
+        Sys.sleep(1_000u32)
+    }
+    "someone is using the computer"
+}
+
+fn run_all(exe: str, input: bool, only: str) -> u8 needs { Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let (passed, failed, skipped) = (0u64, 0u64, 0u64)
+    for case in cases() {
+        if !case.name.contains(only) { continue }
+        let reason = missing(case.needs, input)
+        if reason.len() > 0u64 {
+            skipped += 1u64
+            std.sys.Stdio.eprintln("skip  ${case.name} ($reason)")
+            continue
+        }
+        // Everything Grif records is the tests' own window, never the user's screen.
+        if case.needs != .Desktop { Sys.own_window(0u32, 1u32) }
+        let (x, y) = (0i32, 0i32)
+        Sys.pointer(mut x, mut y)
+        let why = run_case(case, exe)
+        if case.needs == .Input {
+            Sys.button(0u32)
+            Sys.move_to(x, y)
+        }
+        Sys.own_window(0u32, 0u32)
+        if why.len() == 0u64 {
+            passed += 1u64
+            std.sys.Stdio.eprintln("ok    ${case.name}")
+        } else {
+            failed += 1u64
+            std.sys.Stdio.eprintln("FAIL  ${case.name}: $why")
+        }
+    }
+    std.sys.Stdio.eprintln("$passed passed, $failed failed, $skipped skipped")
+    if passed + failed + skipped == 0u64 { 2u8 } else if failed > 0u64 { 1u8 } else { 0u8 }
+}
+
+/// Runs one test with a Grif of its own; why it failed, or "".
+fn run_case(case: Case, exe: str) -> str needs { Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let g = Grif.start(exe, case.args, case.settings) catch { Failed { why } => return why }
+    let why = try {
+        case.run(g)?
+        ""
+    } catch { Failed { why } => why }
+    g.end(why.len() > 0u64)
+    why
+}

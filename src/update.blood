@@ -1,0 +1,625 @@
+//! Updates for an installed Grif, versioned with Semantic Versioning 2.0.0.
+//!
+//! The packaging script publishes each release to a feed: the installer, `latest.json`,
+//! which names it, and `latest.json.sig`, the manifest's Ed25519 signature. A correctly signed
+//! manifest naming a strictly newer version is offered in the tray and About window.
+//!
+//! Only installed release copies look by themselves. The installer is run after its size and
+//! SHA-256 match the signed manifest; it asks this copy to close and starts the new one, which
+//! reads the note left here.
+namespace grif
+
+/// The file in the feed that names the newest release.
+pub const UPDATE_MANIFEST: str = "latest.json"
+
+/// The manifest's signature: 128 hex digits (64 bytes of Ed25519), beside it in the feed.
+pub const UPDATE_SIGNATURE: str = "latest.json.sig"
+
+/// Where installed copies look by default: the newest release on GitHub.
+pub const GITHUB_FEED: str = "https://github.com/CallMeFabioo/grif/releases/latest/download/"
+
+/// Bounds on what a feed may make Grif read before anything is verified.
+pub const UPDATE_MANIFEST_LIMIT: u64 = 64u64 * 1024u64
+pub const UPDATE_SIGNATURE_LIMIT: u64 = 1024u64
+
+/// What About says when there is no feed to read.
+pub const NO_SOURCE: str = "No update feed is configured."
+
+/// The public half of the release signing key. Only manifests it verifies are read.
+priv const RELEASE_PUBLIC_KEY: [u8; 32] = [
+    0x54u8, 0x1f, 0x59, 0x17, 0x70, 0x8f, 0x92, 0x2d, 0xc9, 0xf4, 0x91, 0x3b, 0x40, 0xe9, 0x68, 0xe2,
+    0xe1, 0xff, 0x3c, 0x11, 0xf7, 0x7f, 0x3b, 0x3a, 0x87, 0x37, 0x61, 0x04, 0x6b, 0xbc, 0xe4, 0x3e,
+]
+
+/// Why an update check or install could not proceed.
+@derive(Copy, Eq)
+pub enum UpdateError {
+    NoSource
+    NotHttps
+    Manifest
+    NotSigned
+    Io
+    InstallerMismatch
+}
+
+impl std.Show for UpdateError {
+    fn show(e: UpdateError, mut s: str) {
+        match e {
+            .NoSource => s.push(NO_SOURCE),
+            .NotHttps => s.push("an update feed URL must use https://"),
+            .Manifest => s.push("${UPDATE_MANIFEST}: the release manifest is invalid"),
+            .NotSigned => s.push("${UPDATE_MANIFEST} is not signed by Grif's release key"),
+            .Io => s.push("the update feed could not be read"),
+            .InstallerMismatch => s.push("the installer does not match ${UPDATE_MANIFEST} (size or SHA-256)"),
+        }
+    }
+}
+
+/// Where releases are published: a folder (local or a share) or an `https://` base URL.
+@derive(Eq, std.Show)
+pub enum Feed {
+    Folder { path: str }
+    /// Base URL ending in `/`; a file's URL is the base followed by its name.
+    Web { base: str }
+}
+
+/// Parses a folder path or an `https://` URL; any other scheme is refused.
+pub fn Feed.parse(source: str) -> Feed fails { UpdateError } {
+    let trimmed = source.trim()
+    if trimmed.len() == 0u64 { fail UpdateError.NoSource }
+    let lower = std.text.ascii_lower_str(trimmed)
+    if lower.starts_with("https://") {
+        let base = if trimmed.ends_with("/") { trimmed.clone() } else { "${trimmed}/" }
+        return .Web { base }
+    }
+    if lower.contains("://") { fail UpdateError.NotHttps }
+    .Folder { path: trimmed.clone() }
+}
+
+/// The feed's location, for messages.
+pub fn Feed.describe(f: Feed) -> str {
+    match f {
+        .Folder { path } => path.clone(),
+        .Web { base } => base.clone(),
+    }
+}
+
+/// Network feeds are polled seldom; a folder is cheap to read.
+pub fn Feed.is_web(f: Feed) -> bool {
+    f is .Web { .. }
+}
+
+/// Reads one small feed file whole, refusing more than `limit` bytes.
+pub fn Feed.read(f: Feed, name: str, limit: u64) -> Vec<u8> needs { std.sys.Fs, WebGet } fails { UpdateError } {
+    match f {
+        .Folder { path } => {
+            let full = host_join(path, name)
+            let bounded = std.sys.Fs.read_regular_bounded(full, limit + 1u64) catch {
+                std.sys.IoError { .. } => fail UpdateError.Io
+            }
+            let bytes = std.bytes.Bytes.into_vec(move bounded)
+            if bytes.len() > limit { fail UpdateError.Manifest }
+            bytes
+        }
+        .Web { base } => WebGet.get("${base}${name}", limit) catch {
+            WebError.TooLarge => fail UpdateError.Manifest,
+            _ => fail UpdateError.Io,
+        },
+    }
+}
+
+/// Checks that `signature` (the text of `latest.json.sig`) is the release key's signature of
+/// exactly these `manifest` bytes.
+pub fn verify(manifest: [u8], signature: [u8]) -> () fails { UpdateError } {
+    verify_with(RELEASE_PUBLIC_KEY, manifest, signature)?
+}
+
+/// `verify` with an explicit key, so tests can use their own pair.
+pub fn verify_with(key: [u8; 32], manifest: [u8], signature: [u8]) -> () fails { UpdateError } {
+    let text = std.text.from_utf8_slice(signature) catch { std.Malformed { .. } => fail UpdateError.NotSigned }
+    let trimmed = text.trim()
+    if trimmed.len() != 128u64 { fail UpdateError.NotSigned }
+    let sig: [u8; 64] = [0u8; 64]
+    let decoded = std.enc.hex_decode(trimmed, mut sig) catch { std.Malformed { .. } => fail UpdateError.NotSigned }
+    if decoded != 64u64 { fail UpdateError.NotSigned }
+    match std.crypto.ed25519_verify_bytes(key, manifest, sig) {
+        .Valid => {}
+        .Invalid => fail UpdateError.NotSigned,
+    }
+}
+
+/// This binary's SemVer version.
+pub fn current_version() -> semver.Version {
+    semver.Version.parse(GRIF_VERSION) ?? semver.Version.new(0u64, 0u64, 0u64)
+}
+
+/// A release the feed offers, as `latest.json` describes it.
+@derive(Eq, std.Show)
+pub struct Release {
+    pub version: semver.Version
+    /// The installer's file name, in the feed's folder.
+    pub installer: str
+    pub size: u64
+    /// Lowercase hex.
+    pub sha256: str
+    /// What changed, one line; may be empty.
+    pub notes: str
+}
+
+priv fn upd_get(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    try { .Some(v.get(key)?) } catch { std.NotFound { .. } => .None }
+}
+
+priv fn upd_str(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(field) = upd_get(v, key) else { return .None }
+    field.as_str()
+}
+
+priv fn upd_u64(v: std.json.Value, key: str) -> Option<u64> {
+    let .Some(field) = upd_get(v, key) else { return .None }
+    field.as_u64()
+}
+
+priv fn installer_name_ok(name: str) -> bool {
+    // A name, never a path: the installer must come from the feed's own folder. A colon
+    // would make it drive-relative (`C:x.exe`) or name an alternate data stream.
+    name.len() > 0u64
+        && !name.contains("/")
+        && !name.contains("\\")
+        && !name.contains(":")
+        && !name.contains("..")
+        && std.text.ascii_lower_str(name).ends_with(".exe")
+}
+
+/// Reads the JSON manifest, rejecting anything a feed should not name.
+pub fn Release.parse(text: str) -> Release fails { UpdateError } {
+    let doc = std.json.Value.parse(text) catch { std.json.Bad { .. } => fail UpdateError.Manifest }
+    let version_text = upd_str(doc, "version") ?? return fail UpdateError.Manifest
+    let version = semver.Version.parse(version_text) ?? return fail UpdateError.Manifest
+    let installer = (upd_str(doc, "installer") ?? "").trim()
+    if !installer_name_ok(installer) { fail UpdateError.Manifest }
+    let size = upd_u64(doc, "size") ?? return fail UpdateError.Manifest
+    if size == 0u64 { fail UpdateError.Manifest }
+    let sha256 = std.text.ascii_lower_str(upd_str(doc, "sha256") ?? "")
+    if sha256.len() != 64u64 { fail UpdateError.Manifest }
+    for i in 0..64u64 {
+        if std.enc.hex_nibble(sha256.byte(i)).is_none() { fail UpdateError.Manifest }
+    }
+    let notes = upd_str(doc, "notes") ?? ""
+    Release { version, installer: installer.clone(), size, sha256, notes: notes.trim() }
+}
+
+/// Strictly newer than `current` according to SemVer 2.0.0 precedence (ignoring `+build`).
+pub fn Release.is_newer_than(r: Release, current: semver.Version) -> bool {
+    semver.Version.cmp_precedence(r.version, current) == .Greater
+}
+
+/// The version string as menus and messages show it (`0.1.1`).
+pub fn Release.label(r: Release) -> str {
+    semver.Version.to_str(r.version)
+}
+
+/// What the feed offers, newer or not, once its signature checks out.
+pub fn latest(feed: Feed) -> Release needs { std.sys.Fs, WebGet } fails { UpdateError } {
+    latest_with(feed, RELEASE_PUBLIC_KEY)?
+}
+
+/// `latest` with an explicit key, so tests can use their own pair.
+pub fn latest_with(feed: Feed, key: [u8; 32]) -> Release needs { std.sys.Fs, WebGet } fails { UpdateError } {
+    let manifest = feed.read(UPDATE_MANIFEST, UPDATE_MANIFEST_LIMIT)?
+    let signature = feed.read(UPDATE_SIGNATURE, UPDATE_SIGNATURE_LIMIT)?
+    verify_with(key, manifest, signature)?
+    let text = std.text.from_utf8_slice(manifest) catch { std.Malformed { .. } => fail UpdateError.Manifest }
+    Release.parse(text)?
+}
+
+/// The feed's release when its SemVer version is strictly newer than `current`.
+pub fn check(feed: Feed, current: semver.Version) -> Option<Release> needs { std.sys.Fs, WebGet } fails { UpdateError } {
+    check_with(feed, current, RELEASE_PUBLIC_KEY)?
+}
+
+/// `check` with an explicit key, so tests can use their own pair.
+pub fn check_with(feed: Feed, current: semver.Version, key: [u8; 32]) -> Option<Release> needs { std.sys.Fs, WebGet } fails { UpdateError } {
+    let release = latest_with(feed, key)?
+    if release.is_newer_than(current) { .Some(release) } else { .None }
+}
+
+/// How the last update went, read by the copy the installer started.
+@derive(Eq, std.Show)
+pub enum UpdateOutcome {
+    Done { label: str, notes: str }
+    /// This copy isn't the version that was being installed.
+    Failed { label: str, log: str }
+}
+
+/// `key=value` field from an update note.
+priv fn note_field(note: str, key: str) -> str {
+    for line in note.lines() {
+        if line.starts_with(key) {
+            let rest = line[line.floor_char_boundary(key.len)..]
+            if rest.starts_with("=") {
+                return rest[1u64..].clone()
+            }
+        }
+    }
+    ""
+}
+
+/// Interprets the note an update left for the copy that starts after it.
+pub fn outcome(note: str, current: semver.Version) -> Option<UpdateOutcome> {
+    let wanted = semver.Version.parse(note_field(note, "version")) ?? return .None
+    let label = semver.Version.to_str(wanted)
+    if semver.Version.eq_precedence(current, wanted) {
+        .Some(.Done { label, notes: note_field(note, "notes") })
+    } else {
+        .Some(.Failed { label, log: note_field(note, "log") })
+    }
+}
+
+/// Why this copy does not look for updates, when it does not.
+pub fn updates_unavailable() -> Option<str> needs { WinSys, std.sys.Fs } {
+    if !is_packaged() { return .Some("Development build: updates are off.") }
+    // Installed by the installer: its uninstaller sits beside the executable.
+    let dir = host_parent(exe_path() ?? "") ?? ""
+    if !is_file(host_join(dir, "unins000.exe")) { return .Some("Install Grif to enable updates.") }
+    .None
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.File } catch { std.sys.IoError { .. } => false }
+}
+
+/// Where the feed is: `update_source` in the settings, else the one built in, else
+/// `GITHUB_FEED`. A setting that names no valid feed (say, an `http://` URL) means none.
+pub fn update_feed(settings: Settings) -> Option<Feed> {
+    let chosen = settings.update_source ?? ""
+    let text = if chosen.len() > 0u64 { chosen } else if BUILD_UPDATE_FEED.trim().len() > 0u64 { BUILD_UPDATE_FEED } else { GITHUB_FEED }
+    try { .Some(Feed.parse(text)?) } catch { e => {
+        let _: UpdateError = e
+        .None
+    } }
+}
+
+/// Where the installer and its log go.
+pub fn update_dir() -> str needs { WinSys } { host_join(temp_dir(), "Grif-update") }
+
+pub fn update_log() -> str needs { WinSys } { host_join(update_dir(), "setup.log") }
+
+/// Fetches the installer into `to` and checks it against the signed manifest. The file is only
+/// there afterwards when it matches.
+pub fn fetch_installer(feed: Feed, release: Release, to: str, tell: (move UpdateStatus) -> ()) needs { std.sys.Fs, WinSys } fails { ExportError } {
+    let failure = try {
+        let (size, sha256) = copy_installer(feed, release, to, tell)?
+        tell(.Verifying)
+        if size == release.size && sha256 == release.sha256 { return }
+        "${UpdateError.InstallerMismatch}"
+    } catch { ExportError { message } => message }
+    remove_quiet(to)
+    fail ExportError { message: failure }
+}
+
+/// An installer on its way to disk.
+priv struct Download {
+    total: u64
+    done: u64
+    /// `done` when progress was last told.
+    told: u64
+    hash: std.crypto.Sha256
+    failure: str
+}
+
+priv fn Download.keep(mut d: Download, out: std.os.Fd, chunk: [u8], tell: (move UpdateStatus) -> ()) needs { std.sys.Fs } {
+    if d.failure.len() > 0u64 { return }
+    std.sys.Fs.write_all(out, chunk) catch { e => {
+        d.failure = "$e"
+        return
+    } }
+    d.hash.update(chunk)
+    d.done += chunk.len()
+    // Every quarter megabyte is plenty for a line of text.
+    if d.done - d.told >= 262_144u64 {
+        d.told = d.done
+        tell(.Downloading { done: d.done, total: d.total })
+    }
+}
+
+/// Copies the installer in pieces, never more than the manifest says; returns the size and the
+/// SHA-256 of what was written.
+priv fn copy_installer(feed: Feed, release: Release, to: str, tell: (move UpdateStatus) -> ()) -> (u64, str) needs { std.sys.Fs, WinSys } fails { ExportError } {
+    let name = release.installer
+    let total = release.size
+    tell(.Downloading { done: 0u64, total })
+    let _ = remove_quiet(to)
+    let out = std.sys.Fs.open(to, std.sys.OpenHow.CreateNew) catch { e => fail ExportError { message: "$e" } }
+    let d = Download { total, done: 0u64, told: 0u64, hash: std.crypto.Sha256.new(), failure: "" }
+    let read = try {
+        match feed {
+            .Web { base } => web_read("${base}${name}", total, |chunk| d.keep(out, chunk, tell))?,
+            .Folder { path } => file_read(host_join(path, name), total, |chunk| d.keep(out, chunk, tell))?,
+        }
+        ""
+    } catch {
+        WebError.TooLarge => "$name is larger than ${UPDATE_MANIFEST} says ($total bytes)",
+        WebError.Network { code } => "$name: ${win_error_text(code)}",
+        WebError.Status { status } => "$name: the server answered $status",
+        WebError.Url { .. } => "$name: the update feed's address is invalid",
+        ExportError { message } => "$name: $message",
+    }
+    if d.failure.len() == 0u64 { d.failure = read }
+    let closed = try {
+        std.sys.Fs.close(move out)?
+        ""
+    } catch { e => "$e" }
+    if d.failure.len() == 0u64 { d.failure = closed }
+    if d.failure.len() > 0u64 { fail ExportError { message: d.failure } }
+    (d.done, std.enc.hex_str(d.hash.finish()))
+}
+
+/// Reads a file in pieces, refusing more than `limit` bytes.
+priv fn file_read(path: str, limit: u64, each: ([u8]) -> ()) needs { std.sys.Fs } fails { ExportError, WebError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { e => fail ExportError { message: "$e" } }
+    let chunk = std.bytes.Bytes.with_capacity(65_536u64)
+    let total = 0u64
+    let failure = try {
+        loop {
+            chunk.clear()
+            let n = std.sys.Fs.read_some(fd, mut chunk)?
+            total += n
+            if n == 0u64 || total > limit { break }
+            each(chunk.view_of())
+        }
+        ""
+    } catch { e => "$e" }
+    std.sys.Fs.close(move fd) catch { e => failure = "$e" }
+    if failure.len() > 0u64 { fail ExportError { message: failure } }
+    if total > limit { fail WebError.TooLarge }
+}
+
+/// Fetches, checks and starts the installer, leaving a note for the copy that starts next. The
+/// installer then asks this one to close, replaces the files and starts Grif again.
+pub fn install_update(feed: Feed, release: Release, config: str, tell: (move UpdateStatus) -> ()) needs { std.sys.Fs, WinSys } fails { ExportError } {
+    let dir = update_dir()
+    std.sys.Fs.make_dir_all(dir) catch { e => fail ExportError { message: "$dir: $e" } }
+    let to = host_join(dir, release.installer)
+    fetch_installer(feed, release, to, tell)?
+    let log = update_log()
+    let note = note_path(config)
+    let text = "version=${release.label()}\nnotes=${release.notes}\nlog=$log\n"
+    std.sys.Fs.write(note, std.bytes.of_str(text)) catch { e => fail ExportError { message: "$note: $e" } }
+    let code = WinSys.run(to, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /relaunch=1 \"/LOG=$log\"")
+    if code != 0u32 {
+        remove_quiet(note)
+        fail ExportError { message: "$to: ${win_error_text(code)}" }
+    }
+    tell(.Installing)
+}
+
+/// The note an update leaves for the copy that starts after it.
+priv fn note_path(config: str) -> str { host_join(host_parent(config) ?? ".", "update-pending") }
+
+/// A note this old is about something else.
+const NOTE_FRESH_NS: i64 = 3_600_000_000_000i64
+
+/// The note the last update left, if one is there and recent, read once.
+pub fn take_update_outcome(config: str) -> Option<UpdateOutcome> needs { std.sys.Fs, std.sys.Clock } {
+    let path = note_path(config)
+    let text: Option<str> = try {
+        let stat = std.sys.Fs.stat(path)?
+        let age = std.sys.Clock.wall().ns - stat.modified.ns
+        let data = std.sys.Fs.read(path)?
+        if age < NOTE_FRESH_NS { .Some(std.text.from_utf8(data)?) } else { .None }
+    } catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => .None
+    }
+    remove_quiet(path)
+    let .Some(note) = text else { return .None }
+    outcome(note, current_version())
+}
+
+priv const TEST_SHA: str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+
+priv fn test_manifest(version: str) -> str {
+    "{\"version\":\"${version}\",\"installer\":\"Grif-${version}-windows-x64-setup.exe\",\"size\":4,\"sha256\":\"9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08\",\"notes\":\"App icon\"}"
+}
+
+/// A network that is never reached, for folder feeds in tests.
+priv layer WebGet.Refuse: WebGet {
+    fn get(url: str, limit: u64) -> Vec<u8> fails { WebError } {
+        fail WebError.Status { status: 404u32 }
+    }
+}
+
+test "the manifest reads and refuses what is missing or invalid" {
+    let release = Release.parse(test_manifest("0.1.1"))?
+    assert release.version == semver.Version.new(0u64, 1u64, 1u64)
+    assert release.size == 4u64
+    assert release.sha256 == TEST_SHA
+    assert release.notes == "App icon"
+    let cases = [
+        "{}",
+        test_manifest("not-semver"),
+        test_manifest("0.1.1").replace("Grif-0.1.1-windows-x64-setup.exe", "..\\evil.exe"),
+        test_manifest("0.1.1").replace("9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08", "abc"),
+        test_manifest("0.1.1").replace("\"size\":4", "\"size\":0"),
+    ]
+    for text in cases {
+        let outcome: Result<Release, UpdateError> = try { .Ok(Release.parse(text)?) } catch { e => .Err(e) }
+        assert outcome is .Err(_)
+    }
+}
+
+test "an installer name with a drive or stream is refused" {
+    for name in ["C:evil.exe", "a:.exe", "Grif.exe:hidden.exe"] {
+        let text = test_manifest("0.1.1").replace("Grif-0.1.1-windows-x64-setup.exe", name)
+        let outcome: Result<Release, UpdateError> = try { .Ok(Release.parse(text)?) } catch { e => .Err(e) }
+        assert outcome is .Err(_)
+    }
+}
+
+test "strict semver decides whether a release is newer" {
+    let release = Release.parse(test_manifest("0.1.1"))?
+    assert release.version == semver.Version.new(0u64, 1u64, 1u64)
+    assert release.is_newer_than(semver.Version.new(0u64, 1u64, 0u64))
+    assert !release.is_newer_than(semver.Version.new(0u64, 1u64, 1u64))
+    assert !release.is_newer_than(semver.Version.new(0u64, 1u64, 2u64))
+    assert Release.parse(test_manifest("0.2.0"))?.is_newer_than(semver.Version.new(0u64, 1u64, 9u64))
+    assert Release.parse(test_manifest("1.0.0"))?.is_newer_than(semver.Version.new(0u64, 9u64, 9u64))
+    assert Release.parse(test_manifest("1.0.0"))?.is_newer_than(semver.Version.parse("1.0.0-rc.1") ?? release.version)
+    assert !Release.parse(test_manifest("0.1.1+20261129"))?.is_newer_than(semver.Version.parse("0.1.1+20261128") ?? release.version)
+}
+
+priv const TEST_SEED: [u8; 32] = [
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+    7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+]
+
+priv fn test_public() -> [u8; 32] {
+    std.crypto.ed25519_public(TEST_SEED)
+}
+
+priv fn test_sign(manifest: str) -> str {
+    let raw: [u8] = manifest
+    let sig = std.crypto.ed25519_sign_bytes(TEST_SEED, raw)
+    let out = std.enc.hex_str(sig)
+    out.push("\n")
+    out
+}
+
+priv fn feed_with(dir: str, manifest: str) needs { std.sys.Fs } fails { UpdateError } {
+    write_feed_file(dir, UPDATE_MANIFEST, manifest)?
+    write_feed_file(dir, UPDATE_SIGNATURE, test_sign(manifest))?
+}
+
+priv fn write_feed_file(dir: str, name: str, text: str) needs { std.sys.Fs } fails { UpdateError } {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    std.sys.Fs.write(host_join(dir, name), std.bytes.Bytes.into_vec(move bytes)) catch {
+        std.sys.IoError { .. } => fail UpdateError.Io
+    }
+}
+
+test "check offers only a strictly newer release" {
+    provide { std.sys.Host, WebGet.Refuse } {
+        let d = std.r#test.TempDir.with_prefix("grif-feed")?
+        defer d.close_quiet()
+        let dir = d.path()
+        let current = current_version()
+        let newer = semver.Version.new(current.major, current.minor, current.patch + 1u64)
+        let newer_label = semver.Version.to_str(newer)
+        feed_with(dir, test_manifest(newer_label))?
+        let feed: Feed = .Folder { path: dir.clone() }
+        let offered = check_with(feed, current, test_public())?
+        let .Some(r) = offered else { assert false; return }
+        assert r.label() == newer_label
+        let older = semver.Version.new(0u64, 0u64, 1u64)
+        feed_with(dir, test_manifest(semver.Version.to_str(older)))?
+        assert check_with(feed, current, test_public())?.is_none()
+        feed_with(dir, test_manifest(semver.Version.to_str(current)))?
+        assert check_with(feed, current, test_public())?.is_none()
+    }
+}
+
+test "a manifest without a valid signature is refused" {
+    provide { std.sys.Host, WebGet.Refuse } {
+        let d = std.r#test.TempDir.with_prefix("grif-unsigned")?
+        defer d.close_quiet()
+        let dir = d.path()
+        let text = test_manifest("9.9.9")
+        feed_with(dir, text)?
+        let feed: Feed = .Folder { path: dir.clone() }
+        assert latest_with(feed, test_public())?.label() == "9.9.9"
+        // Signed by another key: the one built into the app does not vouch for it.
+        let other_key: [u8; 32] = [3u8; 32]
+        let wrong: Result<Release, UpdateError> = try { .Ok(latest_with(feed, other_key)?) } catch { e => .Err(e) }
+        assert wrong is .Err(_)
+        let release_key: Result<Release, UpdateError> = try { .Ok(latest(feed)?) } catch { e => .Err(e) }
+        assert release_key is .Err(_)
+        // One character changed after signing.
+        write_feed_file(dir, UPDATE_MANIFEST, text.replace("9.9.9", "9.9.8"))?
+        let tampered: Result<Release, UpdateError> = try { .Ok(latest_with(feed, test_public())?) } catch { e => .Err(e) }
+        assert tampered is .Err(_)
+        // A signature that is not 128 hex digits.
+        write_feed_file(dir, UPDATE_SIGNATURE, "abc\n")?
+        let malformed: Result<Release, UpdateError> = try { .Ok(latest_with(feed, test_public())?) } catch { e => .Err(e) }
+        assert malformed is .Err(_)
+    }
+}
+
+test "feed sources accept https and folders and refuse other schemes" {
+    let web = Feed.parse("https://example.com/feed")?
+    assert web.describe() == "https://example.com/feed/" && web.is_web()
+    let folder = Feed.parse(" C:\\updates ")?
+    assert folder.describe() == "C:\\updates" && !folder.is_web()
+    for bad in ["", "http://example.com/feed", "ftp://example.com"] {
+        let outcome: Result<Feed, UpdateError> = try { .Ok(Feed.parse(bad)?) } catch { e => .Err(e) }
+        assert outcome is .Err(_)
+    }
+}
+
+test "an update note names the version and whether this copy is it" {
+    let current = semver.Version.new(0u64, 2u64, 0u64)
+    let note = "version=0.2.0\nnotes=Fixed zoom\nlog=C:\\tmp\\setup.log\n"
+    let done = outcome(note, current) ?? .Failed { label: "", log: "" }
+    assert match done {
+        .Done { label, notes } => label == "0.2.0" && notes == "Fixed zoom",
+        .Failed { .. } => false,
+    }
+    let stale = outcome(note, semver.Version.new(0u64, 1u64, 0u64)) ?? .Done { label: "", notes: "" }
+    assert match stale {
+        .Failed { label, log } => label == "0.2.0" && log == "C:\\tmp\\setup.log",
+        .Done { .. } => false,
+    }
+    assert outcome("garbage", current) is .None
+}
+
+/// Fetches the test release into `dir`; the message when it is refused.
+priv fn try_fetch(feed: str, release: Release, to: str, mut steps: Vec<UpdateStatus>) -> str needs { std.sys.Fs, WinSys } {
+    try {
+        fetch_installer(.Folder { path: feed.clone() }, release, to, |move status| steps.push(move status))?
+        ""
+    } catch { ExportError { message } => message }
+}
+
+test "the installer is kept only when it matches the manifest" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-fetch")?
+        defer d.close_quiet()
+        let dir = d.path()
+        let release = Release.parse(test_manifest("9.9.9"))?
+        let to = host_join(dir, "fetched.exe")
+        let steps: Vec<UpdateStatus> = Vec.new()
+
+        assert try_fetch(dir, release, to, mut steps).contains(release.installer)
+        assert !is_file(to)
+
+        // One left behind by an earlier try is replaced.
+        write_feed_file(dir, "fetched.exe", "an old one")?
+        write_feed_file(dir, release.installer, "test")?
+        steps.clear()
+        assert try_fetch(dir, release, to, mut steps) == ""
+        assert std.sys.Fs.read(to)?.view_of() == std.bytes.of_str("test")
+        assert steps.len() == 2u64
+        assert steps[0u64] is .Downloading { done: 0, total: 4 }
+        assert steps[1u64] is .Verifying
+
+        // The right size with other contents, one too long and one too short.
+        for text in ["tesT", "test and more", "tes"] {
+            write_feed_file(dir, release.installer, text)?
+            assert try_fetch(dir, release, to, mut steps).len() > 0u64
+            assert !is_file(to)
+        }
+    }
+}
+
+test "the note of an update is read once" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-note")?
+        defer d.close_quiet()
+        let config = host_join(d.path(), "config.json")
+        assert take_update_outcome(config) is .None
+        write_feed_file(d.path(), "update-pending", "version=${current()}\nnotes=Faster\nlog=x\n")?
+        assert take_update_outcome(config) == Option<UpdateOutcome>.Some(.Done { label: current(), notes: "Faster" })
+        assert take_update_outcome(config) is .None
+    }
+}

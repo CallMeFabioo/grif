@@ -1,0 +1,367 @@
+//! User settings, stored as local JSON (`%APPDATA%\Grif\config.json`).
+namespace grif
+
+pub const MAX_PROFILES: u64 = 4u64
+
+/// Profiles deliberately exclude the shortcut, output folder, clipboard policy and updates.
+@derive(Eq, std.Show, std.Json)
+pub struct Profile {
+    pub name: str
+    pub fps: u32
+    pub cursor: bool
+    pub max_duration_secs: u32
+    pub countdown_secs: u32
+    pub demo: DemoOptions
+}
+
+/// What to do after a recording is safely on disk. Manual preview and export
+/// actions never replace the clipboard automatically.
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum AfterSave {
+    @std.Json(rename_all: "snake_case") Preview
+    CopyAndPreview
+    CopyOnly
+}
+
+impl std.Default for AfterSave {
+    fn default() -> Self { AfterSave.Preview }
+}
+
+/// Persisted user settings. Missing JSON keys take the declared defaults below.
+@derive(Eq, std.Show, std.Json)
+pub struct Settings {
+    /// Global shortcut, for example `ctrl+alt+g`.
+    pub shortcut: str = "ctrl+alt+g"
+    pub fps: u32 = 15u32
+    pub cursor: bool = true
+    pub after_save: AfterSave = AfterSave.Preview
+    pub countdown_secs: u32 = 0u32
+    pub demo: DemoOptions = DemoOptions {}
+    pub profiles: Vec<Profile> = []
+    pub output_dir: str = ""
+    pub max_duration_secs: u32 = 60u32
+    pub max_width: u32 = 1920u32
+    pub max_height: u32 = 1200u32
+    /// Check the update feed while the installed app runs.
+    pub check_for_updates: bool = true
+    /// Folder holding `latest.json`; empty uses the feed baked in at build time.
+    pub update_source: Option<str> = .None
+}
+
+/// What `Settings.load` found.
+@derive(std.Show)
+pub struct Loaded {
+    pub settings: Settings
+    /// Why the file could not be read or written; the settings are then the defaults.
+    pub error: Option<str>
+    /// The file did not exist: this is the first run with this configuration.
+    pub created: bool
+}
+
+/// `%USERPROFILE%\Videos\Grif`.
+pub fn default_output_dir() -> str needs { WinSys } {
+    let home = env_var("USERPROFILE") ?? temp_dir()
+    host_join(host_join(home, "Videos"), "Grif")
+}
+
+/// `%APPDATA%\Grif\config.json`, or `GRIF_CONFIG` (used by end-to-end tests).
+pub fn config_path() -> str needs { WinSys } {
+    let override = env_var("GRIF_CONFIG") ?? ""
+    if override.len() > 0u64 { return override }
+    let base = env_var("APPDATA") ?? temp_dir()
+    host_join(host_join(base, "Grif"), "config.json")
+}
+
+/// Default settings, with the real default output folder resolved from the environment.
+pub fn Settings.new() -> Settings needs { WinSys } {
+    let s = Settings {}
+    s.output_dir = default_output_dir()
+    s
+}
+
+priv fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        let la = if ca >= 'A' && ca <= 'Z' { (ca - 'A') + 'a' } else { ca }
+        let lb = if cb >= 'A' && cb <= 'Z' { (cb - 'A') + 'a' } else { cb }
+        if la != lb { return false }
+    }
+    true
+}
+
+priv fn valid_profile_name(name: str) -> bool {
+    let chars: u64 = 0u64
+    for c in name.chars() {
+        if c < 0x20u32 || c == 0x7fu32 || (c >= 0x80u32 && c <= 0x9fu32) { return false }
+        chars += 1u64
+    }
+    chars <= 24u64
+}
+
+/// Saves a profile under `name`, replacing a case-insensitive match. False when the name is
+/// invalid or all four slots are already in use.
+pub fn Settings.save_profile(mut s: Settings, name: str) -> bool {
+    let trimmed = name.trim()
+    if trimmed.len() == 0u64 || !valid_profile_name(trimmed) {
+        return false
+    }
+    let index: i64 = -1i64
+    for i in 0..s.profiles.len() {
+        if ascii_eq_ignore_case(s.profiles[i].name, trimmed) {
+            index = i.to_i64()
+        }
+    }
+    if index < 0i64 && s.profiles.len() >= MAX_PROFILES {
+        return false
+    }
+    let profile = Profile {
+        name: trimmed.clone(),
+        fps: s.fps,
+        cursor: s.cursor,
+        max_duration_secs: s.max_duration_secs,
+        countdown_secs: s.countdown_secs,
+        demo: s.demo,
+    }
+    if index >= 0i64 {
+        s.profiles[index.to_u64()] = profile
+    } else {
+        s.profiles.push(move profile)
+    }
+    true
+}
+
+/// Applies the profile at `index` to the active recording options.
+pub fn Settings.apply_profile(mut s: Settings, index: u64) {
+    if index < s.profiles.len() {
+        let p = s.profiles[index]
+        s.fps = p.fps
+        s.cursor = p.cursor
+        s.max_duration_secs = p.max_duration_secs
+        s.countdown_secs = p.countdown_secs
+        s.demo = p.demo
+    }
+}
+
+priv fn valid_profile(p: Profile) -> bool {
+    let trimmed = p.name.trim()
+    trimmed.len() > 0u64
+        && valid_profile_name(trimmed)
+        && p.fps >= 1u32 && p.fps <= 50u32
+        && p.max_duration_secs >= 1u32 && p.max_duration_secs <= 600u32
+        && (p.countdown_secs == 0u32 || p.countdown_secs == 3u32 || p.countdown_secs == 5u32)
+}
+
+priv fn option_len(o: Option<str>) -> u64 {
+    match o {
+        .Some(v) => v.len(),
+        .None => 1u64,
+    }
+}
+
+/// Out-of-range values revert to defaults.
+pub fn Settings.sanitized(move s: Settings) -> Settings needs { WinSys } {
+    if !(s.countdown_secs == 0u32 || s.countdown_secs == 3u32 || s.countdown_secs == 5u32) {
+        s.countdown_secs = 0u32
+    }
+    let kept: Vec<Profile> = Vec.new()
+    for i in 0..s.profiles.len() {
+        if valid_profile(s.profiles[i]) {
+            kept.push(s.profiles[i].clone())
+        }
+    }
+    s.profiles = kept
+    if s.profiles.len() > MAX_PROFILES {
+        s.profiles.truncate(MAX_PROFILES)
+    }
+    if !(s.fps >= 1u32 && s.fps <= 50u32) { s.fps = 15u32 }
+    if !(s.max_duration_secs >= 1u32 && s.max_duration_secs <= 600u32) {
+        s.max_duration_secs = 60u32
+    }
+    if !(s.max_width >= 16u32 && s.max_width <= 7680u32) { s.max_width = 1920u32 }
+    if !(s.max_height >= 16u32 && s.max_height <= 4320u32) { s.max_height = 1200u32 }
+    let shortcut_trimmed_len = s.shortcut.trim().len()
+    if shortcut_trimmed_len == 0u64 { s.shortcut = "ctrl+alt+g" }
+    if s.output_dir.len() == 0u64 { s.output_dir = default_output_dir() }
+    if option_len(s.update_source) == 0u64 { s.update_source = .None }
+    s
+}
+priv fn loaded_existing(move settings: Settings, move error: Option<str>) -> Loaded {
+    Loaded { settings, error, created: false }
+}
+
+/// Reads the file; if it does not exist, creates it with defaults. A read error returns
+/// defaults and the message, without overwriting the user's file.
+pub fn Settings.load_or_create(path: str) -> (Settings, Option<str>) needs { std.sys.Fs, WinSys } {
+    let loaded = Settings.load(path)
+    (loaded.settings, loaded.error)
+}
+
+/// Like `load_or_create`, also saying whether the file was missing: a first run.
+pub fn Settings.load(path: str) -> Loaded needs { std.sys.Fs, WinSys } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => {
+            let settings = Settings.new()
+            let error = try {
+                settings.save(path)?
+                Option<str>.None
+            } catch {
+                std.sys.IoError { .. } => .Some("could not save ${path}")
+            }
+            return Loaded { settings, error, created: true }
+        }
+        std.sys.IoError { .. } => {
+            return loaded_existing(Settings.new(), .Some("could not read ${path}"))
+        }
+        std.Malformed { .. } => {
+            return loaded_existing(Settings.new(), .Some("could not read ${path}"))
+        }
+    }
+    let parsed: Result<Settings, std.json.Bad> = try {
+        .Ok(std.json.decode<Settings>(text)?)
+    } catch {
+        err => .Err(err)
+    }
+    match parsed {
+        .Ok(s) => loaded_existing(s.sanitized(), .None),
+        .Err(_) => loaded_existing(Settings.new(), .Some("invalid configuration in ${path}")),
+    }
+}
+
+/// Encodes settings as JSON and atomically replaces `path`.
+pub fn Settings.save(s: Settings, path: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = host_parent(path) ?? ""
+    if dir.len() > 0u64 {
+        std.sys.Fs.make_dir_all(dir)?
+    }
+    let raw = std.json.encode<Settings>(s)
+    let pretty = std.json.format_pretty(raw) ?? raw
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes.push_str(pretty)
+    std.sys.Fs.write_atomic(path, std.bytes.Bytes.into_vec(move bytes))?
+}
+
+test "creates defaults and reads them back" {
+    provide { std.sys.Host, WinSys } {
+        let dir = std.r#test.TempDir.with_prefix("grif-cfg-round-trip")?
+        defer dir.close_quiet()
+        let p = dir.join("config.json")?
+        let (s, err) = Settings.load_or_create(p)
+        assert err is .None
+        assert std.sys.Fs.exists(p)?
+        let changed = s
+        changed.fps = 10u32
+        changed.after_save = AfterSave.CopyOnly
+        changed.shortcut = "ctrl+shift+f9"
+        changed.output_dir = host_join(dir.path(), "gifs")
+        changed.max_duration_secs = 120u32
+        changed.max_width = 1280u32
+        changed.max_height = 720u32
+        changed.save(p)?
+        let again = Settings.load_or_create(p)
+        assert again.1 is .None
+        assert again.0 == changed
+        let raw = std.sys.Fs.read_text(p)?
+        assert raw.contains("\"after_save\": \"copy_only\"")
+        assert raw.contains("\"shortcut\": \"ctrl+shift+f9\"")
+    }
+}
+
+test "only a missing file is a first run" {
+    provide { std.sys.Host, WinSys } {
+        let dir = std.r#test.TempDir.with_prefix("grif-cfg-first-run")?
+        defer dir.close_quiet()
+        let p = dir.join("config.json")?
+        let first = Settings.load(p)
+        assert first.created && first.error.is_none()
+        let again = Settings.load(p)
+        assert !again.created && again.error.is_none()
+        std.sys.write_text(p, "{ this is not json")?
+        let broken = Settings.load(p)
+        assert !broken.created && broken.error.is_some()
+    }
+}
+
+test "missing or invalid fields use defaults" {
+    provide { std.sys.Host, WinSys } {
+        let dir = std.r#test.TempDir.with_prefix("grif-cfg-partial")?
+        defer dir.close_quiet()
+        let p = dir.join("config.json")?
+        std.sys.write_text(p, "{\"fps\": 999, \"cursor\": false}")?
+        let (s, err) = Settings.load_or_create(p)
+        assert err is .None
+        assert s.fps == 15u32
+        assert !s.cursor
+        assert s.shortcut == "ctrl+alt+g"
+    }
+}
+
+test "corrupted json is not overwritten" {
+    provide { std.sys.Host, WinSys } {
+        let dir = std.r#test.TempDir.with_prefix("grif-cfg-corrupted")?
+        defer dir.close_quiet()
+        let p = dir.join("config.json")?
+        std.sys.write_text(p, "{ this is not json")?
+        let (s, err) = Settings.load_or_create(p)
+        assert err is .Some(_)
+        let d = Settings.new()
+        assert s == d
+        assert std.sys.Fs.read_text(p)? == "{ this is not json"
+    }
+}
+
+test "profiles validate replace apply and cap at four" {
+    provide { std.sys.Host, WinSys } {
+        let s = Settings.new()
+        s.fps = 20u32
+        s.demo.clicks = true
+        assert s.save_profile("Work")
+        assert s.profiles.len() == 1u64
+        s.fps = 10u32
+        assert s.save_profile("work")
+        assert s.profiles.len() == 1u64
+        assert s.profiles[0].fps == 10u32
+        assert !s.save_profile("")
+        s.profiles.truncate(0u64)
+        assert s.save_profile("A") && s.save_profile("B") && s.save_profile("C") && s.save_profile("D")
+        assert !s.save_profile("E")
+        s.fps = 50u32
+        s.apply_profile(0u64)
+        assert s.fps == 10u32 && s.demo.clicks
+    }
+}
+
+test "sanitized reverts out of range values" {
+    provide { std.sys.Host, WinSys } {
+        let s = Settings.new()
+        s.fps = 99u32
+        s.countdown_secs = 7u32
+        s.max_width = 1u32
+        s.update_source = .Some("")
+        s.profiles.truncate(0u64)
+        s.profiles.push(Profile {
+            name: " good ",
+            fps: 15u32,
+            cursor: true,
+            max_duration_secs: 60u32,
+            countdown_secs: 0u32,
+            demo: DemoOptions {},
+        })
+        s.profiles.push(Profile {
+            name: "bad",
+            fps: 0u32,
+            cursor: true,
+            max_duration_secs: 60u32,
+            countdown_secs: 0u32,
+            demo: DemoOptions {},
+        })
+        let cleaned = s.sanitized()
+        assert cleaned.fps == 15u32
+        assert cleaned.countdown_secs == 0u32
+        assert cleaned.max_width == 1920u32
+        assert cleaned.update_source is .None
+        assert cleaned.profiles.len() == 1u64
+        assert cleaned.output_dir.len() > 0u64
+    }
+}

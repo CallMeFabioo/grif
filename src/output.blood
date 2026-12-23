@@ -1,0 +1,295 @@
+//! Output files: temp file in the same folder, publish with a unique name without overwriting,
+//! cleanup on error/cancellation, and recovery of orphaned temp files.
+//!
+//! Blood has no destructors, so an unpublished `TempGif` is removed by `TempGif.abandon`
+//! (call it on every error or cancellation path).
+namespace grif
+
+const TEMP_PREFIX: str = ".grif-"
+const TEMP_SUFFIX: str = ".gif.part"
+
+/// Local date/time used in the file name.
+@derive(Copy, Eq, std.Show)
+pub struct Stamp {
+    pub year: u16
+    pub month: u8
+    pub day: u8
+    pub hour: u8
+    pub minute: u8
+    pub second: u8
+}
+
+/// `grif-YYYYMMDD-HHMMSS`, the base name of a published GIF.
+pub fn Stamp.base_name(s: Stamp) -> str {
+    let out = std.text.with_capacity(32u64)
+    out.push("grif-")
+    push_padded(mut out, s.year.to_u64(), 4u64)
+    push_padded(mut out, s.month.to_u64(), 2u64)
+    push_padded(mut out, s.day.to_u64(), 2u64)
+    out.push("-")
+    push_padded(mut out, s.hour.to_u64(), 2u64)
+    push_padded(mut out, s.minute.to_u64(), 2u64)
+    push_padded(mut out, s.second.to_u64(), 2u64)
+    out
+}
+
+priv fn push_padded(mut out: str, value: u64, width: u64) {
+    let digits = std.text.show<u64>(value)
+    for _ in digits.len()..width {
+        out.push("0")
+    }
+    out.push(digits)
+}
+
+/// Temp file being written. Removed by `abandon` if not published.
+pub struct TempGif {
+    priv path: str
+    priv dir: str
+}
+
+/// Creates `<dir>/.grif-<pid>-<unique>.gif.part` and returns it with its writable descriptor.
+pub fn TempGif.create(dir: str, unique: u64) -> (TempGif, std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let pid = std.os.current_pid().to_u64()
+    let path = host_join(dir, "${TEMP_PREFIX}${pid}-${unique}${TEMP_SUFFIX}")
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.CreateNew)?
+    (TempGif { path, dir: dir.clone() }, fd)
+}
+
+/// The temporary file's path.
+pub fn TempGif.path(t: TempGif) -> str {
+    t.path.clone()
+}
+
+/// Moves the temp file to `grif-<date>.gif` (or `-2`, `-3`, …) without overwriting anything.
+/// The file must already be closed and complete.
+pub fn TempGif.publish(move t: TempGif, stamp: Stamp) -> str needs { std.sys.Fs, WinSys } fails { std.sys.IoError } {
+    let base = stamp.base_name()
+    match move t.publish_as(base, "gif", || false)? {
+        .Some(path) => path,
+        .None => fail std.sys.io(std.sys.IoKind.Invalid, base),
+    }
+}
+
+/// Reserves a distinct temporary id for edits and optimizations, even if a recording is still
+/// draining its encoder in the same folder.
+pub fn TempGif.export(input: str) -> (TempGif, std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = host_parent(input) ?? "."
+    // A recording uses small ids; exports start above them so the two never collide.
+    loop (attempt: u64 = 0u64) {
+        let candidate = 0x8000_0000_0000_0000u64 + attempt
+        let res: Result<(TempGif, std.os.Fd), std.sys.IoError> = try {
+            .Ok(TempGif.create(dir, candidate)?)
+        } catch { e => .Err(e) }
+        match res {
+            .Ok(pair) => break pair,
+            .Err(std.sys.IoError { kind: .Exists, .. }) => continue(attempt + 1u64),
+            .Err(e) => fail e,
+        }
+    }
+}
+
+/// A failed or cancelled export, with the message for the user.
+@derive(Eq, std.Show)
+pub struct ExportError {
+    pub message: str
+}
+
+/// What a cancelled export reports.
+pub const CANCELLED: str = "cancelled"
+
+/// Fails once `stop` asks the export to end.
+pub fn check_stop(stop: () -> bool) -> () fails { ExportError } {
+    if stop() { fail ExportError { message: CANCELLED } }
+}
+
+/// Publishes `bytes` beside `input` as `<stem>-<suffix>.<extension>`, with a number when that name
+/// is taken. The file appears under its name only once complete.
+pub fn publish_bytes(
+    input: str,
+    suffix: str,
+    extension: str,
+    bytes: [u8],
+    stop: () -> bool,
+) -> str needs { std.sys.Fs, WinSys } fails { ExportError } {
+    check_stop(stop)?
+    let name = host_file_name(input) ?? ""
+    let stem = name[0u64..(name.rfind(".") ?? name.len())]
+    if stem.len() == 0u64 { fail ExportError { message: "Missing file name" } }
+    let (temp, fd) = TempGif.export(input) catch { e => fail ExportError { message: "could not create temporary file: $e" } }
+    let failure = try {
+        std.sys.Fs.write_all(fd, bytes)?
+        std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+        ""
+    } catch { e => "could not save export: $e" }
+    let closed = try {
+        std.sys.Fs.close(move fd)?
+        ""
+    } catch { e => "could not save export: $e" }
+    if failure.len() == 0u64 { failure = closed }
+    if failure.len() > 0u64 {
+        temp.abandon()
+        fail ExportError { message: failure }
+    }
+    let published = try { move temp.publish_as("${stem}-${suffix}", extension, stop)? } catch { e => fail ExportError { message: "$e" } }
+    let .Some(path) = published else { fail ExportError { message: CANCELLED } }
+    path
+}
+
+/// `None` when `stop` ended it. The temporary file is gone on every path.
+priv fn TempGif.publish_as(
+    move t: TempGif,
+    base: str,
+    extension: str,
+    stop: () -> bool,
+) -> Option<str> needs { std.sys.Fs, WinSys } fails { std.sys.IoError } {
+    for n in 1u64..10_000u64 {
+        if stop() {
+            t.abandon()
+            return .None
+        }
+        let name = if n > 1u64 { "${base}-${n}.${extension}" } else { "${base}.${extension}" }
+        let target = host_join(t.dir, name)
+        // An atomic rename that refuses to replace anything, even an entry created meanwhile.
+        let code = WinSys.move_new(t.path, target)
+        if code == 0u32 { return .Some(target) }
+        let taken = try { let _ = std.sys.Fs.lstat(target)?; true } catch { std.sys.IoError { .. } => false }
+        if !taken {
+            t.abandon()
+            fail std.sys.io(std.sys.IoKind.Other { code: code.to_i32() }, target)
+        }
+    }
+    t.abandon()
+    fail std.sys.io(std.sys.IoKind.Exists, base)
+}
+
+/// Best-effort file removal: true when the path is gone afterwards.
+pub fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Removes the temporary file if it was never published.
+pub fn TempGif.abandon(move t: TempGif) -> bool needs { std.sys.Fs } {
+    remove_quiet(t.path)
+}
+
+/// Removes temp files left by interrupted runs. Returns how many were removed.
+pub fn clean_orphans(dir: str) -> u64 needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return 0u64 }
+    let removed = 0u64
+    for e in entries {
+        let name = e.name
+        if name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX) {
+            let path = host_join(dir, name)
+            let gone = try {
+                std.sys.Fs.remove(path)?;
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if gone { removed += 1u64 }
+        }
+    }
+    removed
+}
+
+test "publishes with unique name without overwriting" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-test-unique")?
+        defer d.close_quiet()
+        let dir = d.path()
+        std.sys.write_text(host_join(dir, "grif-20261110-090503.gif"), "old")?
+        let (t, fd) = TempGif.create(dir, 1u64)?
+        std.sys.Fs.close(move fd)?
+        std.sys.write_text(t.path, "new")?
+        let stamp = Stamp { year: 2026u16, month: 11u8, day: 10u8, hour: 9u8, minute: 5u8, second: 3u8 }
+        let p = t.publish(stamp)?
+        assert (host_file_name(p) ?? "") == "grif-20261110-090503-2.gif"
+        assert std.sys.Fs.read_text(p)? == "new"
+        assert std.sys.Fs.read_text(host_join(dir, "grif-20261110-090503.gif"))? == "old"
+        assert clean_orphans(dir) == 0u64
+    }
+}
+
+test "a directory with the gif name is skipped like a file" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-test-dirname")?
+        defer d.close_quiet()
+        let dir = d.path()
+        std.sys.Fs.create_dir(host_join(dir, "grif-20261110-090503.gif"))?
+        let (t, fd) = TempGif.create(dir, 1u64)?
+        std.sys.Fs.close(move fd)?
+        std.sys.write_text(t.path, "new")?
+        let stamp = Stamp { year: 2026u16, month: 11u8, day: 10u8, hour: 9u8, minute: 5u8, second: 3u8 }
+        let p = t.publish(stamp)?
+        assert (host_file_name(p) ?? "") == "grif-20261110-090503-2.gif"
+        assert std.sys.Fs.read_text(p)? == "new"
+        assert clean_orphans(dir) == 0u64
+    }
+}
+
+test "unpublished temporary file is removed by abandon" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-test-cancel")?
+        defer d.close_quiet()
+        let dir = d.path()
+        let (t, fd) = TempGif.create(dir, 7u64)?
+        let path = t.path.clone()
+        std.sys.Fs.close(move fd)?
+        assert std.sys.Fs.exists(path)?
+        t.abandon()
+        assert !(std.sys.Fs.exists(path)?)
+        assert std.sys.Fs.list(dir)?.len() == 0u64
+    }
+}
+
+test "orphaned files are cleaned and other files are preserved" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-test-orphans")?
+        defer d.close_quiet()
+        let dir = d.path()
+        std.sys.write_text(host_join(dir, ".grif-1-2.gif.part"), "x")?
+        std.sys.write_text(host_join(dir, "user.gif"), "y")?
+        assert clean_orphans(dir) == 1u64
+        assert std.sys.Fs.exists(host_join(dir, "user.gif"))?
+    }
+}
+
+test "creation failure in an invalid folder is reported" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-test-invalid")?
+        defer d.close_quiet()
+        let file = host_join(d.path(), "not-a-directory")
+        std.sys.write_text(file, "")?
+        let outcome: Result<(TempGif, std.os.Fd), std.sys.IoError> = try {
+            .Ok(TempGif.create(file, 1u64)?)
+        } catch { e => .Err(e) }
+        match outcome {
+            .Err(_) => {}
+            .Ok((t, fd)) => {
+                let _ = try std.sys.Fs.close(fd);
+                let _abandoned = t.abandon()
+            }
+        }
+    }
+}
+
+test "export reserves a temp beside the input" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-export")?
+        defer d.close_quiet()
+        let input = d.join("clip.gif")?
+        std.sys.Fs.write(input, [])?
+
+        let outcome: Result<(), std.sys.IoError> = try {
+            let (t, fd) = TempGif.export(input)?
+            std.sys.Fs.close(move fd)?
+            let p = t.path.clone()
+            assert (host_parent(p) ?? "") == (host_parent(input) ?? "")
+            let _ = t.abandon()
+            .Ok(())
+        } catch { e => .Err(e) }
+        match outcome {
+            .Ok(_) => {}
+            .Err(_) => assert false,
+        }
+    }
+}

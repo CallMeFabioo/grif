@@ -145,14 +145,17 @@ Grif has been tested on **Windows 11 x64**. Setup accepts Windows 10 version 200
 
 ## Development
 
-Grif uses Rust, [Rune](https://github.com/anomalyco/rune), Windows Graphics Capture and the `gif` crate.
-Install [rustup](https://rustup.rs/) and Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK.
+Grif is written in [Blood](https://github.com/anomalyco/blood), with its Windows calls in one C file. Blood has
+no Windows download yet: [Contributing](https://github.com/CallMeFabioo/grif/blob/main/CONTRIBUTING.md) explains
+how to install it.
 
 ```powershell
 git clone https://github.com/CallMeFabioo/grif.git
 cd grif
-cargo test --locked
-cargo run --locked --release
+blood pkg fetch
+blood test
+blood build grif.main --release -o grif-blood.exe
+.\grif-blood.exe
 ```
 
 Quit any running copy first so the shortcut is available. Builds run from a checkout skip update checks.

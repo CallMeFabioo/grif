@@ -1,0 +1,204 @@
+/// The controller under user actions and background answers in any order.
+///
+/// A fake backend keeps every asynchronous answer pending, and each trial picks what happens next:
+/// a click, a key, a late callback from an earlier session, or one of the pending answers, failed or
+/// not. After every step the windows and the live captures must agree with the session's phase.
+namespace grif
+
+/// A background answer the app has not received yet.
+@derive(Copy, Eq, std.Show)
+enum Pending {
+    Countdown { id: SessionId }
+    Start { id: SessionId }
+    Finish { id: SessionId, capture: u64 }
+    /// The duration limit, which stops the recording.
+    Limit { id: SessionId }
+}
+
+@derive(Copy, Eq, std.Show)
+enum Step {
+    Send { event: Tap, id: SessionId }
+    Confirm { countdown: u32 }
+    /// The pending answer at `at` arrives.
+    Deliver { at: u64, ok: bool }
+}
+
+@derive(Copy, Eq, std.Show)
+enum Tap { Hotkey, CancelSelection, Stop, Pause, Resume, Esc, Dismiss, CaptureLost }
+
+struct AnyOrder {
+    countdown_secs: u32
+    pending: Vec<Pending>
+    selector: Option<SessionId>
+    indicator: Option<SessionId>
+    countdown: Option<SessionId>
+    paused: Option<SessionId>
+    result: bool
+    last: SessionId
+    /// Captures started and neither discarded nor finalized.
+    live: Vec<u64>
+    captures: u64
+}
+
+fn AnyOrder.new() -> AnyOrder {
+    AnyOrder {
+        countdown_secs: 0u32,
+        pending: [],
+        selector: .None,
+        indicator: .None,
+        countdown: .None,
+        paused: .None,
+        result: false,
+        last: SessionId { value: 0u64 },
+        live: [],
+        captures: 0u64,
+    }
+}
+
+fn AnyOrder.end(mut b: AnyOrder, capture: u64) {
+    b.live = b.live.filter { x => x != capture }
+}
+
+impl Backend<TestRecording> for AnyOrder {
+    fn open_selector(mut b: Self, id: SessionId) -> bool {
+        b.last = id
+        b.selector = .Some(id)
+        true
+    }
+    fn close_selector(mut b: Self) { b.selector = .None }
+    fn countdown_secs(b: Self) -> u32 { b.countdown_secs }
+    fn show_countdown(mut b: Self, id: SessionId, target: Target, seconds: u32) {
+        b.countdown = .Some(id)
+        b.pending.push(Pending.Countdown { id })
+    }
+    fn start_capture(mut b: Self, id: SessionId, target: Target) { b.pending.push(Pending.Start { id }) }
+    fn show_indicator(mut b: Self, id: SessionId, target: Target, recording: TestRecording) {
+        b.pending.push(Pending.Limit { id })
+        b.indicator = .Some(id)
+    }
+    fn set_paused(mut b: Self, recording: TestRecording, paused: bool) {
+        b.paused = if paused { b.indicator } else { .None }
+    }
+    fn hide_indicator(mut b: Self) {
+        b.countdown = .None
+        b.indicator = .None
+    }
+    fn finish(mut b: Self, id: SessionId, move recording: TestRecording) {
+        b.paused = .None
+        b.pending.push(Pending.Finish { id, capture: recording.id })
+    }
+    fn discard(mut b: Self, id: SessionId, move recording: TestRecording) {
+        if b.paused == .Some(id) { b.paused = .None }
+        b.end(recording.id)
+    }
+    fn show_saved(mut b: Self, path: str) { b.result = true }
+    fn show_error(mut b: Self, message: str) { b.result = true }
+    fn hide_result(mut b: Self) { b.result = false }
+}
+
+/// Everything that can happen now. Repeated entries are the likelier ones.
+fn steps(c: Controller<AnyOrder, TestRecording>) -> Vec<Step> {
+    let b = c.backend
+    let nobody = SessionId { value: 0u64 }
+    let out: Vec<Step> = [Step.Send { event: .Hotkey, id: nobody }, Step.Send { event: .Hotkey, id: nobody }]
+    if b.selector is .Some(id) {
+        for countdown in [0u32, 0u32, 0u32, 3u32, 5u32] { out.push(Step.Confirm { countdown }) }
+        out.push(Step.Send { event: .CancelSelection, id })
+    }
+    if b.indicator is .Some(id) {
+        out.push(Step.Send { event: .Stop, id })
+        for _ in 0u64..4u64 { out.push(Step.Send { event: if b.paused.is_some() { .Resume } else { .Pause }, id }) }
+    }
+    if b.last.value > 0u64 {
+        out.push(Step.Send { event: .Esc, id: b.last })
+        out.push(Step.Send { event: .CaptureLost, id: b.last })
+    }
+    if b.last.value > 1u64 {
+        // Late, from the session before.
+        let id = SessionId { value: b.last.value - 1u64 }
+        for event in [Tap.Esc, Tap.Pause, Tap.Resume, Tap.Stop, Tap.CaptureLost] { out.push(Step.Send { event, id }) }
+    }
+    if b.result { out.push(Step.Send { event: .Dismiss, id: nobody }) }
+    for at in 0u64..b.pending.len() {
+        for _ in 0u64..3u64 { out.push(Step.Deliver { at, ok: true }) }
+        out.push(Step.Deliver { at, ok: false })
+    }
+    out
+}
+
+fn take(mut c: Controller<AnyOrder, TestRecording>, step: Step) {
+    match step {
+        .Confirm { countdown } => {
+            c.backend.countdown_secs = countdown
+            c.dispatch(Event.SelectionConfirmed { id: c.backend.last, target: controller_target() })
+        }
+        .Send { event, id } => c.dispatch(match event {
+            .Hotkey => Event.Hotkey,
+            .CancelSelection => Event.SelectionCancelled { id },
+            .Stop => Event.StopRequested { id },
+            .Pause => Event.PauseRequested { id },
+            .Resume => Event.ResumeRequested { id },
+            .Esc => Event.CancelRequested { id },
+            .Dismiss => Event.Dismiss,
+            .CaptureLost => Event.CaptureFailed { id, message: "capture lost" },
+        }),
+        .Deliver { at, ok } => {
+            let answer = c.backend.pending.remove(at) catch { NotFound => return }
+            match answer {
+                .Countdown { id } => c.dispatch(Event.CountdownElapsed { id }),
+                .Limit { id } => c.dispatch(Event.StopRequested { id }),
+                .Start { id } => {
+                    if ok {
+                        c.backend.captures += 1u64
+                        let capture = c.backend.captures
+                        c.backend.live.push(capture)
+                        c.capture_ready(id, .Ok(TestRecording { id: capture }))
+                    } else {
+                        c.capture_ready(id, .Err("capture could not start"))
+                    }
+                }
+                .Finish { id, capture } => {
+                    c.backend.end(capture)
+                    c.dispatch(if ok { Event.Finished { id, path: "Grif.gif" } } else { Event.FinishFailed { id, message: "disk full" } })
+                }
+            }
+        }
+    }
+}
+
+/// What is wrong now, or "".
+fn disagreement(c: Controller<AnyOrder, TestRecording>) -> str {
+    let b = c.backend
+    let selecting: Option<SessionId> = match c.session.phase { .Selecting { id } => .Some(id), _ => .None }
+    let counting: Option<SessionId> = match c.session.phase { .Countdown { id, .. } => .Some(id), _ => .None }
+    let paused: Option<SessionId> = match c.session.phase { .Paused { id, .. } => .Some(id), _ => .None }
+    let recording: Option<SessionId> = match c.session.phase { .Recording { id, .. } | .Paused { id, .. } => .Some(id), _ => .None }
+    let finishing = match c.session.phase { .Finishing { .. } => true, _ => false }
+    let ended = match c.session.phase { .Done { .. } | .Error { .. } => true, _ => false }
+    if b.selector != selecting { return "selector" }
+    if b.countdown != counting { return "countdown" }
+    if b.paused != paused { return "paused" }
+    if b.indicator != recording { return "indicator" }
+    if c.recording_id() != recording { return "the controller holds the wrong capture" }
+    if b.result != ended { return "result window" }
+    // One dropped by the controller stays live for ever, as in the app.
+    if b.live.len() != (if recording.is_some() || finishing { 1u64 } else { 0u64 }) { return "a capture leaked or ended early" }
+    ""
+}
+
+test "windows and captures follow the session in any order" {
+    verify.property(seed: 7, trials: 2000) { mut t =>
+        let c = Controller.new(AnyOrder.new())
+        let wrong = ""
+        for _ in 0u64..30u64 {
+            let all = steps(c)
+            let next = all[t.pick(all.len())]
+            t.show("step", next)
+            take(mut c, next)
+            wrong = disagreement(c)
+            if wrong.len() > 0u64 { break }
+        }
+        t.show("wrong", wrong)
+        wrong.len() == 0u64
+    }
+}

@@ -1,0 +1,527 @@
+/// Grif's windows driven without a screen: real layout, hit testing, dragging and typing.
+namespace grif.ui_view_tests
+
+struct Bench {
+    scene: ui.Scene<grif.UiMsg>
+    shell: ui.Window
+    state: grif.UiState
+}
+
+/// Which window the bench draws comes with the state: Settings or About when open, else the result.
+fn draw_shown(s: grif.UiState, mut v: ui.View<grif.UiMsg>) {
+    grif.ui_draw(if s.settings_open { .Settings } else if s.about_open { .About } else { .Result }, s, mut v)
+}
+
+fn on(mut s: grif.UiState, move msg: grif.UiMsg, move cmds: ui.Cmds<grif.UiMsg>) -> ui.Cmds<grif.UiMsg> {
+    s.apply(move msg)
+    cmds
+}
+
+fn bench(move state: grif.UiState, size: (f32, f32)) -> Bench {
+    let scene = ui.Scene.open<grif.UiMsg>(256u64, size.0, size.1)
+    scene.prefer(.Instant)
+    let b = Bench { scene: move scene, shell: ui.Window.headless(.Dark), state: move state }
+    b.step()
+    b
+}
+
+fn Bench.step(mut b: Bench) {
+    let _ = b.scene.step_with(b.state, mut b.shell, ui.OutlineText {}, draw_shown)
+}
+
+/// `path` as in "root/panel/bar/copy".
+fn id_of(path: str) -> ui.Id {
+    let id: Option<ui.Id> = .None
+    for part in path.split("/") {
+        id = match id {
+            .None => .Some(ui.key(part)),
+            .Some(parent) => .Some(parent.child(part)),
+        }
+    }
+    id ?? ui.key("")
+}
+
+fn Bench.rect(b: Bench, path: str) -> Option<ui.Rect> { b.scene.rect_of(id_of(path)) }
+
+fn Bench.center(b: Bench, path: str) -> (f32, f32) {
+    let .Some(r) = b.rect(path) else {
+        assert path == "a control that exists"
+        return (0.0, 0.0)
+    }
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn Bench.input(mut b: Bench, ev: ui.Input) {
+    b.scene.input_with(mut b.state, ev, draw_shown, on)
+    b.step()
+}
+
+fn Bench.press(mut b: Bench, path: str) {
+    let (x, y) = b.center(path)
+    b.input(.Down { x, y })
+    b.input(.Up { x, y })
+}
+
+fn Bench.drag(mut b: Bench, path: str, dx: f32) {
+    let (x, y) = b.center(path)
+    b.input(.Down { x, y })
+    b.input(.Move { x: x + dx / 2.0, y })
+    b.input(.Move { x: x + dx, y })
+    b.input(.Up { x: x + dx, y })
+}
+
+/// Replaces the text of the field at `path`, which holds `old`.
+fn Bench.enter(mut b: Bench, path: str, old: str, text: str) {
+    let id = id_of("$path/field")
+    b.input(.Focus { id })
+    let done = b.scene.edit_field_with(mut b.state, id, ui.FieldChange {
+        operation: .Paste, text: text.clone(), selection: ui.FieldSelection { anchor: 0u64, caret: old.len() },
+    }, draw_shown, on)
+    assert done
+    b.step()
+}
+
+fn inside(r: ui.Rect, size: (f32, f32)) -> bool {
+    r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= size.0 + 0.01 && r.y + r.h <= size.1 + 0.01
+}
+
+fn saved(path: str) -> grif.UiState {
+    let s = fresh()
+    s.result.set(.Saved { path: path.clone() })
+    s
+}
+
+fn info(w: u32, h: u32, total_cs: u64, bytes: u64) -> grif.PreviewState {
+    .Ready { info: grif.GifInfo { width: w, height: h, frames: 10u32, total_cs, bytes } }
+}
+
+const BAR: str = "root/panel/bar"
+const EDITOR: str = "root/editor"
+
+test "buttons open the file and its folder, copy it, and close dismisses" {
+    let b = bench(saved("C:\\x\\grif.gif"), grif.RESULT_SIZE)
+    for key in ["open", "files", "reveal", "back", "copy", "close"] { b.press("$BAR/$key") }
+    let path = "C:\\x\\grif.gif"
+    assert b.state.result.copied
+    let expected: Vec<grif.UiRequest> = [
+        .Open { path: path.clone() }, .Reveal { path: path.clone() }, .CopyFile { path: path.clone() }, .Dismiss,
+    ]
+    assert b.state.outbox == expected
+}
+
+test "deleting needs a second click and a drag sends the file once" {
+    let b = bench(saved("sample.gif"), grif.RESULT_SIZE)
+    b.drag("root/stage", 20.0)
+    let first: Vec<grif.UiRequest> = [.Drag { path: "sample.gif" }]
+    assert b.state.outbox == first
+    // A small wobble during a click is not a drag.
+    b.drag("root/stage", 2.0)
+    for key in ["files", "delete", "back", "files", "delete", "confirm"] {
+        assert b.state.outbox.len() == 1u64
+        b.press("$BAR/$key")
+    }
+    assert b.state.outbox[1u64] == grif.UiRequest.Recycle { path: "sample.gif" }
+    assert b.state.result.panel is .Working
+}
+
+test "a size limit is checked and passed as an exact number of bytes" {
+    let s = saved("recording.gif")
+    s.result.size_limit = "NaN"
+    let b = bench(move s, grif.RESULT_SIZE)
+    b.press("$BAR/optimize")
+    b.press("$BAR/optimize-save")
+    assert b.state.outbox.is_empty()
+    b.enter("root/panel/limits/custom", "NaN", "1,25")
+    assert b.state.result.limit() == Option<u64>.Some(1_250_000u64)
+    let .Some(r) = b.rect("$BAR/optimize-save") else { assert false; return }
+    assert inside(r, grif.RESULT_SIZE)
+    b.press("$BAR/optimize-save")
+    assert b.state.outbox[0u64] == grif.UiRequest.Export { path: "recording.gif", job: .Optimize { max_bytes: 1_250_000u64 } }
+}
+
+test "size limits outside 0.001 to 4096 MB are refused" {
+    let f = grif.ResultForm.new()
+    let cases: Vec<(str, Option<u64>)> = [
+        ("5", .Some(5_000_000u64)), ("0.001", .Some(1_000u64)), ("4096", .Some(4_096_000_000u64)),
+        ("0.0009", .None), ("4096.1", .None), ("4097", .None), ("", .None), (".", .None), ("1.2.3", .None), ("-1", .None),
+        ("0.1234567", .Some(123_456u64)), ("99999999999999999999", .None),
+    ]
+    for case in cases {
+        f.size_limit = case.0.clone()
+        assert f.limit() == case.1
+    }
+}
+
+test "edit seeks the source and exports only the selected frame" {
+    let s = saved("input.gif")
+    s.result.can_repeat = true
+    s.result.preview = info(240u32, 100u32, 400u64, 1400u64)
+    let b = bench(move s, grif.RESULT_SIZE)
+    b.press("$BAR/edit")
+    assert b.state.outbox[0u64] == grif.UiRequest.Seek { at: .Some(0u64) }
+    b.press("$EDITOR/bar/back")
+    assert b.state.outbox[1u64] == grif.UiRequest.Seek { at: .None }
+    b.press("$BAR/edit")
+    b.press("$EDITOR/timeline/frame")
+    let at = b.state.outbox.len() - 1u64
+    assert b.state.outbox[at] == grif.UiRequest.Seek { at: .Some(200u64) }
+    b.press("$EDITOR/times/png")
+    assert b.state.result.panel is .Working
+    let last = b.state.outbox.len() - 1u64
+    assert b.state.outbox[last] == grif.UiRequest.Export { path: "input.gif", job: .Png { at: 200u64 } }
+}
+
+test "hints fit in the window, below their controls, and take no clicks" {
+    let s = saved("input.gif")
+    s.result.preview = info(240u32, 100u32, 400u64, 1400u64)
+    let b = bench(move s, grif.RESULT_SIZE)
+    b.press("$BAR/edit")
+    for (hint, control) in [(grif.EditHint.Png, "times/png"), (grif.EditHint.Idle, "idle/choice")] {
+        assert b.rect("root/stage/hint/chip") is .None
+        b.state.result.hint = .Some(hint)
+        b.scene.invalidate()
+        b.step()
+        let .Some(chip) = b.rect("root/stage/hint/chip") else { assert false; return }
+        let .Some(under) = b.rect("$EDITOR/$control") else { assert false; return }
+        assert inside(chip, grif.RESULT_SIZE)
+        assert chip.y >= under.y + under.h && chip.y <= under.y + under.h + 8.0
+        b.press("$EDITOR/bar/reset")
+        b.state.result.hint = .None
+        b.scene.invalidate()
+        b.step()
+    }
+    b.state.result.hint = .Some(.Idle)
+    b.scene.invalidate()
+    b.step()
+    b.press("$EDITOR/bar/back")
+    assert b.state.result.panel is .Main
+    assert b.rect("root/stage/hint/chip") is .None
+}
+
+test "the preview says it is loading, then shows the file facts" {
+    let b = bench(saved("C:\\x\\grif.gif"), grif.RESULT_SIZE)
+    assert b.rect("root/stage/caption") is .Some(_)
+    b.state.result.preview = info(480u32, 320u32, 578u64, 1_258_291u64)
+    b.scene.invalidate()
+    b.step()
+    assert b.rect("root/stage/caption") is .None
+    let .Some(facts) = b.rect("root/panel/facts/size") else { assert false; return }
+    let .Some(copy) = b.rect("$BAR/copy") else { assert false; return }
+    assert facts.y > grif.STAGE_H && copy.y > facts.y && inside(copy, grif.RESULT_SIZE)
+}
+
+test "an error offers no file actions" {
+    let s = fresh()
+    s.result.set(.Failed { message: "disk full" })
+    let b = bench(move s, grif.RESULT_SIZE_FAILED)
+    assert b.rect("$BAR/open") is .None && b.rect("root/stage") is .None
+    let .Some(r) = b.rect("$BAR/close") else { assert false; return }
+    assert inside(r, grif.RESULT_SIZE_FAILED)
+}
+
+test "renaming starts from the current name and refuses an empty one" {
+    let b = bench(saved("C:\\x\\demo.v2.gif"), grif.RESULT_SIZE)
+    b.press("$BAR/files")
+    b.press("$BAR/rename")
+    assert b.state.result.name == "demo.v2"
+    b.enter("root/panel/name", "demo.v2", " ")
+    b.press("$BAR/confirm")
+    assert b.state.result.panel is .Rename
+    b.enter("root/panel/name", " ", "final")
+    b.press("$BAR/confirm")
+    let last = b.state.outbox.len() - 1u64
+    assert b.state.outbox[last] == grif.UiRequest.Rename { path: "C:\\x\\demo.v2.gif", name: "final" }
+}
+
+fn editing(total: u64) -> Bench {
+    let s = saved("a.gif")
+    s.result.panel = .Edit
+    s.result.editor = grif.EditForm.new(total)
+    bench(move s, grif.RESULT_SIZE)
+}
+
+fn options_or_none(e: grif.EditForm) -> Option<grif.EditOptions> {
+    try { .Some(e.options()?) } catch { grif.FormError { .. } => .None }
+}
+
+test "precise edits keep source times and reset discards the draft" {
+    let b = editing(578u64)
+    b.enter("$EDITOR/times/start", "0.00", "1.23")
+    b.enter("$EDITOR/times/end", "5.78", "4,5")
+    assert b.state.result.editor.frame_time() == Option<u64>.Some(449u64)
+    b.press("$EDITOR/speed/choice/segment2")
+    b.press("$EDITOR/idle/choice/segment3")
+    b.press("$EDITOR/loop/choice/segment3")
+    b.enter("$EDITOR/loop/plays", "3", "12")
+    b.enter("$EDITOR/speed/freeze", "0.00", ".75")
+    assert options_or_none(b.state.result.editor) == Option<grif.EditOptions>.Some(grif.EditOptions {
+        start_cs: 123u64, end_cs: .Some(450u64), speed: .OneAndHalf, inactivity: .RemoveLong,
+        looping: .Plays { count: 12u16 }, freeze_cs: 75u64,
+    })
+    for key in ["times/png", "speed/freeze", "loop/plays", "idle/choice", "bar/save"] {
+        let .Some(r) = b.rect("$EDITOR/$key") else { assert false; return }
+        assert inside(r, grif.RESULT_SIZE)
+    }
+    b.press("$EDITOR/bar/reset")
+    assert options_or_none(b.state.result.editor) == Option<grif.EditOptions>.Some(grif.EditOptions {})
+    assert b.rect("$EDITOR/loop/plays") is .None
+    assert b.state.result.editor.frame_time() == Option<u64>.Some(0u64)
+}
+
+test "trim handles stop one tick apart and scrubbing covers the whole source" {
+    let b = editing(1000u64)
+    b.drag("$EDITOR/timeline/handles/in", 114.0)
+    assert b.state.result.editor.start == "2.50"
+    b.drag("$EDITOR/timeline/handles/out", -500.0)
+    assert b.state.result.editor.start == "2.50" && b.state.result.editor.end == "2.51"
+    assert b.state.result.editor.frame_time() == Option<u64>.Some(250u64)
+    b.press("$EDITOR/timeline/frame")
+    assert b.state.result.editor.frame_time() == Option<u64>.Some(500u64)
+    b.input(.Key { key: .End })
+    assert b.state.result.editor.frame_time() == Option<u64>.Some(999u64)
+    b.input(.Key { key: .Left })
+    assert b.state.result.editor.frame_time() == Option<u64>.Some(998u64)
+}
+
+test "GIF and PNG drafts are checked on their own" {
+    let b = editing(100u64)
+    b.enter("$EDITOR/times/frame", "0.00", "1.00")
+    assert b.state.result.editor.frame_time() is .None && options_or_none(b.state.result.editor) is .Some(_)
+    b.enter("$EDITOR/times/frame", "1.00", ".99")
+    b.enter("$EDITOR/times/start", "0.00", "1.00")
+    assert options_or_none(b.state.result.editor) is .None
+    assert b.state.result.editor.frame_time() == Option<u64>.Some(99u64)
+    b.enter("$EDITOR/times/start", "1.00", "0.001")
+    assert options_or_none(b.state.result.editor) is .None
+    b.enter("$EDITOR/times/start", "0.001", "0.01")
+    b.press("$EDITOR/loop/choice/segment3")
+    b.enter("$EDITOR/loop/plays", "3", "65536")
+    assert options_or_none(b.state.result.editor) is .None
+    b.press("$EDITOR/loop/choice/segment1")
+    let .Some(opt) = options_or_none(b.state.result.editor) else { assert false; return }
+    assert opt.looping is .Infinite
+}
+
+fn fresh() -> grif.UiState {
+    grif.UiState.new(true, grif.AppFacts {
+        version: "0.6.1", build: "Grif 0.6.1", config: "C:\\Users\\you\\AppData\\Roaming\\Grif\\config.json",
+    }, grif.Settings { output_dir: "C:\\Users\\you\\Videos\\Grif" })
+}
+
+// ---- Settings ----------------------------------------------------------------------------
+
+fn settings_bench() -> Bench {
+    let s = fresh()
+    s.settings_open = true
+    bench(move s, grif.SETTINGS_SIZE)
+}
+
+/// The settings of the last save asked for, and how many there were.
+fn saves(b: Bench) -> (Option<grif.Settings>, u64) {
+    let last: Option<grif.Settings> = .None
+    let n = 0u64
+    for request in b.state.outbox {
+        if request is .SaveSettings { settings } {
+            last = .Some(settings.clone())
+            n += 1u64
+        }
+    }
+    (last, n)
+}
+
+fn tab(mut b: Bench, index: u64) { b.press("root/tabs/choice/segment$index") }
+
+test "every settings row fits in the window" {
+    let b = settings_bench()
+    let shown: Vec<(u64, str)> = [
+        (0u64, "root/recording/card/row-shortcut"), (0u64, "root/recording/card/row-countdown"),
+        (1u64, "root/files/card/row-after-save/after-save"), (1u64, "root/files/card/row-output-folder/folder/change"),
+        (1u64, "root/system/card/row-autostart/autostart"), (1u64, "root/system/card/row-updates"),
+        (2u64, "root/effects/card/row-halo"), (2u64, "root/effects/card/row-zoom/zoom"),
+        (3u64, "root/profiles/card/profile-new/form/save"),
+    ]
+    for item in shown {
+        tab(mut b, item.0)
+        let .Some(r) = b.rect(item.1) else { assert item.1 == "a control that exists"; return }
+        assert inside(r, grif.SETTINGS_SIZE)
+    }
+}
+
+test "profiles restore capture and demo choices without changing the file policy" {
+    let b = settings_bench()
+    b.press("root/recording/card/row-countdown/countdown/segment2")
+    tab(mut b, 2u64)
+    b.press("root/effects/card/row-chords/chords")
+    b.press("root/effects/card/row-zoom/zoom")
+    tab(mut b, 3u64)
+    b.enter("root/profiles/card/profile-new/form/name", "", "Instruction")
+    b.press("root/profiles/card/profile-new/form/save")
+    tab(mut b, 0u64)
+    b.press("root/recording/card/row-countdown/countdown/segment0")
+    tab(mut b, 1u64)
+    b.press("root/files/card/row-after-save/after-save/segment2")
+    tab(mut b, 2u64)
+    b.press("root/effects/card/row-zoom/zoom")
+    assert !b.state.settings.settings.demo.zoom
+    tab(mut b, 3u64)
+    b.press("root/profiles/card/profile-0/actions/apply")
+    let (applied, _) = saves(b)
+    let .Some(s) = applied else { assert false; return }
+    assert s.countdown_secs == 5u32 && s.after_save is .CopyOnly
+    assert s.demo.zoom && s.demo.shortcuts && !s.demo.clicks
+    b.press("root/profiles/card/profile-0/actions/remove")
+    let (cleared, _) = saves(b)
+    let .Some(after) = cleared else { assert false; return }
+    assert after.profiles.is_empty()
+}
+
+test "settings choices are saved at once" {
+    let b = settings_bench()
+    b.press("root/recording/card/row-fps/fps/segment3")
+    b.press("root/recording/card/row-cursor/cursor")
+    b.press("root/recording/card/row-max/max/segment2")
+    tab(mut b, 1u64)
+    assert b.state.settings.settings.check_for_updates
+    b.press("root/system/card/row-updates/updates")
+    let (last, n) = saves(b)
+    let .Some(s) = last else { assert false; return }
+    assert s.fps == 30u32 && !s.cursor && s.max_duration_secs == 120u32 && !s.check_for_updates && n == 4u64
+}
+
+test "changing the folder saves it once; cancelling or the same folder saves nothing" {
+    let b = settings_bench()
+    tab(mut b, 1u64)
+    b.press("root/files/card/row-output-folder/folder/change")
+    assert b.state.outbox[0u64] == grif.UiRequest.ChooseFolder { from: "C:\\Users\\you\\Videos\\Grif" }
+    for picked in [Option<str>.Some("D:\\Clips"), Option<str>.None, Option<str>.Some("D:\\Clips")] {
+        b.state.settings.folder_chosen(picked, mut b.state.outbox)
+    }
+    let (last, n) = saves(b)
+    let .Some(s) = last else { assert false; return }
+    assert s.output_dir == "D:\\Clips" && n == 1u64
+}
+
+test "start with Windows only changes when Windows agrees" {
+    let b = settings_bench()
+    tab(mut b, 1u64)
+    b.press("root/system/card/row-autostart/autostart")
+    assert b.state.outbox[0u64] == grif.UiRequest.SetAutostart { on: true }
+    b.state.settings.autostart_set(true, .Some("access denied"))
+    assert !b.state.settings.start_with_windows && b.state.settings.autostart_error == Option<str>.Some("access denied")
+    b.state.settings.autostart_set(true, .None)
+    assert b.state.settings.start_with_windows && b.state.settings.autostart_error is .None
+    let (_, n) = saves(b)
+    assert n == 0u64
+}
+
+const CTRL: u32 = 2u32
+const SHIFT: u32 = 4u32
+
+test "a recorded shortcut is saved after the app registered it" {
+    let b = settings_bench()
+    b.press("root/recording/card/row-shortcut/shortcut/recorder")
+    assert b.state.settings.is_recording()
+    b.state.settings.key(CTRL, 0u32, mut b.state.outbox)
+    // F9, without and then with modifiers.
+    b.state.settings.key(CTRL | SHIFT, 0x43u32, mut b.state.outbox)
+    let last = b.state.outbox.len() - 1u64
+    assert b.state.outbox[last] == grif.UiRequest.TryShortcut { text: "ctrl+shift+f9" }
+    b.state.settings.shortcut_tried("ctrl+shift+f9", .Some(.Conflict), mut b.state.outbox)
+    assert b.state.settings.settings.shortcut == "ctrl+alt+g"
+    assert b.state.settings.recorder is .Recording { why, .. } && why == "Ctrl+Shift+F9 is already in use."
+    b.state.settings.shortcut_tried("ctrl+shift+f9", .None, mut b.state.outbox)
+    let (saved, n) = saves(b)
+    let .Some(s) = saved else { assert false; return }
+    assert s.shortcut == "ctrl+shift+f9" && n == 1u64 && !b.state.settings.is_recording()
+}
+
+test "the recorder refuses bare keys, cancels on Esc and clears on Backspace" {
+    let b = settings_bench()
+    b.state.settings.apply(.RecordShortcut, mut b.state.outbox)
+    b.state.settings.key(0u32, 0x1eu32, mut b.state.outbox)
+    assert b.state.settings.recorder is .Recording { why, .. } && why == "Add Ctrl, Alt or Super."
+    b.state.settings.key(CTRL, 0x7eu32, mut b.state.outbox)
+    assert b.state.settings.recorder is .Recording { why, .. } && why == "That key can't be part of a shortcut."
+    b.state.settings.key(0u32, 0x01u32, mut b.state.outbox)
+    assert !b.state.settings.is_recording()
+    b.state.settings.apply(.RecordShortcut, mut b.state.outbox)
+    b.state.settings.key(0u32, 0x0eu32, mut b.state.outbox)
+    let last = b.state.outbox.len() - 1u64
+    assert b.state.outbox[last] == grif.UiRequest.TryShortcut { text: "" }
+}
+
+// ---- About -------------------------------------------------------------------------------
+
+fn about_bench(update: Option<grif.Release>) -> Bench {
+    let s = fresh()
+    s.about_open = true
+    if update is .Some(r) { s.about.set_update(r) }
+    bench(move s, grif.ABOUT_SIZE)
+}
+
+fn offered() -> grif.Release {
+    grif.Release {
+        version: semver.Version { major: 0u64, minor: 7u64, patch: 1u64 },
+        installer: "Grif-0.7.1-windows-x64-setup.exe", size: 9_646_184u64, sha256: "", notes: "App icon",
+    }
+}
+
+test "About shows the version, shortcut, paths, updates and actions inside the window" {
+    let b = about_bench(.None)
+    for path in [
+        "root/header/name/version", "root/application/card/shortcut", "root/application/card/config",
+        "root/application/card/output", "root/application/card/updates", "root/legal/license",
+        "root/actions/check", "root/actions/copy", "root/actions/close",
+    ] {
+        let .Some(r) = b.rect(path) else { assert path == "a control that exists"; return }
+        assert inside(r, grif.ABOUT_SIZE)
+    }
+    let .Some(card) = b.rect("root/application/card") else { assert false; return }
+    let .Some(license) = b.rect("root/legal/license") else { assert false; return }
+    let .Some(copy) = b.rect("root/actions/copy") else { assert false; return }
+    assert card.y + card.h <= license.y && license.y + license.h <= copy.y
+}
+
+test "copying writes the version details" {
+    let b = about_bench(.None)
+    b.press("root/actions/copy")
+    assert b.state.about.copied
+    assert b.state.outbox[0u64] is .CopyText { text }
+        && text == "Grif 0.6.1\nShortcut: Ctrl+Alt+G\nConfiguration: C:\\Users\\you\\AppData\\Roaming\\Grif\\config.json\nGIF folder: C:\\Users\\you\\Videos\\Grif\nUpdates: Not checked yet"
+}
+
+test "an offer shows its version and runs the actions; Esc closes" {
+    let b = about_bench(.Some(offered()))
+    assert b.state.about.status_text() == "0.7.1 available · App icon"
+    b.press("root/actions/check")
+    b.press("root/actions/install")
+    b.state.about.status = .Verifying
+    b.scene.invalidate()
+    b.step()
+    b.press("root/actions/install")
+    b.input(.Key { key: .Escape })
+    let expected: Vec<grif.UiRequest> = [.CheckUpdates, .InstallUpdate, .CloseAbout]
+    assert b.state.outbox == expected
+}
+
+test "Enter closes About unless a button has the keyboard" {
+    let b = about_bench(.None)
+    b.input(.Key { key: .Enter })
+    let closes: Vec<grif.UiRequest> = [.CloseAbout]
+    assert b.state.outbox == closes
+    b.input(.Focus { id: id_of("root/actions/copy") })
+    b.input(.Key { key: .Enter })
+    assert b.state.outbox.len() == 2u64 && b.state.outbox[1u64] is .CopyText { .. }
+}
+
+test "the update status follows the install steps" {
+    let a = fresh().about
+    a.status = .Downloading { done: 4_404_019u64, total: 9_646_184u64 }
+    assert a.status_text() == "Downloading 4.40 MB of 9.65 MB" && a.busy()
+    a.status = .Installing
+    assert a.status_text() == "Installing; Grif reopens in a moment."
+    a.set_outcome(.Done { label: "0.7.1", notes: "App icon" })
+    assert a.status_text() == "Updated to 0.7.1 · App icon" && !a.busy()
+    a.set_outcome(.Failed { label: "0.7.1", log: "C:\\x.log" })
+    assert a.status_text() == "Update to 0.7.1 failed; see C:\\x.log"
+}

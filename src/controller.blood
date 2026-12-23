@@ -1,0 +1,339 @@
+/// Session controller: runs events through the `Session` state machine and executes the
+/// effects through a `Backend`, keeping the active recording keyed by its `SessionId`.
+///
+/// Independent of the windows and of Windows: the app's backend opens windows and starts real captures,
+/// tests use a fake one. The backend's asynchronous work (capture start, finalization, the
+/// duration limit) comes back later as calls to `Controller.capture_ready` and
+/// `Controller.dispatch`, in any order.
+namespace grif
+
+/// What the controller asks of the outside world. Nothing here may block the UI thread.
+pub trait Backend<R> {
+    /// Shows the selector for session `id`; `false` when it cannot (no monitor under the pointer).
+    fn open_selector(mut b: Self, id: SessionId) -> bool;
+    fn close_selector(mut b: Self);
+    fn countdown_secs(b: Self) -> u32;
+    /// Shows a cancellable countdown and schedules CountdownElapsed for this session.
+    fn show_countdown(mut b: Self, id: SessionId, target: Target, seconds: u32);
+    /// Starts capturing off the UI thread; the result comes back through `capture_ready`.
+    fn start_capture(mut b: Self, id: SessionId, target: Target);
+    /// Shows the indicator and watches the recording's active duration for automatic Stop.
+    fn show_indicator(mut b: Self, id: SessionId, target: Target, recording: R);
+    fn set_paused(mut b: Self, recording: R, paused: bool);
+    /// Hides the indicator and disarms Esc.
+    fn hide_indicator(mut b: Self);
+    /// Finalizes the GIF off the UI thread; the response is `Finished` or `FinishFailed`.
+    fn finish(mut b: Self, id: SessionId, move recording: R);
+    /// Cancels the capture and deletes its temporary file off the UI thread.
+    fn discard(mut b: Self, id: SessionId, move recording: R);
+    fn show_saved(mut b: Self, path: str);
+    fn show_error(mut b: Self, message: str);
+    fn hide_result(mut b: Self);
+}
+
+pub struct Controller<B: Backend<R> + Discard, R: std.Storable + Discard> {
+    pub session: Session
+    priv recording: Option<(SessionId, R)>
+    pub backend: B
+    /// Events raised while executing effects, handled in order after the current one.
+    priv queue: std.VecDeque<Event>
+    priv dispatching: bool
+}
+
+/// Builds a controller for `backend`.
+pub fn Controller.new<B: Backend<R>, R: std.Storable>(move backend: B) -> Controller<B, R> {
+    Controller {
+        session: Session.new(),
+        recording: .None,
+        backend,
+        queue: std.VecDeque.new<Event>(),
+        dispatching: false,
+    }
+}
+
+/// The session whose capture the controller holds, if any.
+pub fn Controller.recording_id<B: Backend<R>, R: std.Storable>(c: Controller<B, R>) -> Option<SessionId> {
+    if c.recording is .Some(pair) {
+        .Some(pair.0)
+    } else {
+        .None
+    }
+}
+
+/// Queues an event and drains the queue in order.
+pub fn Controller.dispatch<B: Backend<R>, R: std.Storable>(mut c: Controller<B, R>, event: Event) {
+    c.queue.push_back(event.clone())
+    if c.dispatching { return }
+    c.dispatching = true
+    while !c.queue.is_empty() {
+        let next = c.queue.pop_front()
+        match next {
+            .Some(next_event) => {
+                let seconds = c.backend.countdown_secs()
+                let effects = c.session.step_with_countdown(next_event, seconds)
+                for effect in effects {
+                    c.apply(effect)
+                }
+            }
+            .None => {}
+        }
+    }
+    c.dispatching = false
+}
+
+/// A capture started by `Backend.start_capture` finished starting.
+///
+/// Captures start off the UI thread and may finish in any order: one whose session is no
+/// longer waiting for it (cancelled, or replaced by a newer session) is discarded, and never
+/// takes the place of the capture the current session holds.
+pub fn Controller.capture_ready<B: Backend<R>, R: std.Storable>(
+    mut c: Controller<B, R>,
+    id: SessionId,
+    move result: Result<R, str>,
+) {
+    match result {
+        .Ok(recording) => {
+            let awaited = match c.session.phase {
+                .Starting { id: cur, .. } => cur == id,
+                _ => false,
+            }
+            if !awaited {
+                c.backend.discard(id, move recording)
+                return
+            }
+            c.recording = .Some((id, recording))
+            c.dispatch(Event.CaptureStarted { id })
+        }
+        .Err(message) => c.dispatch(Event.CaptureFailed { id, message })
+    }
+}
+
+priv fn Controller.take_recording<B: Backend<R>, R: std.Storable>(
+    mut c: Controller<B, R>,
+    id: SessionId,
+) -> Option<R> {
+    let taken = std.mem.take(mut c.recording)
+    match taken {
+        .Some(pair) => {
+            let (rid, rec) = pair
+            if rid == id {
+                .Some(rec)
+            } else {
+                c.recording = .Some((rid, rec))
+                .None
+            }
+        }
+        .None => .None,
+    }
+}
+
+priv fn Controller.apply<B: Backend<R>, R: std.Storable>(mut c: Controller<B, R>, effect: Effect) {
+    match effect {
+        .OpenSelector { id } => {
+            if !c.backend.open_selector(id) {
+                c.queue.push_back(Event.SelectionCancelled { id })
+            }
+        }
+        .CloseSelector => c.backend.close_selector(),
+        .ShowCountdown { id, target, seconds } => c.backend.show_countdown(id, target, seconds),
+        .StartCapture { id, target } => c.backend.start_capture(id, target),
+        .ShowIndicator { id, target } => {
+            match c.recording {
+                .Some((rid, rec)) => {
+                    if rid == id {
+                        c.backend.show_indicator(id, target, rec)
+                    }
+                }
+                .None => {}
+            }
+        }
+        .SetPaused { id, paused } => {
+            match c.recording {
+                .Some((rid, rec)) => {
+                    if rid == id {
+                        c.backend.set_paused(rec, paused)
+                    }
+                }
+                .None => {}
+            }
+        }
+        .HideIndicator => c.backend.hide_indicator(),
+        .StopCapture { id } => {
+            match c.take_recording(id) {
+                .Some(rec) => c.backend.finish(id, move rec),
+                .None => c.queue.push_back(Event.FinishFailed {
+                    id,
+                    message: "recording was not active",
+                }),
+            }
+        }
+        .CancelCapture { id } => {
+            match c.take_recording(id) {
+                .Some(rec) => c.backend.discard(id, move rec),
+                .None => {}
+            }
+        }
+        .ShowResult { path } => c.backend.show_saved(path),
+        .ShowError { message } => c.backend.show_error(message),
+        .HideResult => c.backend.hide_result(),
+    }
+}
+
+/// Recording handle used by the controller tests: a plain id, so tests can observe which
+/// session was finished or discarded without shared mutable state.
+@derive(Copy, Eq, std.Show)
+struct TestRecording {
+    id: u64
+}
+
+@derive(std.Show)
+struct FakeBackend {
+    started: Vec<u64>
+    countdown: u32
+    paused: Vec<(u64, bool)>
+    finished: Vec<u64>
+    discarded: Vec<u64>
+}
+
+fn FakeBackend.new() -> FakeBackend {
+    FakeBackend {
+        started: [],
+        countdown: 0u32,
+        paused: [],
+        finished: [],
+        discarded: [],
+    }
+}
+
+fn FakeBackend.with_countdown(countdown: u32) -> FakeBackend {
+    FakeBackend {
+        started: [],
+        countdown,
+        paused: [],
+        finished: [],
+        discarded: [],
+    }
+}
+
+fn FakeBackend.rec(b: FakeBackend, id: SessionId) -> TestRecording {
+    TestRecording { id: id.value }
+}
+
+impl Backend<TestRecording> for FakeBackend {
+    fn open_selector(mut b: Self, id: SessionId) -> bool { true }
+    fn close_selector(mut b: Self) {}
+    fn countdown_secs(b: Self) -> u32 { b.countdown }
+    fn show_countdown(mut b: Self, id: SessionId, target: Target, seconds: u32) {}
+    fn start_capture(mut b: Self, id: SessionId, target: Target) {
+        b.started.push(id.value)
+    }
+    fn show_indicator(mut b: Self, id: SessionId, target: Target, recording: TestRecording) {}
+    fn set_paused(mut b: Self, recording: TestRecording, paused: bool) {
+        b.paused.push((recording.id, paused))
+    }
+    fn hide_indicator(mut b: Self) {}
+    fn finish(mut b: Self, id: SessionId, move recording: TestRecording) {
+        b.finished.push(id.value)
+    }
+    fn discard(mut b: Self, id: SessionId, move recording: TestRecording) {
+        b.discarded.push(id.value)
+    }
+    fn show_saved(mut b: Self, path: str) {}
+    fn show_error(mut b: Self, message: str) {}
+    fn hide_result(mut b: Self) {}
+}
+
+fn controller_target() -> Target {
+    Target {
+        hmonitor: 1i64,
+        monitor: MonitorGeometry { origin: (0, 0), size: (1920, 1080), scale: 1.0 },
+        rect: MonitorRect { x: 0, y: 0, w: 100, h: 100 },
+    }
+}
+
+priv fn select(mut c: Controller<FakeBackend, TestRecording>) -> SessionId {
+    c.dispatch(Event.Hotkey)
+    let id = c.session.current_id() ?? SessionId { value: 0u64 }
+    c.dispatch(Event.SelectionConfirmed { id, target: controller_target() })
+    id
+}
+
+test "cancelled or duplicate countdowns cannot start a capture" {
+    for countdown in [3u32, 5u32] {
+        let c = Controller.new(FakeBackend.with_countdown(countdown))
+        let old = select(mut c)
+        c.dispatch(Event.CancelRequested { id: old })
+        let id = select(mut c)
+        assert old != id
+        c.dispatch(Event.CountdownElapsed { id: old })
+        assert c.backend.started.is_empty()
+        assert match c.session.phase { .Countdown { .. } => true, _ => false }
+        c.dispatch(Event.CountdownElapsed { id })
+        c.dispatch(Event.CountdownElapsed { id })
+        assert c.backend.started == [id.value]
+    }
+}
+
+test "pause retains the capture until save or discard" {
+    for idx in 0u64..3u64 {
+        let c = Controller.new(FakeBackend.new())
+        let id = select(mut c)
+        let rec = c.backend.rec(id)
+        c.capture_ready(id, .Ok(move rec))
+        c.dispatch(Event.PauseRequested { id })
+        c.dispatch(Event.PauseRequested { id })
+        c.dispatch(Event.ResumeRequested { id: SessionId { value: 9u64 } })
+        assert match c.session.phase { .Paused { .. } => true, _ => false }
+        c.dispatch(Event.ResumeRequested { id })
+        c.dispatch(Event.PauseRequested { id })
+        assert c.backend.paused == [(id.value, true), (id.value, false), (id.value, true)]
+        assert c.recording_id() == .Some(id)
+        let discard = idx == 2u64
+        let action = if idx == 0u64 {
+            Event.Hotkey
+        } else if idx == 1u64 {
+            Event.StopRequested { id }
+        } else {
+            Event.CancelRequested { id }
+        }
+        c.dispatch(action)
+        assert c.recording_id().is_none()
+        if discard {
+            assert c.backend.discarded == [id.value]
+            assert c.backend.finished.is_empty()
+        } else {
+            assert c.backend.discarded.is_empty()
+            assert c.backend.finished == [id.value]
+        }
+    }
+}
+
+test "a capture from an abandoned session does not replace the active one" {
+    let c = Controller.new(FakeBackend.new())
+    // Session 1 is abandoned (shortcut) before its capture finished starting.
+    let old = select(mut c)
+    c.dispatch(Event.Hotkey)
+    // Session 2 starts and records.
+    let new = select(mut c)
+    let rec = c.backend.rec(new)
+    c.capture_ready(new, .Ok(move rec))
+    assert c.recording_id() == .Some(new)
+    // Only now does session 1's capture finish starting.
+    let old_rec = c.backend.rec(old)
+    c.capture_ready(old, .Ok(move old_rec))
+    assert c.backend.discarded == [old.value]
+    assert c.recording_id() == .Some(new)
+    c.dispatch(Event.StopRequested { id: new })
+    assert c.backend.finished == [new.value]
+}
+
+test "a full session finishes its recording" {
+    let c = Controller.new(FakeBackend.new())
+    let id = select(mut c)
+    assert c.backend.started == [id.value]
+    let rec = c.backend.rec(id)
+    c.capture_ready(id, .Ok(move rec))
+    c.dispatch(Event.Hotkey)
+    assert c.backend.finished == [id.value]
+    assert c.recording_id().is_none()
+}

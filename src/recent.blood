@@ -1,0 +1,132 @@
+//! A short local history of files Grif actually published. Never index the user's folder.
+namespace grif
+
+pub const RECENT_LIMIT: u64 = 5u64
+
+/// The last few published GIFs, persisted next to the settings file.
+pub struct Recent {
+    priv file: str
+    priv paths: Vec<str>
+}
+
+priv fn recent_host_with_extension(p: str, ext: str) -> str {
+    return std.path.with_extension_in(std.path.host_flavor(), p, ext) ?? p
+}
+
+priv fn is_gif_path(p: str) -> bool {
+    match std.path.extension_view_in(std.path.host_flavor(), p) {
+        .Some(ext) => ascii_eq_ignore_case(ext, "gif"),
+        .None => false,
+    }
+}
+
+priv fn is_regular_file(p: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.lstat(p)?;
+        st.kind is std.sys.FileKind.File
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Loads the persisted history, keeping only absolute `.gif` files that still exist.
+pub fn Recent.load(config: str) -> Recent needs { std.sys.Fs } {
+    let file = recent_host_with_extension(config, "recent.json")
+    let paths: Vec<str> = Vec.new()
+    let data: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read(file)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(bytes) = data else { return Recent { file, paths } }
+    let parsed: Result<Vec<str>, std.json.Bad> = try {
+        .Ok(std.json.decode_bytes<Vec<str>>(bytes)?)
+    } catch { err => .Err(err) }
+    let .Ok(saved) = parsed else { return Recent { file, paths } }
+    for path in move saved {
+        if std.path.is_abs_in(std.path.host_flavor(), path)
+            && is_gif_path(path)
+            && !paths.contains(path)
+            && is_regular_file(path) {
+            paths.push(move path)
+            if paths.len() == RECENT_LIMIT { break }
+        }
+    }
+    Recent { file, paths }
+}
+
+/// The remembered paths, most recent first.
+pub fn Recent.paths(r: Recent) -> [str] {
+    r.paths.view_of()
+}
+
+/// Forgets `old` (and any duplicate of `new`), then puts `new` first. With both `None`, clears.
+pub fn Recent.update(mut r: Recent, old: Option<str>, new: Option<str>) -> () needs { std.sys.Fs, WinSys } {
+    let kept: Vec<str> = Vec.new()
+    for i in 0..r.paths.len() {
+        let p = r.paths[i]
+        let is_old = match old { .Some(o) => p == o, .None => false }
+        let is_new = match new { .Some(n) => p == n, .None => false }
+        if !is_old && !is_new { kept.push(r.paths[i].clone()) }
+    }
+    match new {
+        .Some(path) => {
+            let next: Vec<str> = Vec.new()
+            next.push(path.clone())
+            for p in move kept {
+                next.push(move p)
+            }
+            if next.len() > RECENT_LIMIT { next.truncate(RECENT_LIMIT) }
+            r.paths = next
+        }
+        .None => {
+            if old is .None {
+                kept.clear()
+            }
+            r.paths = kept
+        }
+    }
+    let saved = try {
+        r.save()?;
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !saved {
+        WinSys.log("Could not save recent recordings")
+    }
+}
+
+priv fn Recent.save(r: Recent) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = std.json.encode<Vec<str>>(r.paths)
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes.push_str(raw)
+    std.sys.Fs.write_atomic(r.file, std.bytes.Bytes.into_vec(move bytes))?
+}
+
+test "stale files disappear and clearing history keeps the recordings" {
+    provide { std.sys.Host, WinSys } {
+        let dir = std.r#test.TempDir.with_prefix("grif-recent")?
+        defer dir.close_quiet()
+        let cfg = dir.join("config.json")?
+        let recent = Recent.load(cfg)
+        let files: Vec<str> = Vec.new()
+        for i in 0..7u64 {
+            let path = dir.join("${i}.gif")?
+            std.sys.write_text(path, "")?
+            files.push(move path)
+            recent.update(.None, .Some(files[files.len() - 1u64].clone()))
+        }
+        let _ = try std.sys.Fs.remove(files[5u64]);
+        let reloaded = Recent.load(cfg)
+        let want: Vec<str> = []
+        want.push(files[6u64].clone())
+        want.push(files[4u64].clone())
+        want.push(files[3u64].clone())
+        want.push(files[2u64].clone())
+        assert reloaded.paths() == want.view_of()
+        reloaded.update(.None, .None)
+        assert Recent.load(cfg).paths().len() == 0u64
+        assert is_regular_file(files[6u64])
+    }
+}

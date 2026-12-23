@@ -1,0 +1,232 @@
+//! Recording indicator: a red frame around the recorded area and a small bar with the clock and
+//! the controls. Neither appears in the recording or takes the keyboard focus.
+namespace grif
+
+/// Size of the bar, frame thickness and distance between both, in points.
+const BAR_W: i32 = 270i32
+const BAR_H: i32 = 40i32
+const FRAME_WIDTH: i32 = 2i32
+const BAR_GAP: i32 = 8i32
+
+/// Where both windows sit, in pixels of the monitor.
+@derive(Copy, Eq, std.Show)
+pub struct IndicatorLayout {
+    pub frame: PxRect
+    pub bar: PxRect
+}
+
+/// The frame surrounds the selection, inside the monitor. The bar goes below the selection, or
+/// above, or inside its top edge when neither fits.
+pub fn indicator_layout(target: Target) -> IndicatorLayout {
+    let m = target.monitor
+    let (screen_w, screen_h) = (m.size.0.to_i32(), m.size.1.to_i32())
+    let r = target.rect.px()
+    let line = points(FRAME_WIDTH, m.scale)
+    let left = std.num.max<i32>(r.x - line, 0i32)
+    let top = std.num.max<i32>(r.y - line, 0i32)
+    let right = std.num.min<i32>(r.right() + line, screen_w)
+    let bottom = std.num.min<i32>(r.bottom() + line, screen_h)
+    let (w, h, gap) = (points(BAR_W, m.scale), points(BAR_H, m.scale), points(BAR_GAP, m.scale))
+    let x = std.num.clamp<i32>(r.right() - w, 0i32, std.num.max<i32>(screen_w - w, 0i32))
+    let y = if r.bottom() + gap + h <= screen_h {
+        r.bottom() + gap
+    } else if r.y - gap - h >= 0i32 {
+        r.y - gap - h
+    } else {
+        std.num.min<i32>(r.y + gap, screen_h - h)
+    }
+    IndicatorLayout { frame: PxRect.new(left, top, right - left, bottom - top), bar: PxRect.new(x, y, w, h) }
+}
+
+/// What the bar shows.
+@derive(Copy, Eq, std.Show)
+pub enum IndicatorState {
+    Countdown { seconds: u64 }
+    Recording { seconds: u64, paused: bool, bytes: u64, replay_secs: Option<u32> }
+}
+
+@derive(Copy, Eq, std.Show)
+pub enum IndicatorButton {
+    Cancel
+    Pause
+    Resume
+    Stop
+}
+
+/// "812 KB", "1.25 MB".
+pub fn human_bytes(bytes: u64) -> str {
+    if bytes < 1_000_000u64 { return "${(bytes + 999u64) / 1000u64} KB" }
+    let hundredths = (bytes + 5_000u64) / 10_000u64
+    let rest = hundredths % 100u64
+    "${hundredths / 100u64}.${if rest < 10u64 { "0" } else { "" }}$rest MB"
+}
+
+priv fn two_digits(n: u64) -> str {
+    if n < 10u64 { "0$n" } else { "$n" }
+}
+
+priv fn text_line(x: i32, y: i32, h: i32, scale: f64) -> PxRect {
+    PxRect.new(points(x, scale), points(y, scale), points(150i32, scale), points(h, scale))
+}
+
+priv fn button_box(x: i32, scale: f64) -> PxRect {
+    PxRect.new(points(x, scale), points(5i32, scale), points(70i32, scale), points(30i32, scale))
+}
+
+/// The buttons in the bar. Stop and Cancel share one place; so do Pause and Resume.
+pub fn indicator_buttons(state: IndicatorState, scale: f64) -> Vec<(PxRect, IndicatorButton)> {
+    let last = button_box(190i32, scale)
+    match state {
+        .Countdown { .. } => [(last, IndicatorButton.Cancel)],
+        .Recording { paused, .. } => [
+            (button_box(112i32, scale), if paused { IndicatorButton.Resume } else { IndicatorButton.Pause }),
+            (last, IndicatorButton.Stop),
+        ],
+    }
+}
+
+pub fn indicator_button_at(state: IndicatorState, scale: f64, p: (i32, i32)) -> Option<IndicatorButton> {
+    for (rect, button) in indicator_buttons(state, scale) {
+        if rect.contains(p) { return .Some(button) }
+    }
+    .None
+}
+
+/// The event a button sends for its session.
+pub fn IndicatorButton.event(b: IndicatorButton, id: SessionId) -> Event {
+    match b {
+        .Cancel => Event.CancelRequested { id },
+        .Pause => Event.PauseRequested { id },
+        .Resume => Event.ResumeRequested { id },
+        .Stop => Event.StopRequested { id },
+    }
+}
+
+/// The frame window's drawing; everything inside the line stays transparent.
+pub fn frame_drawing(layout: IndicatorLayout, scale: f64) -> Drawing {
+    let rect = PxRect.new(0i32, 0i32, layout.frame.w, layout.frame.h)
+    Drawing { shapes: [Shape.Border { rect, width: points(FRAME_WIDTH, scale), color: RED }] }
+}
+
+/// The controls window's drawing.
+pub fn bar_drawing(state: IndicatorState, scale: f64, hover: Option<IndicatorButton>) -> Drawing {
+    let d = Drawing.new()
+    d.fill(PxRect.new(0i32, 0i32, points(BAR_W, scale), points(BAR_H, scale)), points(12i32, scale), faded(BLACK, 86u32))
+    let (text_x, title, hint) = match state {
+        .Countdown { seconds } => (10i32, "Recording in ${std.num.max<u64>(seconds, 1u64)}…", "Esc cancels"),
+        .Recording { seconds, paused, bytes, replay_secs } => {
+            let dot = PxRect.new(points(10i32, scale), points(15i32, scale), points(10i32, scale), points(10i32, scale))
+            d.fill(dot, points(5i32, scale), if paused { faded(WHITE, 65u32) } else { RED })
+            // A replay shows how much of its window is filled.
+            let shown = match replay_secs {
+                .Some(n) => std.num.min<u64>(seconds, n.to_u64()),
+                .None => seconds,
+            }
+            let hint = match replay_secs {
+                .Some(n) => "Replay ${n}s",
+                .None => if bytes == 0u64 { "Esc cancels" } else { "≈ ${human_bytes(bytes)}" },
+            }
+            (28i32, "${two_digits(shown / 60u64)}:${two_digits(shown % 60u64)}", hint)
+        }
+    }
+    d.text(text_line(text_x, 4i32, 18i32, scale), title, TextStyle.Title, scale, WHITE, false)
+    d.text(text_line(text_x, 22i32, 14i32, scale), hint, TextStyle.Label, scale, faded(WHITE, 72u32), false)
+    let replay = state is .Recording { replay_secs: .Some(_), .. }
+    for (rect, button) in indicator_buttons(state, scale) {
+        let (name, caption, color) = match button {
+            .Cancel => ("Cancel recording", "Cancel", RED),
+            .Pause => ("Pause recording", "Pause", faded(WHITE, 18u32)),
+            .Resume => ("Resume recording", "Resume", faded(WHITE, 18u32)),
+            .Stop => if replay { ("Save replay", "Save", RED) } else { ("Stop recording", "■ Stop", RED) },
+        }
+        d.button(rect, name, false)
+        d.fill(rect, points(8i32, scale), color)
+        if hover == .Some(button) { d.fill(rect, points(8i32, scale), faded(WHITE, 12u32)) }
+        d.text(rect, caption, TextStyle.Title, scale, WHITE, true)
+    }
+    d
+}
+
+priv fn indicator_target(size: (u32, u32), scale: f64, rect: MonitorRect) -> Target {
+    Target { hmonitor: 1i64, monitor: MonitorGeometry { origin: (-1600i32, 0i32), size, scale }, rect }
+}
+
+test "the bar stays outside the selection when there is room" {
+    let screen = (1920u32, 1080u32)
+    let l = indicator_layout(indicator_target(screen, 1.0, MonitorRect { x: 100u32, y: 100u32, w: 400u32, h: 300u32 }))
+    assert l.bar == PxRect.new(230i32, 408i32, 270i32, 40i32)
+    assert l.frame == PxRect.new(98i32, 98i32, 404i32, 304i32)
+    let l = indicator_layout(indicator_target(screen, 1.0, MonitorRect { x: 100u32, y: 700u32, w: 400u32, h: 370u32 }))
+    assert l.bar.y == 652i32
+    let l = indicator_layout(indicator_target(screen, 1.0, MonitorRect { x: 0u32, y: 0u32, w: 1920u32, h: 1080u32 }))
+    assert l.bar.y == 8i32
+    assert l.frame == PxRect.new(0i32, 0i32, 1920i32, 1080i32)
+}
+
+test "both windows fit any monitor and the frame encloses the selection" {
+    for size in [(540u32, 80u32), (1920u32, 1080u32), (3840u32, 2160u32)] {
+        for scale in [1.0f64, 1.25f64, 1.5f64, 2.0f64] {
+            for edge_x in 0u32..3u32 {
+                for edge_y in 0u32..3u32 {
+                    for part in [8u32, 2u32, 1u32] {
+                        let w = std.num.max<u32>(size.0 / part, MIN_SIDE)
+                        let h = std.num.max<u32>(size.1 / part, MIN_SIDE)
+                        let rect = MonitorRect { x: (size.0 - w) / 2u32 * edge_x, y: (size.1 - h) / 2u32 * edge_y, w, h }
+                        let l = indicator_layout(indicator_target(size, scale, rect))
+                        for r in [l.frame, l.bar] {
+                            assert r.x >= 0i32 && r.y >= 0i32
+                            assert r.right() <= size.0.to_i32() && r.bottom() <= size.1.to_i32()
+                        }
+                        let area = rect.px()
+                        assert l.frame.x <= area.x && l.frame.y <= area.y
+                        assert l.frame.right() >= area.right() && l.frame.bottom() >= area.bottom()
+                        let room = std.num.max<i32>(area.y, size.1.to_i32() - area.bottom())
+                        if room >= l.bar.h + points(BAR_GAP, scale) {
+                            assert l.bar.bottom() <= area.y || l.bar.y >= area.bottom()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a countdown only offers cancel" {
+    let state = IndicatorState.Countdown { seconds: 3u64 }
+    let d = bar_drawing(state, 1.0, .None)
+    assert d.shows("Recording in 3…") && d.shows("Cancel") && !d.shows("■ Stop")
+    let id = SessionId { value: 4u64 }
+    let .Some(button) = indicator_button_at(state, 1.0, (225i32, 20i32)) else { assert false; return }
+    assert button.event(id) == Event.CancelRequested { id }
+    assert indicator_button_at(state, 1.0, (150i32, 20i32)) is .None
+}
+
+test "pause and resume share a place and stop never moves" {
+    let running = IndicatorState.Recording { seconds: 65u64, paused: false, bytes: 1_254_000u64, replay_secs: .None }
+    let paused = IndicatorState.Recording { seconds: 65u64, paused: true, bytes: 0u64, replay_secs: .None }
+    for scale in [1.0f64, 1.5f64] {
+        let (pause, stop) = ((points(147i32, scale), points(20i32, scale)), (points(225i32, scale), points(20i32, scale)))
+        assert indicator_button_at(running, scale, pause) == .Some(IndicatorButton.Pause)
+        assert indicator_button_at(paused, scale, pause) == .Some(IndicatorButton.Resume)
+        assert indicator_button_at(running, scale, stop) == .Some(IndicatorButton.Stop)
+        assert indicator_button_at(paused, scale, stop) == .Some(IndicatorButton.Stop)
+        assert indicator_button_at(running, scale, (points(60i32, scale), points(20i32, scale))) is .None
+    }
+    let d = bar_drawing(running, 1.0, .None)
+    assert d.shows("01:05") && d.shows("≈ 1.25 MB") && d.shows("Pause") && d.shows("■ Stop")
+    assert bar_drawing(paused, 1.0, .None).shows("Esc cancels")
+}
+
+test "a replay clock stops at its window" {
+    let state = IndicatorState.Recording { seconds: 95u64, paused: false, bytes: 0u64, replay_secs: .Some(20u32) }
+    let d = bar_drawing(state, 1.0, .None)
+    assert d.shows("00:20") && d.shows("Replay 20s") && d.shows("Save")
+}
+
+test "sizes read like in the preview" {
+    assert human_bytes(0u64) == "0 KB"
+    assert human_bytes(1u64) == "1 KB"
+    assert human_bytes(999_999u64) == "1000 KB"
+    assert human_bytes(1_000_000u64) == "1.00 MB"
+    assert human_bytes(12_345_678u64) == "12.35 MB"
+}

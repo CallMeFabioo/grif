@@ -1,0 +1,518 @@
+//! Reads GIF files patch by patch, keeping the palettes, holes, disposals and loop count that an
+//! edit has to preserve, and composes the visible image of each patch.
+//!
+//! Background disposal restores transparent black and a delay of zero counts as one centisecond,
+//! in the preview and in every export.
+namespace grif
+
+/// The largest canvas Grif reads, the same as the recording limit.
+pub const GIF_MAX_CANVAS: u64 = 7680u64 * 4320u64
+
+/// Disposal methods of a frame.
+pub const GIF_KEEP: u8 = 1u8
+pub const GIF_BACKGROUND: u8 = 2u8
+pub const GIF_PREVIOUS: u8 = 3u8
+
+/// Why a GIF could not be read.
+@derive(Copy, Eq, std.Show)
+pub enum GifReadError {
+    NotGif
+    Canvas
+    Truncated
+    BadData
+    OutsideCanvas
+    EmptyFrame
+    BadColor
+}
+
+pub fn GifReadError.message(e: GifReadError) -> str {
+    match e {
+        .NotGif => "This file is not a GIF.",
+        .Canvas => "The GIF canvas is empty or exceeds the recording limit.",
+        .Truncated => "The GIF is incomplete.",
+        .BadData => "The GIF contains invalid image data.",
+        .OutsideCanvas => "A GIF frame lies outside the canvas.",
+        .EmptyFrame => "The GIF contains an empty frame.",
+        .BadColor => "The GIF uses a color that is not in its palette.",
+    }
+}
+
+/// A cursor over the frames of one GIF held in memory in its compressed form.
+pub struct GifSource {
+    priv data: Vec<u8>
+    priv at: u64
+    priv done: bool
+    pub width: u16
+    pub height: u16
+    /// The global palette, three bytes per color; empty when the file has none.
+    pub global: Vec<u8>
+    /// Repetitions after the first play: `None` plays once, zero repeats forever.
+    pub repeat: Option<u16>
+}
+
+priv fn GifSource.need(s: GifSource, len: u64) -> () fails { GifReadError } {
+    if s.data.len() - s.at < len { fail GifReadError.Truncated }
+}
+
+priv fn GifSource.byte(mut s: GifSource) -> u8 fails { GifReadError } {
+    s.need(1u64)?
+    let b = s.data[s.at]
+    s.at += 1u64
+    b
+}
+
+priv fn GifSource.word(mut s: GifSource) -> u16 fails { GifReadError } {
+    let low = s.byte()?.to_u16()
+    let high = s.byte()?.to_u16()
+    low | (high << 8u16)
+}
+
+priv fn GifSource.take(mut s: GifSource, len: u64) -> Vec<u8> fails { GifReadError } {
+    s.need(len)?
+    let out = s.data.slice(s.at, s.at + len)
+    s.at += len
+    out
+}
+
+/// Skips data sub-blocks up to their terminator.
+priv fn GifSource.skip_blocks(mut s: GifSource) -> () fails { GifReadError } {
+    loop {
+        let len = s.byte()?.to_u64()
+        if len == 0u64 { break }
+        s.need(len)?
+        s.at += len
+    }
+}
+
+/// Opens `data` and finds the loop count, which comes before the first frame.
+pub fn GifSource.open(move data: Vec<u8>) -> GifSource fails { GifReadError } {
+    if data.len() < 6u64 { fail GifReadError.NotGif }
+    let magic = data.view_of()[0u64..6u64]
+    if !std.bytes.eq(magic, b"GIF87a") && !std.bytes.eq(magic, b"GIF89a") { fail GifReadError.NotGif }
+    let s = GifSource { data: move data, at: 6u64, done: false, width: 0u16, height: 0u16, global: [], repeat: .None }
+    s.width = s.word()?
+    s.height = s.word()?
+    let pixels = s.width.to_u64() * s.height.to_u64()
+    if pixels == 0u64 || pixels > GIF_MAX_CANVAS { fail GifReadError.Canvas }
+    let flags = s.byte()?
+    let _ = s.word()?
+    if flags & 0x80u8 != 0u8 { s.global = s.take(palette_bytes(flags))? }
+    let start = s.at
+    s.find_repeat()?
+    s.at = start
+    s
+}
+
+priv fn palette_bytes(flags: u8) -> u64 {
+    3u64 << ((flags & 7u8).to_u32() + 1u32)
+}
+
+priv fn GifSource.find_repeat(mut s: GifSource) -> () fails { GifReadError } {
+    while s.byte()? == 0x21u8 {
+        let label = s.byte()?
+        if label == 0xffu8 {
+            let len = s.byte()?.to_u64()
+            let name = s.take(len)?
+            if std.bytes.eq(name.view_of(), b"NETSCAPE2.0") {
+                s.need(4u64)?
+                if s.data[s.at] == 3u8 && s.data[s.at + 1u64] == 1u8 {
+                    s.at += 2u64
+                    s.repeat = .Some(s.word()?)
+                }
+            }
+        }
+        s.skip_blocks()?
+    }
+}
+
+/// The next frame as stored, with rows in display order; an empty palette means the global one.
+/// `None` after the trailer, which has to be there.
+pub fn GifSource.next(mut s: GifSource) -> Option<GifFrameData> fails { GifReadError } {
+    if s.done { return .None }
+    let disposal = 0u8
+    let delay_cs = 0u16
+    let transparent: Option<u8> = .None
+    loop {
+        match s.byte()? {
+            0x3bu8 => {
+                s.done = true
+                return .None
+            }
+            0x21u8 => {
+                if s.byte()? != 0xf9u8 {
+                    s.skip_blocks()?
+                    continue
+                }
+                if s.byte()? != 4u8 { fail GifReadError.BadData }
+                let flags = s.byte()?
+                delay_cs = s.word()?
+                let index = s.byte()?
+                disposal = (flags >> 2u8) & 7u8
+                transparent = if flags & 1u8 != 0u8 { .Some(index) } else { .None }
+                s.skip_blocks()?
+            }
+            0x2cu8 => {
+                let left = s.word()?
+                let top = s.word()?
+                let width = s.word()?
+                let height = s.word()?
+                let flags = s.byte()?
+                if width == 0u16 || height == 0u16 { fail GifReadError.EmptyFrame }
+                if left.to_u32() + width.to_u32() > s.width.to_u32() || top.to_u32() + height.to_u32() > s.height.to_u32() {
+                    fail GifReadError.OutsideCanvas
+                }
+                let palette: Vec<u8> = if flags & 0x80u8 != 0u8 { s.take(palette_bytes(flags))? } else { [] }
+                let min_code = s.byte()?.to_u32()
+                let packed: Vec<u8> = Vec.new()
+                loop {
+                    let len = s.byte()?.to_u64()
+                    if len == 0u64 { break }
+                    s.need(len)?
+                    packed.push_bytes(s.data.view_of()[s.at..s.at + len])
+                    s.at += len
+                }
+                let total = width.to_u64() * height.to_u64()
+                let indices = lzw_decode(packed.view_of(), min_code, total)?
+                if flags & 0x40u8 != 0u8 { indices = deinterlace(indices.view_of(), width.to_u64(), height.to_u64()) }
+                return .Some(GifFrameData { width, height, left, top, delay_cs, transparent, disposal, palette, indices })
+            }
+            _ => fail GifReadError.BadData,
+        }
+    }
+}
+
+priv fn deinterlace(rows: [u8], width: u64, height: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(rows.len(), 0u8)
+    let from = 0u64
+    for (first, step) in [(0u64, 8u64), (4u64, 8u64), (2u64, 4u64), (1u64, 2u64)] {
+        let y = first
+        while y < height {
+            for x in 0..width { out[y * width + x] = rows[from + x] }
+            from += width
+            y += step
+        }
+    }
+    out
+}
+
+/// Expands LZW `data` into `total` color indices. A missing end code is accepted once every pixel
+/// is there.
+pub fn lzw_decode(data: [u8], min_code: u32, total: u64) -> Vec<u8> fails { GifReadError } {
+    if min_code == 0u32 || min_code > 8u32 { fail GifReadError.BadData }
+    // Compressed data expands at most to 4096 pixels per 9-bit code.
+    if total / 4096u64 > data.len() { fail GifReadError.Truncated }
+    let clear = 1u32 << min_code
+    let out: Vec<u8> = Vec.with_capacity_u8(total)
+    // Where the pixels of each code last appeared in `out`, and how many there are.
+    let starts: Vec<u64> = Vec.filled(4096u64, 0u64)
+    let lens: Vec<u64> = Vec.filled(4096u64, 0u64)
+    let next = clear + 2u32
+    let width = min_code + 1u32
+    let previous: Option<(u64, u64)> = .None
+    let acc = 0u64
+    let have = 0u32
+    let at = 0u64
+    while out.len() < total {
+        while have < width {
+            if at == data.len() { fail GifReadError.Truncated }
+            acc |= data[at].to_u64() << have
+            have += 8u32
+            at += 1u64
+        }
+        let code = (acc & ((1u64 << width) - 1u64)).to_u32()
+        acc >>= width
+        have -= width
+        if code == clear {
+            next = clear + 2u32
+            width = min_code + 1u32
+            previous = .None
+            continue
+        }
+        if code == clear + 1u32 { fail GifReadError.Truncated }
+        let start = out.len()
+        if code < clear {
+            out.push(code.to_u8())
+        } else {
+            let .Some((from, len)) = previous else { fail GifReadError.BadData }
+            if code > next || (code == next && next >= 4096u32) { fail GifReadError.BadData }
+            // A code not in the table yet is the previous string and its first pixel, which is
+            // exactly what follows its start in `out`.
+            let (src, count) = if code == next { (from, len + 1u64) } else { (starts[code.to_u64()], lens[code.to_u64()]) }
+            for i in 0..count { out.push(out[src + i]) }
+        }
+        if previous is .Some((from, len)) {
+            if next < 4096u32 {
+                // The previous string is followed in `out` by the first pixel of this one.
+                starts[next.to_u64()] = from
+                lens[next.to_u64()] = len + 1u64
+                next += 1u32
+                if next == 1u32 << width && width < 12u32 { width += 1u32 }
+            }
+        }
+        previous = .Some((start, out.len() - start))
+    }
+    if out.len() > total { out.truncate(total) }
+    out
+}
+
+/// Whether the frame leaves the canvas different from what it showed.
+pub fn GifFrameData.is_transient(f: GifFrameData) -> bool {
+    f.disposal == GIF_BACKGROUND || f.disposal == GIF_PREVIOUS
+}
+
+/// What has to be undone before the next frame.
+@derive(Copy)
+priv struct PendingDisposal {
+    area: DeltaRect
+    restore: bool
+}
+
+/// The composed image of a GIF, RGBA.
+pub struct GifCanvas {
+    pub width: u64
+    pub height: u64
+    pub pixels: Vec<u8>
+    priv global: Vec<u8>
+    priv saved: Vec<u8>
+    priv pending: Option<PendingDisposal>
+    priv dirty: Option<DeltaRect>
+}
+
+pub fn GifCanvas.new(source: GifSource) -> GifCanvas {
+    let (width, height) = (source.width.to_u64(), source.height.to_u64())
+    GifCanvas {
+        width,
+        height,
+        pixels: Vec.filled(width * height * 4u64, 0u8),
+        global: source.global.clone(),
+        saved: [],
+        pending: .None,
+        dirty: .Some(DeltaRect { left: 0u64, top: 0u64, right: width, bottom: height }),
+    }
+}
+
+/// The smallest rectangle around both.
+pub fn DeltaRect.union(a: DeltaRect, b: DeltaRect) -> DeltaRect {
+    DeltaRect {
+        left: std.num.min<u64>(a.left, b.left),
+        top: std.num.min<u64>(a.top, b.top),
+        right: std.num.max<u64>(a.right, b.right),
+        bottom: std.num.max<u64>(a.bottom, b.bottom),
+    }
+}
+
+priv fn GifCanvas.touch(mut c: GifCanvas, area: DeltaRect) {
+    c.dirty = .Some(match c.dirty {
+        .Some(d) => d.union(area),
+        .None => area,
+    })
+}
+
+/// The area changed since the last call; everything at first.
+pub fn GifCanvas.take_dirty(mut c: GifCanvas) -> Option<DeltaRect> {
+    std.mem.take(mut c.dirty)
+}
+
+/// Whether anything changed since `take_dirty`.
+pub fn GifCanvas.has_changes(c: GifCanvas) -> bool {
+    c.dirty is .Some(_)
+}
+
+/// Whether `f` covers the whole canvas.
+pub fn GifCanvas.is_covered_by(c: GifCanvas, f: GifFrameData) -> bool {
+    f.width.to_u64() == c.width && f.height.to_u64() == c.height
+}
+
+priv fn put_word(mut px: [u8], at: u64, word: u32) {
+    std.bytes.store_u32_le_slice(mut px, at, word)
+}
+
+/// Undoes the previous frame as it asked and draws `f`.
+pub fn GifCanvas.draw(mut c: GifCanvas, f: GifFrameData) -> () fails { GifReadError } {
+    c.dispose()
+    let area = DeltaRect {
+        left: f.left.to_u64(),
+        top: f.top.to_u64(),
+        right: f.left.to_u64() + f.width.to_u64(),
+        bottom: f.top.to_u64() + f.height.to_u64(),
+    }
+    if f.is_transient() {
+        let restore = f.disposal == GIF_PREVIOUS
+        if restore { c.save(area) }
+        c.pending = .Some(PendingDisposal { area, restore })
+    }
+    // Palette entries as little-endian RGBA words.
+    let palette: [u8] = if f.palette.len() > 0u64 { f.palette.view_of() } else { c.global.view_of() }
+    let colors = [0u32; 256]
+    let known = palette.len() / 3u64
+    for i in 0..known {
+        colors[i] = palette[i * 3u64].to_u32() | (palette[i * 3u64 + 1u64].to_u32() << 8u32)
+            | (palette[i * 3u64 + 2u64].to_u32() << 16u32) | 0xff00_0000u32
+    }
+    let hole = match f.transparent { .Some(index) => index.to_u32(), .None => 256u32 }
+    let width = f.width.to_u64()
+    let changed: Option<DeltaRect> = .None
+    for row in 0..f.height.to_u64() {
+        let from = row * width
+        let to = ((area.top + row) * c.width + area.left) * 4u64
+        let first = width
+        let end = 0u64
+        for x in 0..width {
+            let index = f.indices[from + x]
+            if index.to_u32() == hole { continue }
+            if index.to_u64() >= known { fail GifReadError.BadColor }
+            let color = colors[index.to_u64()]
+            let at = to + x * 4u64
+            if std.bytes.load_u32_le(c.pixels.view_of(), at) != color {
+                put_word(mut c.pixels, at, color)
+                if x < first { first = x }
+                end = x + 1u64
+            }
+        }
+        if end > 0u64 {
+            let line = DeltaRect { left: area.left + first, top: area.top + row, right: area.left + end, bottom: area.top + row + 1u64 }
+            changed = .Some(match changed {
+                .Some(d) => d.union(line),
+                .None => line,
+            })
+        }
+    }
+    if changed is .Some(d) { c.touch(d) }
+}
+
+priv fn GifCanvas.save(mut c: GifCanvas, area: DeltaRect) {
+    let saved: Vec<u8> = Vec.with_capacity_u8((area.right - area.left) * (area.bottom - area.top) * 4u64)
+    for y in area.top..area.bottom {
+        let row = y * c.width
+        saved.push_bytes(c.pixels.view_of()[(row + area.left) * 4u64..(row + area.right) * 4u64])
+    }
+    c.saved = move saved
+}
+
+priv fn GifCanvas.dispose(mut c: GifCanvas) {
+    let .Some(p) = std.mem.take(mut c.pending) else { return }
+    let from = 0u64
+    for y in p.area.top..p.area.bottom {
+        let row = y * c.width
+        for at in (row + p.area.left) * 4u64..(row + p.area.right) * 4u64 {
+            c.pixels[at] = if p.restore { c.saved[from] } else { 0u8 }
+            from += 1u64
+        }
+    }
+    c.touch(p.area)
+}
+
+/// The exact image visible at `at_cs`; `None` when the time is past the end or `stop` says so.
+pub fn gif_image_at(move data: Vec<u8>, at_cs: u64, stop: () -> bool) -> Option<RgbaFrame> fails { GifReadError } {
+    let source = GifSource.open(move data)?
+    let canvas = GifCanvas.new(source)
+    let end = 0u64
+    loop {
+        if stop() { return .None }
+        let .Some(frame) = source.next()? else { return .None }
+        canvas.draw(frame)?
+        end += std.num.max<u64>(frame.delay_cs.to_u64(), 1u64)
+        if at_cs < end {
+            return .Some(RgbaFrame { width: canvas.width.to_u32(), height: canvas.height.to_u32(), data: move canvas.pixels })
+        }
+    }
+}
+
+/// Test GIFs: a 3x2 canvas over a red, green, blue and black palette, four repeats.
+const GIF_TEST_PALETTE: [u8; 12] = [255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0]
+
+fn gif_test_solid(index: u8, delay_cs: u16) -> GifFrameData {
+    GifFrameData {
+        width: 3u16, height: 2u16, left: 0u16, top: 0u16, delay_cs, transparent: .None, disposal: 1u8,
+        palette: [], indices: Vec.filled(6u64, index),
+    }
+}
+
+/// A patch in the second row; index 3 is a hole.
+fn gif_test_patch(left: u16, indices: Vec<u8>, disposal: u8, delay_cs: u16) -> GifFrameData {
+    GifFrameData {
+        width: indices.len().to_u16(), height: 1u16, left, top: 1u16, delay_cs, transparent: .Some(3u8), disposal,
+        palette: [], indices: indices.clone(),
+    }
+}
+
+fn gif_test_file(frames: [GifFrameData]) -> Vec<u8> fails { GifError } {
+    let w = GifWriter.with_global(3u16, 2u16, GIF_TEST_PALETTE, .Some(4u16))
+    for f in frames { w.write_frame(f)? }
+    w.finish()
+}
+
+/// One letter per pixel (`R`, `G`, `B`, `K`, `.` for empty) and the delay of each composed image.
+fn gif_test_visible(data: Vec<u8>) -> Vec<(str, u64)> fails { GifReadError } {
+    let source = GifSource.open(data.clone())?
+    let canvas = GifCanvas.new(source)
+    let out: Vec<(str, u64)> = []
+    loop {
+        let .Some(f) = source.next()? else { break }
+        canvas.draw(f)?
+        let text = ""
+        for i in 0..canvas.width * canvas.height {
+            let word = std.bytes.load_u32_le(canvas.pixels.view_of(), i * 4u64)
+            text.push(match word {
+                0xff00_00ffu32 => "R",
+                0xff00_ff00u32 => "G",
+                0xffff_0000u32 => "B",
+                0xff00_0000u32 => "K",
+                0u32 => ".",
+                _ => "?",
+            })
+        }
+        out.push((text, f.delay_cs.to_u64()))
+    }
+    out
+}
+
+test "patches compose with holes and every disposal" {
+    let data = gif_test_file([
+        gif_test_solid(0u8, 10u16),
+        gif_test_patch(1u16, [1u8, 3u8], 3u8, 11u16),
+        gif_test_patch(0u16, [2u8, 3u8], 2u8, 12u16),
+        gif_test_patch(2u16, [1u8], 1u8, 13u16),
+    ])?
+    assert GifSource.open(data.clone())?.repeat == .Some(4u16)
+    let seen = gif_test_visible(data)?
+    assert seen == [("RRRRRR", 10u64), ("RRRRGR", 11u64), ("RRRBRR", 12u64), ("RRR..G", 13u64)]
+}
+
+test "damaged files are refused" {
+    let good = gif_test_file([gif_test_solid(0u8, 5u16), gif_test_solid(1u8, 5u16)])?
+    for cut in 1u64..good.len() {
+        let data = good.slice(0u64, good.len() - cut)
+        let refused = try {
+            let _ = gif_test_visible(data)?
+            false
+        } catch { e => e.message().len() > 0u64 }
+        assert refused
+    }
+    let outside = gif_test_patch(2u16, [0u8, 0u8], 1u8, 1u16)
+    let data = gif_test_file([outside])?
+    let refused = try {
+        let _ = gif_test_visible(data)?
+        false
+    } catch { e => e == GifReadError.OutsideCanvas }
+    assert refused
+}
+
+test "long lzw streams decode to the encoded indices" {
+    let indices: Vec<u8> = Vec.with_capacity_u8(200_000u64)
+    let seed = 7u64
+    for i in 0u64..200_000u64 {
+        seed = (seed * 1_103_515_245u64 + 12_345u64) & 0x7fff_ffffu64
+        // Noise, then long runs, so the table fills, resets and repeats strings.
+        indices.push(if i % 5000u64 < 3000u64 { ((seed >> 16u32) & 255u64).to_u8() } else { (i / 700u64 & 255u64).to_u8() })
+    }
+    let packed = lzw_encode(indices.view_of(), 8u32)
+    let joined: Vec<u8> = []
+    let at = 0u64
+    while packed[at] != 0u8 {
+        let len = packed[at].to_u64()
+        joined.push_bytes(packed.view_of()[at + 1u64..at + 1u64 + len])
+        at += len + 1u64
+    }
+    assert lzw_decode(joined.view_of(), 8u32, 200_000u64)? == indices
+}

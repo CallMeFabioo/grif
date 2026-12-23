@@ -1,0 +1,44 @@
+//! Owned opaque RGBA pixels (already cropped), without stride.
+namespace grif
+
+/// One frame of straight RGBA pixels, `width * height * 4` bytes.
+@derive(Eq, std.Show)
+pub struct RgbaFrame {
+    pub width: u32
+    pub height: u32
+    pub data: Vec<u8>
+}
+
+/// Number of pixel bytes.
+pub fn RgbaFrame.bytes(f: RgbaFrame) -> u64 {
+    f.data.len()
+}
+
+/// The RGBA value at `(x, y)`; `x < width` and `y < height` are required.
+pub fn RgbaFrame.pixel(f: RgbaFrame, x: u32, y: u32) -> [u8; 4] {
+    let i = (y.to_u64() * f.width.to_u64() + x.to_u64()) * 4u64
+    [f.data[i], f.data[i + 1u64], f.data[i + 2u64], f.data[i + 3u64]]
+}
+
+/// Writes one RGBA value at `(x, y)`; `x < width` and `y < height` are required.
+pub fn RgbaFrame.set_pixel(mut f: RgbaFrame, x: u32, y: u32, px: [u8; 4]) {
+    let i = (y.to_u64() * f.width.to_u64() + x.to_u64()) * 4u64
+    f.data[i] = px[0]
+    f.data[i + 1u64] = px[1]
+    f.data[i + 2u64] = px[2]
+    f.data[i + 3u64] = px[3]
+}
+
+test "pixels round-trip at the right offsets" {
+    let f = RgbaFrame {
+        width: 2u32,
+        height: 2u32,
+        data: [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8],
+    }
+    assert f.bytes() == 16u64
+    assert f.pixel(0u32, 0u32) == [1u8, 2u8, 3u8, 4u8]
+    assert f.pixel(1u32, 0u32) == [5u8, 6u8, 7u8, 8u8]
+    assert f.pixel(0u32, 1u32) == [9u8, 10u8, 11u8, 12u8]
+    f.set_pixel(1u32, 1u32, [42u8, 43u8, 44u8, 45u8])
+    assert f.pixel(1u32, 1u32) == [42u8, 43u8, 44u8, 45u8]
+}

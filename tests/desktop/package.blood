@@ -1,0 +1,16 @@
+/// Tests that drive a built grif.exe on a real Windows desktop. See docs/testing.md.
+///
+/// A package of its own, so that none of this ends up in the app.
+Package {
+    name: "desktop"
+    src: "src"
+    deps: [Dep { name: "image", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["desktop_*"]
+        windows: Link {
+            c_sources: ["native/desktop.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
+            libs: ["libvcruntime", "user32", "gdi32", "shell32", "shcore", "ole32", "oleaut32", "uuid"]
+        }
+    }
+}

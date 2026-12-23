@@ -1,8 +1,11 @@
 /target
 /dist/
+.blood/
 *.gif
 !/docs/**/*.gif
 /proof/
 *.tmp
-# Failures saved by tear-pbt (local replay database)
+# Left by the Rust version (0.6.1 and earlier)
 /.tear-failures/
+/*.exe
+/tests/desktop/*.exe

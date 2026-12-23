@@ -7,7 +7,7 @@
 ;
 ; The app updates itself by running a newer setup with
 ;   /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /relaunch=1
-; (crates: src/update.rs, added in the next step): the same tasks as before, and Grif starts
+; (src/update.blood): the same tasks as before, and Grif starts
 ; again after.
 
 #ifndef AppVersion
@@ -75,6 +75,7 @@ Source: "{#SourceDir}\grif.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\Inter-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -96,7 +97,7 @@ Filename: "{app}\grif.exe"; Flags: nowait; Check: Relaunch
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-Process grif -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{app}\*' }} | Stop-Process -Force"""; Flags: runhidden waituntilterminated; RunOnceId: "StopGrif"
 
 [Code]
-// The app asks for this when it updates itself (src/update.rs).
+// The app asks for this when it updates itself (src/update.blood).
 function Relaunch: Boolean;
 begin
   Result := ExpandConstant('{param:relaunch|0}') = '1';
