@@ -14,6 +14,8 @@ const BUSY_WAIT_MS: u32 = 50u32
 const IDLE_WAIT_MS: u32 = 60_000u32
 /// Between looks for input while other tasks need the processor.
 const SHARED_PAUSE_MS: i64 = 8
+/// Between two attempts to close the folder dialog when quitting.
+const DIALOG_RETRY_MS: i64 = 50
 const TICKS_PER_SECOND: i64 = 10_000_000i64
 
 /// The controller's token for a running recording; `App.record` holds the real one.
@@ -218,7 +220,7 @@ pub fn run_app(launch: Launch) -> () needs {
         jobs.close()
         folders.close()
         updates.close()
-        WinSys.cancel_dialog()
+        while WinSys.cancel_dialog() != 0u32 { nap(DIALOG_RETRY_MS) }
         std.tasks.Task.join_ok(move previews)
         std.tasks.Task.join_ok(move worker)
         std.tasks.Task.join_ok(move dialogs)

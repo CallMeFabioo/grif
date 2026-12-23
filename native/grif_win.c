@@ -651,9 +651,15 @@ static HRESULT drag_item(IShellItem *item, void *context) {
     HRESULT hr = file_data(item, &data);
     if (SUCCEEDED(hr) && GetKeyState(VK_LBUTTON) < 0) {
         // Hand the window's pointer capture to OLE; Windows supplies the drop source and image.
+        HWND source = GetCapture();
         (void)ReleaseCapture();
         DWORD effect = DROPEFFECT_NONE;
         hr = SHDoDragDrop(NULL, data, NULL, DROPEFFECT_COPY, &effect);
+        // The drag loop took the release; without it the window would still see a held button.
+        POINT at;
+        if (source != NULL && GetCursorPos(&at) && ScreenToClient(source, &at)) {
+            (void)PostMessageW(source, WM_LBUTTONUP, 0, MAKELPARAM(at.x, at.y));
+        }
     }
     RELEASE(data);
     return hr;
@@ -1825,7 +1831,7 @@ int32_t grif_win_dress(const uint8_t *title, size_t title_len, int32_t w, int32_
     return 1;
 }
 
-static volatile LONG dialog_thread;
+static volatile LONG dialog_thread, dialogs_over;
 
 static BOOL CALLBACK dialog_cancel(HWND window, LPARAM l) {
     (void)l;
@@ -1833,10 +1839,13 @@ static BOOL CALLBACK dialog_cancel(HWND window, LPARAM l) {
     return TRUE;
 }
 
-// Cancels the folder dialog, if one is open on another thread.
-void grif_win_cancel_dialog(void) {
+// Cancels the folder dialog on another thread, for good: no other one opens. Returns 1 while one
+// is still there; a message over the dialog takes the first call for itself.
+uint32_t grif_win_cancel_dialog(void) {
+    InterlockedExchange(&dialogs_over, 1);
     DWORD thread = (DWORD)InterlockedCompareExchange(&dialog_thread, 0, 0);
     if (thread != 0) EnumThreadWindows(thread, dialog_cancel, 0);
+    return thread != 0;
 }
 
 // Asks for a folder, starting at `from`, over the window in front when it is Grif's. Blocks until
@@ -1864,7 +1873,8 @@ int32_t grif_win_pick_folder(const uint8_t *title, size_t title_len, const uint8
     }
     if (SUCCEEDED(hr)) {
         InterlockedExchange(&dialog_thread, (LONG)GetCurrentThreadId());
-        hr = IFileOpenDialog_Show(dialog, owner);
+        hr = InterlockedCompareExchange(&dialogs_over, 0, 0) != 0 ? HRESULT_FROM_WIN32(ERROR_CANCELLED)
+                                                                  : IFileOpenDialog_Show(dialog, owner);
         InterlockedExchange(&dialog_thread, 0);
     }
     if (SUCCEEDED(hr)) hr = IFileOpenDialog_GetResult(dialog, &picked);
@@ -1907,6 +1917,8 @@ static LRESULT CALLBACK key_seen(int code, WPARAM key, LPARAM l) {
     bool up = (l & 0x80000000) != 0, repeated = !up && (l & 0x40000000) != 0;
     uint32_t mods = 0, scan = ((uint32_t)l >> 16) & 0xff;
     if ((l & 0x01000000) != 0) scan |= 0xe000;
+    // Keys made by other programs may come without a scan code.
+    if ((scan & 0xff) == 0) scan = MapVirtualKeyW((UINT)key, MAPVK_VK_TO_VSC_EX);
     if (GetKeyState(VK_MENU) < 0) mods |= MOD_ALT;
     if (GetKeyState(VK_CONTROL) < 0) mods |= MOD_CONTROL;
     if (GetKeyState(VK_SHIFT) < 0) mods |= MOD_SHIFT;

@@ -203,7 +203,10 @@ pub fn ui_task(
         })
         w.follow_up(mut r, mut s, app, shell)
         w.show_frame(mut r, mut s)
-        w.read_keys(mut s)
+        if w.read_keys(mut s) {
+            busy = true
+            r.invalidate_all()
+        }
         let requests = std.mem.take(mut s.outbox)
         if requests.len() > 0u64 {
             busy = true
@@ -283,19 +286,22 @@ priv fn Windows.show_frame(mut w: Windows, mut r: ui.app.Runner<GrifWindow, UiMs
     }
 }
 
-/// Hands the keys pressed meanwhile to the shortcut recorder.
-priv fn Windows.read_keys(w: Windows, mut s: UiState) needs { WinSys } {
+/// Hands the keys pressed meanwhile to the shortcut recorder; whether that changed anything.
+priv fn Windows.read_keys(w: Windows, mut s: UiState) -> bool needs { WinSys } {
+    let changed = false
     while s.settings.is_recording() {
         let key = [0u32; 2]
         let found = WinSys.keys_next(mut key)
-        if found == 0i32 { return }
+        if found == 0i32 { return changed }
+        changed = true
         if found < 0i32 {
             // The key that asked for the recorder may still be on its way to the hook.
             s.settings.stop_recording(mut s.outbox)
-            return
+            return true
         }
         s.settings.key(key[0u64], key[1u64], mut s.outbox)
     }
+    changed
 }
 
 /// The app's answer to every request about the current GIF starts over.

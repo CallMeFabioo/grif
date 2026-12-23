@@ -68,7 +68,7 @@ pub shareable extern service WinSys {
     fn dark_mode() -> i32 = "grif_win_dark_mode"
     fn dress(title: [u8], w: i32, h: i32, corner: u32, rgba: [u8], size: u32) -> i32 = "grif_win_dress"
     fn pick_folder(title: [u8], from: [u8], mut out: [u8], mut written: u32) -> i32 = "grif_win_pick_folder"
-    fn cancel_dialog() = "grif_win_cancel_dialog"
+    fn cancel_dialog() -> u32 = "grif_win_cancel_dialog"
     fn front(title: [u8]) = "grif_win_front"
     fn keys_watch(on: u32) -> u32 = "grif_win_keys_watch"
     fn keys_next(mut out: [u32]) -> i32 = "grif_win_keys_next"
