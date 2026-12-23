@@ -1,21 +1,24 @@
 # Testing Grif
 
 Use PowerShell from the repository root. Start with the [test matrix](#test-matrix).
-[Windows CI](../.github/workflows/ci.yml) runs the Rust checks, both Tear models and a release
-build. Only the local native suite drives a real Windows desktop.
+[CI](../.github/workflows/ci.yml) checks both versions: the Rust checks, both Tear models and a release
+build, and for Blood the commands below, the installer and a start of the built program. Only the local native suite drives a real Windows desktop.
 
 ## Blood version
 
-Run these for any change in `src/*.blood`, `native/` or `package.blood`. CI cannot run them yet, because
-Blood has no Windows download.
+Run these for any change in `src/*.blood`, `native/` or `package.blood`.
 
 ```powershell
 blood check
 blood test
 blood lint
+.\scripts\smoke-test.ps1 -Exe grif-blood.exe
 ```
 
-`blood lint` exits 1 because of `unwired_export` advice. Any other warning is a regression. The tests
+The last one starts a built program, waits for its Settings window and closes it.
+
+`blood lint` exits 1 because of `unwired_export` warnings and style advice. Any other warning is a
+regression, and CI fails on it. The tests
 use synthetic frames, folders of their own and windows without a screen. They do not replace a native run:
 the end-to-end suite below drives only the Rust build, so check a Blood build by hand on a real desktop.
 

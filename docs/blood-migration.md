@@ -26,8 +26,8 @@ in the repository, and the published 0.6.1 was built from them.
 
 - **Deleting the Rust sources.** This waits for the maintainer's decision. It also means replacing the
   Rust end-to-end test, the Tear models and the snapshot example, which have no Blood version yet.
-- **Continuous integration.** The workflow checks only the Rust sources. Blood has no Windows download
-  (checked up to v0.0.20), so a runner cannot install a pinned version. Run the checks below locally.
+- **Blood in continuous integration.** Blood has no Windows download (checked up to v0.0.20), so CI builds
+  the compiler from a pinned commit and caches it. Use the official download once there is one.
 - **Not tried yet with the Blood app:** a second monitor, scales other than 100%, a real Explorer restart, Windows 10, and Narrator or NVDA
   themselves (the names, states and actions were read through UI Automation).
 
