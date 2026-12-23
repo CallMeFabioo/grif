@@ -197,6 +197,11 @@ pub fn GifEncoder.push(mut e: GifEncoder, move frame: RgbaFrame, delay_cs: u16) 
     e.stats.total_cs += delay_cs.to_u64()
 }
 
+/// Takes the bytes encoded so far (header and finished frames) for streaming to a file.
+pub fn GifEncoder.take_written(mut e: GifEncoder) -> Vec<u8> {
+    e.writer.take_written()
+}
+
 /// Ends the stream and returns the complete GIF bytes.
 pub fn GifEncoder.finish(move e: GifEncoder) -> Vec<u8> {
     e.writer.finish()

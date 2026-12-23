@@ -1,0 +1,442 @@
+//! Instant replay. Only `Replay.finish` opens a file. The history keeps independent GIF frames
+//! so that discarding an earlier frame cannot change the pixels of a later one.
+//!
+//! Blood tasks are scoped: the caller owns the queue, runs `replay_collect` in a `fork`, closes
+//! the queue when capture stops and passes the joined history to `Replay.finish`.
+namespace grif
+
+/// Separate from the RGBA queue, one pending crop and the worker's current crop.
+pub const REPLAY_HISTORY_BYTES: u64 = 64u64 << 20u64
+
+/// Bookkeeping bytes charged for each stored frame.
+const REPLAY_ENTRY_BYTES: u64 = 48u64
+
+const REPLAY_SECOND_US: u64 = 1_000_000u64
+
+/// A captured frame that stayed on screen from `at_us` to `end_us`.
+pub struct ReplaySegment {
+    pub frame: RgbaFrame
+    pub at_us: u64
+    pub end_us: u64
+}
+
+/// The producer side: deduplication and non-blocking hand-off.
+pub struct Replay {
+    priv cfg: PipelineConfig
+    pub window_us: u64
+    priv pending: Option<RgbaFrame>
+    priv pending_at: u64
+    priv sent_until: u64
+    priv coalesced: u64
+}
+
+/// Arms an in-memory recording. The caller supplies cropped, opaque, masked frames.
+pub fn Replay.new(cfg: PipelineConfig, seconds: u32) -> Replay fails { RecordError } {
+    if seconds != 10u32 && seconds != 20u32 && seconds != 30u32 { fail RecordError.InvalidWindow }
+    if cfg.width == 0u32 || cfg.height == 0u32 || cfg.width > 65535u32 || cfg.height > 65535u32 {
+        fail RecordError.InvalidSize
+    }
+    if cfg.frame_bytes() > replay_budget(cfg) || cfg.queue_max_frames == 0u64 { fail RecordError.OverBudget }
+    Replay {
+        cfg,
+        window_us: seconds.to_u64() * REPLAY_SECOND_US,
+        pending: .None,
+        pending_at: 0u64,
+        sent_until: 0u64,
+        coalesced: 0u64,
+    }
+}
+
+priv fn replay_budget(cfg: PipelineConfig) -> u64 {
+    std.num.min<u64>(cfg.queue_budget, 64u64 << 20u64)
+}
+
+/// Capacity of the segment queue.
+pub fn Replay.capacity(r: Replay) -> u64 {
+    queue_capacity(r.cfg.frame_bytes(), replay_budget(r.cfg), std.num.min<u64>(r.cfg.queue_max_frames, 8u64))
+}
+
+/// Never waits for compression. When the queue fills, the latest crop takes over the dropped
+/// interval, keeping its original timestamp for clipping.
+pub fn Replay.push(
+    mut r: Replay,
+    queue: std.sync.Channel<ReplaySegment>,
+    move frame: RgbaFrame,
+    t_us: u64,
+) -> () fails { RecordError } {
+    if frame.width != r.cfg.width || frame.height != r.cfg.height || frame.bytes() != r.cfg.frame_bytes() {
+        fail RecordError.InvalidSize
+    }
+    if r.pending is .Some(pending) {
+        if t_us < r.pending_at || pending == frame {
+            r.coalesced += 1u64
+            return
+        }
+    }
+    let at = r.pending_at
+    let previous = std.mem.replace(mut r.pending, .Some(move frame))
+    r.pending_at = t_us
+    let .Some(old) = previous else { return }
+    let interval = 1000u64 / std.num.clamp<u64>(r.cfg.fps.to_u64(), 1u64, 50u64) * 1000u64
+    // `sent_until` never passes `t_us`: it is the time of an earlier accepted frame.
+    if t_us == at || t_us - r.sent_until < interval {
+        r.coalesced += 1u64
+        return
+    }
+    match queue.try_send(ReplaySegment { frame: old, at_us: at, end_us: t_us }) {
+        .Ok(_) => r.sent_until = t_us,
+        .Err(.Full { .. }) => r.coalesced += 1u64,
+        .Err(.Closed { .. }) => fail RecordError.EncoderStopped,
+    }
+}
+
+/// Clips the history to the window ending at `stop_us` and publishes it. Call after capture
+/// stopped and the collector was joined.
+pub fn Replay.finish(
+    move r: Replay,
+    move history: ReplayHistory,
+    stop_us: u64,
+    dir: str,
+    unique: u64,
+    stamp: Stamp,
+) -> Finished needs { std.sys.Fs } fails { RecordError } {
+    // A callback can arrive during capture shutdown, after the trigger timestamp.
+    let cutoff = std.u64.saturating_sub(stop_us, r.window_us)
+    history.trim(cutoff)
+    while history.entries.len() > 0u64 && history.entries[history.entries.len() - 1u64].at_us >= stop_us {
+        history.remove(history.entries.len() - 1u64)
+    }
+    let pending = std.mem.take(mut r.pending)
+    if pending is .Some(frame) {
+        if r.pending_at < stop_us || (r.pending_at == 0u64 && stop_us == 0u64) {
+            history.add(frame, r.pending_at, stop_us)?
+        }
+    }
+    if history.entries.len() == 0u64 { fail RecordError.NoFrames }
+
+    let writer = GifWriter.new(r.cfg.width.to_u16(), r.cfg.height.to_u16())
+    let stats = EncodeStats { frames: 0u64, total_cs: 0u64 }
+    let merged = r.coalesced + history.dropped
+    let total = std.num.max<u64>(timeline_to_cs(stop_us - cutoff), MIN_DELAY_CS)
+    let count = history.entries.len()
+    for i in 0..count {
+        // Round absolute boundaries only after clipping. Reserve a playable delay for the last
+        // frame without extending the requested duration.
+        let end = if i + 1u64 == count {
+            total
+        } else {
+            let until = std.num.min<u64>(history.entries[i].end_us, stop_us)
+            std.num.min<u64>(timeline_to_cs(until - cutoff), total - MIN_DELAY_CS)
+        }
+        if end < stats.total_cs + MIN_DELAY_CS {
+            merged += 1u64
+            continue
+        }
+        let delay = (end - stats.total_cs).to_u16()
+        writer.write_encoded(history.entries[i].gif.view_of(), delay) catch { _ => fail RecordError.Encode }
+        stats.frames += 1u64
+        stats.total_cs = end
+    }
+    let bytes = writer.finish()
+    let (temp, fd) = TempGif.create(dir, unique) catch { std.sys.IoError { .. } => fail RecordError.Create }
+    let written = try {
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+        std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let closed = try {
+        std.sys.Fs.close(move fd)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !written || !closed {
+        temp.abandon()
+        fail RecordError.Write
+    }
+    let path = temp.publish(stamp) catch { std.sys.IoError { .. } => fail RecordError.Publish }
+    Finished { path, stats, coalesced: merged }
+}
+
+/// One independently encoded frame of the history.
+priv struct ReplayEntry {
+    gif: Vec<u8>
+    at_us: u64
+    end_us: u64
+}
+
+/// Compressed frames covering the replay window, within a byte budget.
+pub struct ReplayHistory {
+    priv entries: Vec<ReplayEntry>
+    priv cutoff_us: u64
+    priv bytes: u64
+    priv budget: u64
+    pub dropped: u64
+}
+
+/// An empty history of at most `budget` bytes.
+pub fn ReplayHistory.new(budget: u64) -> ReplayHistory {
+    ReplayHistory { entries: [], cutoff_us: 0u64, bytes: 0u64, budget, dropped: 0u64 }
+}
+
+priv fn ReplayHistory.remove(mut h: ReplayHistory, index: u64) {
+    if h.entries.try_remove(index) is .Some(entry) {
+        h.bytes -= entry.gif.len() + REPLAY_ENTRY_BYTES
+    }
+}
+
+/// Drops frames that ended by `cutoff_us`, keeping the one that spans the boundary. A later
+/// dropped change must never extend an old frame past its true end.
+pub fn ReplayHistory.trim(mut h: ReplayHistory, cutoff_us: u64) {
+    h.cutoff_us = cutoff_us
+    while h.entries.len() > 0u64 && h.entries[0u64].end_us <= cutoff_us {
+        h.remove(0u64)
+    }
+}
+
+/// Compresses and stores one frame, then thins the history back into its budget.
+pub fn ReplayHistory.add(
+    mut h: ReplayHistory,
+    frame: RgbaFrame,
+    at_us: u64,
+    end_us: u64,
+) -> () fails { RecordError } {
+    let gif = try {
+        let full = full_frame(frame.width.to_u16(), frame.height.to_u16(), frame.data.view_of(), 0u16)?
+        encode_gif_frame(full)?
+    } catch { _ => fail RecordError.Encode }
+    h.bytes += gif.len() + REPLAY_ENTRY_BYTES
+    h.entries.push(ReplayEntry { gif, at_us, end_us })
+    // Merge short spans into their successors, preserving motion throughout the window instead
+    // of keeping only a burst at the very end.
+    while h.bytes > h.budget && h.entries.len() > 0u64 {
+        let shortest = 0u64
+        let best = std.u64.MAX
+        let start = h.cutoff_us
+        for i in 0..(h.entries.len() - 1u64) {
+            let end = h.entries[i].end_us
+            let span = std.u64.saturating_sub(end, start)
+            if span < best {
+                best = span
+                shortest = i
+            }
+            start = end
+        }
+        h.remove(shortest)
+        h.dropped += 1u64
+    }
+}
+
+/// The current time in 100 ns ticks, the unit of `Timing`.
+pub fn clock_ticks() -> i64 needs { std.sys.Clock } {
+    (std.sys.Clock.now() / 100u64).to_i64()
+}
+
+/// The collector task: compresses segments until the queue closes. Static history is pruned on
+/// active time too, so a long pause leaves exactly the replay available when it started. Setting
+/// `cancelled` before closing the queue skips the remaining compression.
+pub fn replay_collect(
+    queue: std.sync.Channel<ReplaySegment>,
+    cancelled: std.sync.Atomic<bool>,
+    timing: std.sync.Mutex<Timing>,
+    window_us: u64,
+) -> ReplayHistory needs { std.sys.Clock } fails { RecordError } {
+    let history = ReplayHistory.new(REPLAY_HISTORY_BYTES)
+    loop {
+        // Even if the desktop goes completely still, release expired pixels.
+        let wait_us = if history.entries.len() == 0u64 {
+            window_us
+        } else {
+            let expires = history.entries[0u64].end_us + window_us
+            std.num.max<u64>(std.u64.saturating_sub(expires, active_now(timing)), 250_000u64)
+        }
+        match queue.recv_timeout(wait_us * 1000u64) {
+            .Ok(segment) => {
+                if cancelled.load(std.sync.Ordering.Relaxed) { break }
+                history.trim(std.u64.saturating_sub(segment.end_us, window_us))
+                history.add(segment.frame, segment.at_us, segment.end_us) catch {
+                    e => {
+                        queue.close()
+                        fail e
+                    }
+                }
+            }
+            .Err(.Timeout) => history.trim(std.u64.saturating_sub(active_now(timing), window_us)),
+            .Err(.Closed) => break,
+        }
+    }
+    history
+}
+
+priv fn active_now(timing: std.sync.Mutex<Timing>) -> u64 needs { std.sys.Clock } {
+    let now = clock_ticks()
+    timing.with { mut t => t.elapsed(now) }
+}
+
+priv const REPLAY_STAMP: Stamp = Stamp { year: 2026u16, month: 12u8, day: 12u8, hour: 10u8, minute: 11u8, second: 12u8 }
+
+priv fn replay_frame(red: u8) -> RgbaFrame {
+    let data: Vec<u8> = Vec.with_capacity_u8(32u64 * 16u64 * 4u64)
+    for _ in 0..(32u64 * 16u64) {
+        data.push(red)
+        data.push(0u8)
+        data.push(0u8)
+        data.push(255u8)
+    }
+    RgbaFrame { width: 32u32, height: 16u32, data }
+}
+
+/// Records `(red, ms)` frames with the collector task.
+priv fn replay_record(
+    seconds: u32,
+    pushes: [(u8, u64)],
+) -> (Replay, ReplayHistory) needs { std.sys.Clock, std.tasks.Tasks } fails { RecordError } {
+    let r = Replay.new(PipelineConfig.new(32u32, 16u32, 15u32), seconds)?
+    let window = r.window_us
+    let queue: std.sync.Channel<ReplaySegment> = std.sync.Channel.new<ReplaySegment>(r.capacity())
+    defer std.sync.Channel.release(move queue)
+    let cancelled = std.sync.Atomic.new<bool>(false)
+    let timing = std.sync.Mutex.new<Timing>(Timing.new(clock_ticks(), std.u64.MAX))
+    let (collected, pushed) = scope {
+        let worker: std.tasks.Task<ReplayHistory, RecordError> = fork {
+            replay_collect(queue, cancelled, timing, window)?
+        }
+        let pushed: Result<bool, RecordError> = try {
+            for (red, ms) in pushes {
+                r.push(queue, replay_frame(red), ms * 1000u64)?
+            }
+            .Ok(true)
+        } catch { e => .Err(e) }
+        queue.close()
+        (std.tasks.Task.join(move worker), pushed)
+    }
+    let _ = std.sync.Mutex.into_inner(move timing)
+    let _ = pushed?
+    let history = collected?
+    (r, history)
+}
+
+/// Runs a whole session and compares every `(red, delay_cs)` frame of the published GIF, its
+/// stats and the files left in the folder.
+priv fn replay_saves(
+    seconds: u32,
+    pushes: [(u8, u64)],
+    stop_ms: u64,
+    expected: [(u8, u32)],
+) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails {
+    RecordError,
+    std.sys.IoError,
+    image.Error,
+} {
+    let (r, history) = replay_record(seconds, pushes)?
+    let d = std.r#test.TempDir.with_prefix("grif-replay")?
+    defer d.close_quiet()
+    let done = r.finish(move history, stop_ms * 1000u64, d.path(), 1u64, REPLAY_STAMP)?
+    let files = std.sys.Fs.list(d.path())?.len()
+    let gif = std.sys.Fs.read(done.path)?
+    let reader = image.gif_open(gif.view_of(), image.Caps.default())?
+    let total = 0u64
+    for (red, delay) in expected {
+        let next = image.gif_next(gif.view_of(), mut reader)?
+        let .Some(frame) = next else { return false }
+        if frame.delay_ms != delay * 10u32 { return false }
+        if !std.bytes.eq(reader.frame.pixels.view_of(), replay_frame(red).data.view_of()) { return false }
+        total += delay.to_u64()
+    }
+    let ended = image.gif_next(gif.view_of(), mut reader)? is .None
+    ended && files == 1u64 && done.stats == EncodeStats { frames: expected.len(), total_cs: total }
+}
+
+test "saves only the window after hours armed including static overlap" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let pushes = [(1u8, 0u64), (2u8, 3_599_000u64), (3u8, 3_602_349u64), (3u8, 3_605_000u64)]
+        // Round the transition 2195 ms after the cutoff, not two rounded session times.
+        assert replay_saves(10u32, pushes, 3_610_154u64, [(2u8, 220u32), (3u8, 780u32)])?
+    }
+}
+
+test "exact cutoff and shutdown callbacks cannot leak into the gif" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let pushes = [(1u8, 0u64), (2u8, 8_000u64), (3u8, 10_000u64), (4u8, 28_000u64), (5u8, 29_000u64)]
+        assert replay_saves(20u32, pushes, 28_000u64, [(2u8, 200u32), (3u8, 1800u32)])?
+    }
+}
+
+test "a static screen needs no new frame even after a day" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert replay_saves(30u32, [(42u8, 22u64)], 86_400_000u64, [(42u8, 3000u32)])?
+    }
+}
+
+test "a short session and sub-centisecond tail preserve total and latest pixels" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert replay_saves(10u32, [(1u8, 0u64), (2u8, 999u64)], 1000u64, [(1u8, 98u32), (2u8, 2u32)])?
+    }
+}
+
+test "replay saturation does not extend an expired frame or lose the latest change" {
+    let r = Replay.new(PipelineConfig.new(32u32, 16u32, 15u32), 10u32)?
+    let queue: std.sync.Channel<ReplaySegment> = std.sync.Channel.new<ReplaySegment>(1u64)
+    defer std.sync.Channel.release(move queue)
+    let history = ReplayHistory.new(REPLAY_HISTORY_BYTES)
+    // The single slot stays taken from the second frame on, so every later send finds it full.
+    for i in 1u64..=8u64 {
+        r.push(queue, replay_frame(i.to_u8()), i * REPLAY_SECOND_US - REPLAY_SECOND_US)?
+    }
+    let first = queue.try_recv()
+    let .Ok(segment) = first else { assert false; return }
+    assert segment.at_us == 0u64 && segment.end_us == REPLAY_SECOND_US
+    history.add(segment.frame, segment.at_us, segment.end_us)?
+    r.push(queue, replay_frame(9u8), 9u64 * REPLAY_SECOND_US)?
+    let second = queue.try_recv()
+    let .Ok(last) = second else { assert false; return }
+    assert last.at_us == 7u64 * REPLAY_SECOND_US && last.end_us == 9u64 * REPLAY_SECOND_US
+    assert last.frame == replay_frame(8u8)
+    assert r.coalesced == 6u64
+}
+
+test "compressed history thins motion across the window within budget" {
+    let history = ReplayHistory.new(1024u64)
+    for i in 0u64..100u64 {
+        history.add(replay_frame(i.to_u8()), i * 100_000u64, (i + 1u64) * 100_000u64)?
+        let allocated = 0u64
+        for entry in history.entries {
+            allocated += entry.gif.len() + REPLAY_ENTRY_BYTES
+        }
+        assert allocated == history.bytes && allocated <= 1024u64
+    }
+    assert history.entries[0u64].end_us <= 5u64 * REPLAY_SECOND_US
+    let newest = history.entries[history.entries.len() - 1u64]
+    assert newest.end_us == 10u64 * REPLAY_SECOND_US
+    // The local palette starts after the 8-byte control extension and 10-byte descriptor.
+    assert newest.gif[18u64] == 99u8
+    history.trim(10u64 * REPLAY_SECOND_US)
+    assert history.entries.len() == 0u64 && history.bytes == 0u64
+}
+
+test "invalid replays are refused and an empty one never creates the output directory" {
+    let cfg = PipelineConfig.new(32u32, 16u32, 15u32)
+    assert replay_refusal(cfg, 11u32) == .Some(RecordError.InvalidWindow)
+    cfg.queue_budget = 32u64 * 16u64 * 4u64 - 1u64
+    assert replay_refusal(cfg, 10u32) == .Some(RecordError.OverBudget)
+    cfg = PipelineConfig.new(0u32, 16u32, 15u32)
+    assert replay_refusal(cfg, 10u32) == .Some(RecordError.InvalidSize)
+
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("grif-replay-empty")?
+        defer d.close_quiet()
+        let out = d.join("out")?
+        let r = Replay.new(PipelineConfig.new(32u32, 16u32, 15u32), 20u32)?
+        let error: Option<RecordError> = try {
+            let _ = r.finish(ReplayHistory.new(1024u64), REPLAY_SECOND_US, out, 1u64, REPLAY_STAMP)?
+            .None
+        } catch { e => .Some(e) }
+        assert error == .Some(RecordError.NoFrames)
+        assert !std.sys.Fs.exists(out)?
+    }
+}
+
+priv fn replay_refusal(cfg: PipelineConfig, seconds: u32) -> Option<RecordError> {
+    try {
+        let _ = Replay.new(cfg, seconds)?
+        .None
+    } catch { e => .Some(e) }
+}

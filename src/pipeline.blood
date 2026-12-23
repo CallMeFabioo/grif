@@ -1,0 +1,366 @@
+//! Recording pipeline: timeline -> bounded queue -> encoder task -> temp file -> publish.
+//!
+//! Independent of the frame source: Windows capture feeds `Pipeline.push`, tests use synthetic
+//! frames. `push` never blocks: when the queue is full the frame is coalesced (reduces FPS,
+//! preserves duration).
+//!
+//! Blood tasks are scoped, so the caller owns the queue and runs `encode_queue` in a `fork`
+//! inside its own `scope`; `record_frames` shows the whole wiring.
+namespace grif
+
+/// Recording dimensions, frame rate and the byte budget of the queue.
+@derive(Copy, Eq, std.Show)
+pub struct PipelineConfig {
+    pub width: u32
+    pub height: u32
+    pub fps: u32
+    /// Byte budget of the queue between capture and encoder.
+    pub queue_budget: u64
+    pub queue_max_frames: u64
+}
+
+/// Defaults: a 64 MiB queue of at most 8 frames.
+pub fn PipelineConfig.new(width: u32, height: u32, fps: u32) -> PipelineConfig {
+    PipelineConfig { width, height, fps, queue_budget: 64u64 << 20u64, queue_max_frames: 8u64 }
+}
+
+/// Bytes of one RGBA frame.
+pub fn PipelineConfig.frame_bytes(c: PipelineConfig) -> u64 {
+    c.width.to_u64() * c.height.to_u64() * 4u64
+}
+
+/// Queue capacity in frames for this configuration.
+pub fn PipelineConfig.capacity(c: PipelineConfig) -> u64 {
+    queue_capacity(c.frame_bytes(), c.queue_budget, c.queue_max_frames)
+}
+
+/// Queue capacity in frames: fits the budget, between 1 and `max_frames`.
+pub fn queue_capacity(frame_bytes: u64, budget: u64, max_frames: u64) -> u64 {
+    let per = std.num.max<u64>(frame_bytes, 1u64)
+    let top = std.num.max<u64>(max_frames, 1u64)
+    std.num.clamp<u64>(budget / per, 1u64, top)
+}
+
+/// Why a recording could not be saved.
+@derive(Copy, Eq, std.Show)
+pub enum RecordError {
+    /// The temporary file could not be created.
+    Create
+    /// The encoder rejected a frame.
+    Encode
+    /// Writing or syncing the GIF failed.
+    Write
+    /// The finished GIF could not be published under its final name.
+    Publish
+    /// The encoder task stopped before the recording ended.
+    EncoderStopped
+    /// Nothing was captured.
+    NoFrames
+    /// A frame or the configuration has invalid dimensions.
+    InvalidSize
+    /// Replays last 10, 20 or 30 seconds.
+    InvalidWindow
+    /// The selection does not fit the frame queue.
+    OverBudget
+}
+
+/// The message shown to the user.
+pub fn RecordError.message(e: RecordError) -> str {
+    match e {
+        .Create => "could not create the GIF file",
+        .Encode => "error encoding GIF",
+        .Write => "error saving GIF",
+        .Publish => "could not save the GIF",
+        .EncoderStopped => "the GIF encoder stopped unexpectedly",
+        .NoFrames => "no frames were captured",
+        .InvalidSize => "invalid recording dimensions",
+        .InvalidWindow => "choose a replay duration of 10, 20 or 30 seconds",
+        .OverBudget => "the selection exceeds the capture memory budget; select a smaller area",
+    }
+}
+
+/// A published recording.
+@derive(Eq, std.Show)
+pub struct Finished {
+    pub path: str
+    pub stats: EncodeStats
+    pub coalesced: u64
+}
+
+/// The producer side: timing, deduplication and non-blocking hand-off to the queue.
+pub struct Pipeline {
+    priv timeline: Timeline<RgbaFrame>
+    priv failed: bool
+    priv duplicates: u64
+}
+
+/// Starts the producer for `cfg`.
+pub fn Pipeline.new(cfg: PipelineConfig) -> Pipeline {
+    Pipeline { timeline: Timeline.new<RgbaFrame>(cfg.fps), failed: false, duplicates: 0u64 }
+}
+
+/// Receives a frame `t_us` microseconds after the start. Never blocks: a full queue
+/// coalesces the frame into the pending one.
+pub fn Pipeline.push(
+    mut p: Pipeline,
+    queue: std.sync.Channel<Timed<RgbaFrame>>,
+    move frame: RgbaFrame,
+    t_us: u64,
+) -> () fails { RecordError } {
+    if p.failed { fail RecordError.EncoderStopped }
+    // Repeated content (another part of the monitor changed): the pending keeps holding.
+    if p.timeline.same_as_pending(frame) {
+        p.duplicates += 1u64
+        return
+    }
+    let done = p.timeline.push(move frame, t_us)
+    let .Some(item) = done else { return }
+    match queue.try_send(move item) {
+        .Ok(_) => {},
+        .Err(.Full { item }) => p.timeline.reclaim(item),
+        .Err(.Closed { .. }) => {
+            p.failed = true
+            fail RecordError.EncoderStopped
+        }
+    }
+}
+
+/// Frames replaced by newer content or dropped as duplicates so far.
+pub fn Pipeline.coalesced(p: Pipeline) -> u64 {
+    p.timeline.coalesced + p.duplicates
+}
+
+/// Ends the recording at `stop_us`: hands the last frame to the encoder (waiting for room),
+/// then closes the queue. Returns the coalesced count.
+pub fn Pipeline.finish(
+    move p: Pipeline,
+    queue: std.sync.Channel<Timed<RgbaFrame>>,
+    stop_us: u64,
+) -> u64 fails { RecordError } {
+    let coalesced = p.coalesced()
+    let timeline = std.mem.replace(mut p.timeline, Timeline.new<RgbaFrame>(1u32))
+    let last = timeline.finish(stop_us)
+    let sent = if last is .Some(item) {
+        match queue.send(move item) {
+            .Ok(_) => true,
+            .Err(_) => false,
+        }
+    } else {
+        true
+    }
+    queue.close()
+    if p.failed || !sent { fail RecordError.EncoderStopped }
+    coalesced
+}
+
+/// The encoder task: takes frames until the queue closes and streams the synced GIF to `fd`,
+/// which the caller closes after joining. On failure it closes the queue so the producer sees
+/// `EncoderStopped`.
+pub fn encode_queue(
+    queue: std.sync.Channel<Timed<RgbaFrame>>,
+    fd: std.os.Fd,
+    width: u32,
+    height: u32,
+) -> EncodeStats needs { std.sys.Fs } fails { RecordError } {
+    encode_into(queue, fd, width, height) catch {
+        e => {
+            queue.close()
+            fail e
+        }
+    }
+}
+
+priv fn encode_into(
+    queue: std.sync.Channel<Timed<RgbaFrame>>,
+    fd: std.os.Fd,
+    width: u32,
+    height: u32,
+) -> EncodeStats needs { std.sys.Fs } fails { RecordError } {
+    let enc = GifEncoder.new(width, height) catch { _ => fail RecordError.InvalidSize }
+    loop {
+        let next: Option<Timed<RgbaFrame>> = try { .Some(queue.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+        let .Some(item) = next else { break }
+        let delay = item.delay_cs
+        enc.push(move item.frame, delay) catch { _ => fail RecordError.Encode }
+        let chunk = enc.take_written()
+        std.sys.Fs.write_all(fd, chunk.view_of()) catch { std.sys.IoError { .. } => fail RecordError.Write }
+    }
+    let stats = enc.stats
+    let tail = enc.finish()
+    std.sys.Fs.write_all(fd, tail.view_of()) catch { std.sys.IoError { .. } => fail RecordError.Write }
+    std.sys.Fs.sync(fd, std.os.SyncMode.Stable) catch { std.sys.IoError { .. } => fail RecordError.Write }
+    stats
+}
+
+/// Records already-captured frames (`(frame, t_us)`) through the full pipeline and publishes
+/// the GIF in `dir`. Used by the demo and tests; live capture wires the same pieces.
+pub fn record_frames(
+    dir: str,
+    unique: u64,
+    cfg: PipelineConfig,
+    frames: [(RgbaFrame, u64)],
+    stop_us: u64,
+    stamp: Stamp,
+) -> Finished needs { std.sys.Fs, std.tasks.Tasks } fails { RecordError } {
+    if cfg.width == 0u32 || cfg.height == 0u32 || cfg.width > 65535u32 || cfg.height > 65535u32 {
+        fail RecordError.InvalidSize
+    }
+    let (temp, fd) = TempGif.create(dir, unique) catch { std.sys.IoError { .. } => fail RecordError.Create }
+    let queue: std.sync.Channel<Timed<RgbaFrame>> = std.sync.Channel.new<Timed<RgbaFrame>>(cfg.capacity())
+    defer std.sync.Channel.release(move queue)
+    let p = Pipeline.new(cfg)
+    let (encoded, produced): (Result<EncodeStats, RecordError>, Result<u64, RecordError>) = scope {
+        let worker: std.tasks.Task<EncodeStats, RecordError> = fork {
+            encode_queue(queue, fd, cfg.width, cfg.height)?
+        }
+        let produced: Result<u64, RecordError> = try {
+            for i in 0..frames.len() {
+                p.push(queue, frames[i].0.clone(), frames[i].1)?
+            }
+            .Ok(p.finish(queue, stop_us)?)
+        } catch {
+            e => {
+                queue.close()
+                .Err(e)
+            }
+        }
+        (std.tasks.Task.join(move worker), produced)
+    }
+    let closed = try {
+        std.sys.Fs.close(move fd)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let (stats, coalesced) = match (encoded, produced) {
+        (.Ok(stats), .Ok(coalesced)) => (stats, coalesced),
+        (.Err(e), _) => {
+            temp.abandon()
+            fail e
+        }
+        (_, .Err(e)) => {
+            temp.abandon()
+            fail e
+        }
+    }
+    if !closed {
+        temp.abandon()
+        fail RecordError.Write
+    }
+    let path = temp.publish(stamp) catch { std.sys.IoError { .. } => fail RecordError.Publish }
+    Finished { path, stats, coalesced }
+}
+
+priv fn pipe_frame(v: u8) -> RgbaFrame {
+    let data: Vec<u8> = Vec.with_capacity_u8(16u64 * 8u64 * 4u64)
+    for _ in 0..(16u64 * 8u64) {
+        data.push(v)
+        data.push(v)
+        data.push(v)
+        data.push(255u8)
+    }
+    RgbaFrame { width: 16u32, height: 8u32, data }
+}
+
+priv const PIPE_STAMP: Stamp = Stamp { year: 2026u16, month: 1u8, day: 2u8, hour: 3u8, minute: 4u8, second: 5u8 }
+
+/// `(delay_cs, first red byte)` of every frame of the GIF at `path`.
+priv fn pipe_decode(path: str) -> Vec<(u32, u8)> needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let gif = std.sys.Fs.read(path)?
+    let reader = image.gif_open(gif.view_of(), image.Caps.default())?
+    let out: Vec<(u32, u8)> = Vec.new()
+    loop {
+        let next = image.gif_next(gif.view_of(), mut reader)?
+        let .Some(frame) = next else { break }
+        out.push((frame.delay_ms / 10u32, reader.frame.pixels[0u64]))
+    }
+    out
+}
+
+test "queue capacity fits the budget between one and the frame cap" {
+    assert queue_capacity(100u64, 1000u64, 8u64) == 8u64
+    assert queue_capacity(400u64, 1000u64, 8u64) == 2u64
+    assert queue_capacity(5000u64, 1000u64, 8u64) == 1u64
+    assert queue_capacity(0u64, 1000u64, 0u64) == 1u64
+}
+
+test "gif duration matches real duration including a static segment" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = std.r#test.TempDir.with_prefix("grif-pipe-dur")?
+        defer d.close_quiet()
+        let frames = [(pipe_frame(0u8), 10_000u64), (pipe_frame(100u8), 500_000u64), (pipe_frame(200u8), 1_000_000u64)]
+        // Two seconds of static screen until stop.
+        let done = record_frames(d.path(), 1u64, PipelineConfig.new(16u32, 8u32, 15u32), frames, 3_000_000u64, PIPE_STAMP)?
+        assert done.stats.total_cs == 300u64
+        let decoded = pipe_decode(done.path)?
+        assert decoded.len() == 3u64
+        let total = decoded[0u64].0 + decoded[1u64].0 + decoded[2u64].0
+        assert total == 300u32
+        assert decoded[2u64].0 == 200u32
+        assert decoded[2u64].1 >= 195u8
+        // Only the published GIF, no temporary files.
+        assert std.sys.Fs.list(d.path())?.len() == 1u64
+    }
+}
+
+test "repeated frames do not create new frames but preserve time" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = std.r#test.TempDir.with_prefix("grif-pipe-dup")?
+        defer d.close_quiet()
+        let frames: Vec<(RgbaFrame, u64)> = Vec.new()
+        for i in 0u64..20u64 {
+            frames.push((pipe_frame(7u8), i * 100_000u64))
+        }
+        let done = record_frames(d.path(), 1u64, PipelineConfig.new(16u32, 8u32, 15u32), frames.view_of(), 2_500_000u64, PIPE_STAMP)?
+        assert done.stats.frames == 1u64
+        assert done.stats.total_cs == 250u64
+        assert done.coalesced == 19u64
+    }
+}
+
+test "a saturated queue never blocks the producer and preserves duration" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = std.r#test.TempDir.with_prefix("grif-pipe-sat")?
+        defer d.close_quiet()
+        let cfg = PipelineConfig.new(16u32, 8u32, 50u32)
+        cfg.queue_max_frames = 1u64
+        let queue: std.sync.Channel<Timed<RgbaFrame>> = std.sync.Channel.new<Timed<RgbaFrame>>(cfg.capacity())
+        defer std.sync.Channel.release(move queue)
+        let p = Pipeline.new(cfg)
+        // No encoder is running yet: every push past the first queued frame must coalesce
+        // instead of waiting.
+        for i in 0u64..2000u64 {
+            p.push(queue, pipe_frame((i % 250u64).to_u8()), i * 20_000u64)?
+        }
+        assert queue.len() == 1u64
+        assert p.coalesced() > 1900u64
+        let (temp, fd) = TempGif.create(d.path(), 1u64)?
+        let encoded: Result<EncodeStats, RecordError> = scope {
+            let worker: std.tasks.Task<EncodeStats, RecordError> = fork {
+                encode_queue(queue, fd, cfg.width, cfg.height)?
+            }
+            let finished: Result<u64, RecordError> = try { .Ok(p.finish(queue, 40_000_000u64)?) } catch { e => .Err(e) }
+            let encoded = std.tasks.Task.join(move worker)
+            assert finished is .Ok(_)
+            encoded
+        }
+        std.sys.Fs.close(move fd)?
+        let stats = encoded?
+        assert stats.total_cs == 4000u64
+        assert stats.frames == 2u64
+        let path = temp.publish(PIPE_STAMP)?
+        let decoded = pipe_decode(path)?
+        assert decoded.len() == 2u64
+    }
+}
+
+test "a stopped encoder surfaces on the next push" {
+    let queue: std.sync.Channel<Timed<RgbaFrame>> = std.sync.Channel.new<Timed<RgbaFrame>>(1u64)
+    defer std.sync.Channel.release(move queue)
+    queue.close()
+    let p = Pipeline.new(PipelineConfig.new(16u32, 8u32, 15u32))
+    p.push(queue, pipe_frame(1u8), 0u64)?
+    let stopped = try {
+        p.push(queue, pipe_frame(2u8), 500_000u64)?
+        false
+    } catch { e => e == RecordError.EncoderStopped }
+    assert stopped
+}

@@ -76,8 +76,7 @@ pub fn GifWriter.new_looping(width: u16, height: u16, loop_count: u16) -> GifWri
 }
 
 /// Appends one frame (graphic control extension, descriptor, local palette, LZW data).
-pub fn GifWriter.write_frame(mut w: GifWriter, f: GifFrameData) -> () fails { GifError } {
-    if w.done { fail GifError.Closed }
+priv fn gif_push_frame(mut out: Vec<u8>, f: GifFrameData) -> () fails { GifError } {
     if f.width == 0u16 || f.height == 0u16 { fail GifError.EmptyFrame }
     if f.palette.len() == 0u64 || f.palette.len() > GIF_MAX_COLORS * 3u64 || f.palette.len() % 3u64 != 0u64 {
         fail GifError.BadPalette
@@ -89,35 +88,68 @@ pub fn GifWriter.write_frame(mut w: GifWriter, f: GifFrameData) -> () fails { Gi
     let bits = gif_palette_bits(entries)
     // Graphic control extension.
     let has_transparent = f.transparent is .Some(_)
-    w.out.push(0x21u8)
-    w.out.push(0xf9u8)
-    w.out.push(0x04u8)
+    out.push(0x21u8)
+    out.push(0xf9u8)
+    out.push(0x04u8)
     let flags = ((f.disposal & 7u8) << 2u8) | (if has_transparent { 1u8 } else { 0u8 })
-    w.out.push(flags)
-    gif_word(mut w.out, f.delay_cs.to_u32())
+    out.push(flags)
+    gif_word(mut out, f.delay_cs.to_u32())
     match f.transparent {
-        .Some(index) => w.out.push(index),
-        .None => w.out.push(0u8),
+        .Some(index) => out.push(index),
+        .None => out.push(0u8),
     }
-    w.out.push(0u8)
+    out.push(0u8)
     // Image descriptor with a local color table.
-    w.out.push(0x2cu8)
-    gif_word(mut w.out, f.left.to_u32())
-    gif_word(mut w.out, f.top.to_u32())
-    gif_word(mut w.out, f.width.to_u32())
-    gif_word(mut w.out, f.height.to_u32())
-    w.out.push(0x80u8 | (bits - 1u32).to_u8())
+    out.push(0x2cu8)
+    gif_word(mut out, f.left.to_u32())
+    gif_word(mut out, f.top.to_u32())
+    gif_word(mut out, f.width.to_u32())
+    gif_word(mut out, f.height.to_u32())
+    out.push(0x80u8 | (bits - 1u32).to_u8())
     let table_bytes = (1u32 << bits).to_u64() * 3u64
     let copied = std.num.min<u64>(f.palette.len(), table_bytes)
     let src = f.palette.view_of()
-    w.out.push_bytes(src[0u64..copied])
+    out.push_bytes(src[0u64..copied])
     if copied < table_bytes {
-        std.Vec.resize_u8(mut w.out, w.out.len() + (table_bytes - copied), 0u8)
+        std.Vec.resize_u8(mut out, out.len() + (table_bytes - copied), 0u8)
     }
     let min_code = if bits < 2u32 { 2u32 } else { bits }
-    w.out.push(min_code.to_u8())
+    out.push(min_code.to_u8())
     let compressed = lzw_encode(f.indices.view_of(), min_code)
-    w.out.push_bytes(compressed.view_of())
+    out.push_bytes(compressed.view_of())
+}
+
+/// Appends one frame to the stream.
+pub fn GifWriter.write_frame(mut w: GifWriter, f: GifFrameData) -> () fails { GifError } {
+    if w.done { fail GifError.Closed }
+    gif_push_frame(mut w.out, f)?
+}
+
+/// Offset of the little-endian delay in an encoded frame.
+const GIF_DELAY_AT: u64 = 4u64
+
+/// Encodes one frame on its own, exactly sized, so it can be kept in memory and written later
+/// with `GifWriter.write_encoded`.
+pub fn encode_gif_frame(f: GifFrameData) -> Vec<u8> fails { GifError } {
+    let out: Vec<u8> = Vec.new()
+    gif_push_frame(mut out, f)?
+    out.slice(0u64, out.len())
+}
+
+/// Appends a frame from `encode_gif_frame` with its final delay.
+pub fn GifWriter.write_encoded(mut w: GifWriter, encoded: [u8], delay_cs: u16) -> () fails { GifError } {
+    if w.done { fail GifError.Closed }
+    if encoded.len() < 20u64 { fail GifError.EmptyFrame }
+    w.out.push_bytes(encoded[0u64..GIF_DELAY_AT])
+    gif_word(mut w.out, delay_cs.to_u32())
+    w.out.push_bytes(encoded[GIF_DELAY_AT + 2u64..encoded.len()])
+}
+
+/// Takes the bytes written so far so a caller can stream them to a file. Later frames and
+/// `finish` append to a fresh buffer.
+pub fn GifWriter.take_written(mut w: GifWriter) -> Vec<u8> {
+    let written = std.mem.take(mut w.out)
+    move written
 }
 
 /// Ends the stream with the trailer.
@@ -268,106 +300,138 @@ pub struct IndexedImage {
     pub transparent: Option<u8>
 }
 
-priv fn color_distance(a: u32, b: u32) -> u64 {
-    let dr = (a & 0xffu32).to_i64() - (b & 0xffu32).to_i64()
-    let dg = ((a >> 8u32) & 0xffu32).to_i64() - ((b >> 8u32) & 0xffu32).to_i64()
-    let db = ((a >> 16u32) & 0xffu32).to_i64() - ((b >> 16u32) & 0xffu32).to_i64()
-    (dr * dr + dg * dg + db * db).to_u64()
+/// Slots of the exact-palette table: four per color keep the probes short.
+const PALETTE_SLOTS: u64 = 1024u64
+/// Slots of the direct-mapped memo in front of the NeuQuant search.
+const NQ_MEMO_SLOTS: u64 = 16384u64
+
+/// `r, g, b, a` as one word that sorts like the bytes.
+priv fn rgba_word(rgba: [u8], at: u64) -> u32 {
+    (rgba[at].to_u32() << 24u32) | (rgba[at + 1u64].to_u32() << 16u32) | (rgba[at + 2u64].to_u32() << 8u32) | rgba[at + 3u64].to_u32()
+}
+
+@overflow(wrap)
+priv fn color_slot(color: u32, slots: u64) -> u64 {
+    ((color * 0x9e37_79b1u32) >> 8u32).to_u64() & (slots - 1u64)
 }
 
 /// Indexes RGBA pixels into at most 256 palette entries.
 ///
-/// Opaque pixels with at most 256 distinct colors keep their exact colors. More colors are
-/// reduced to the most frequent 256 by nearest-RGB lookup (NeuQuant-quality reduction is a
-/// later parity step). Any fully transparent pixel reserves one index.
-@overflow(wrap)
+/// Visible pixels become opaque and all fully transparent ones share a single entry. Up to 256
+/// distinct colors keep their exact values; more are reduced with NeuQuant.
 pub fn quantize_rgba(rgba: [u8], width: u32, height: u32) -> IndexedImage fails { GifError } {
     let total = width.to_u64() * height.to_u64()
     if rgba.len() / 4u64 < total || total == 0u64 { fail GifError.BadIndices }
-    let counts: Map<u32, u64> = Map.new<u32, u64>()
-    let has_alpha = false
+    let colors: Vec<u32> = Vec.with_capacity<u32>(total)
+    let hole: Option<u32> = .None
     for i in 0..total {
-        let at = i * 4u64
-        let alpha = rgba[at + 3u64]
-        let key = if alpha == 0u8 {
-            has_alpha = true
-            0u32
+        let word = rgba_word(rgba, i * 4u64)
+        if word & 0xffu32 != 0u32 {
+            colors.push(word | 0xffu32)
+        } else if hole is .Some(first) {
+            colors.push(first)
         } else {
-            rgba[at].to_u32() | (rgba[at + 1u64].to_u32() << 8u32) | (rgba[at + 2u64].to_u32() << 16u32) | 0x0100_0000u32
-        }
-        let count = counts.lookup(key) ?? 0u64
-        counts.insert(key, count + 1u64)
-    }
-    let budget = if has_alpha { GIF_MAX_COLORS - 1u64 } else { GIF_MAX_COLORS }
-    let entries = counts.len()
-    let colors: Vec<u32> = Vec.new()
-    if entries <= budget {
-        for key in counts.keys_view() {
-            colors.push(key)
-        }
-    } else {
-        // Keep the most frequent colors; ties go to the smaller color word.
-        let ranked: Vec<(u64, u32)> = Vec.new()
-        for key in counts.keys_view() {
-            ranked.push((counts.get(key) ?? 0u64, key))
-        }
-        ranked.sort_by { (a: (u64, u32), b: (u64, u32)) -> Ordering =>
-            if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) }
-        }
-        for i in 0..budget {
-            colors.push(ranked[i].1)
+            hole = .Some(word)
+            colors.push(word)
         }
     }
-    colors.sort()
-    let palette: Vec<u8> = Vec.with_capacity_u8(768u64)
-    for key in colors {
-        palette.push((key & 0xffu32).to_u8())
-        palette.push(((key >> 8u32) & 0xffu32).to_u8())
-        palette.push(((key >> 16u32) & 0xffu32).to_u8())
+    if exact_palette(colors.view_of(), hole) is .Some(image) { return image }
+    neuquant_palette(colors.view_of(), hole)
+}
+
+/// The image with its own colors, sorted; `None` at the 257th.
+priv fn exact_palette(colors: [u32], hole: Option<u32>) -> Option<IndexedImage> {
+    // Zero is empty, otherwise one plus the color's position in `found`.
+    let slots: Vec<u64> = Vec.filled(PALETTE_SLOTS, 0u64)
+    let found: Vec<u32> = Vec.with_capacity<u32>(GIF_MAX_COLORS)
+    let indices: Vec<u8> = Vec.with_capacity_u8(colors.len())
+    // Screen content comes in runs: look a color up only when it changes.
+    let last = 0u32
+    let last_index = 0u8
+    for i in 0..colors.len() {
+        let color = colors[i]
+        if i == 0u64 || color != last {
+            let slot = color_slot(color, PALETTE_SLOTS)
+            while slots[slot] != 0u64 && found[slots[slot] - 1u64] != color {
+                slot = (slot + 1u64) & (PALETTE_SLOTS - 1u64)
+            }
+            if slots[slot] == 0u64 {
+                if found.len() == GIF_MAX_COLORS { return .None }
+                found.push(color)
+                slots[slot] = found.len()
+            }
+            last = color
+            last_index = (slots[slot] - 1u64).to_u8()
+        }
+        indices.push(last_index)
     }
-    let transparent_index: Option<u8> = if has_alpha {
-        let index = colors.len().to_u8()
-        palette.push(0u8)
-        palette.push(0u8)
-        palette.push(0u8)
-        .Some(index)
+    // The table numbers colors as they appear; renumber them in sorted order.
+    let sorted = found.clone()
+    sorted.sort()
+    let rank: Vec<u8> = Vec.with_capacity_u8(found.len())
+    for color in found {
+        rank.push(sorted_position(sorted.view_of(), color))
+    }
+    for index in mut indices {
+        index = rank[index.to_u64()]
+    }
+    let palette: Vec<u8> = Vec.with_capacity_u8(sorted.len() * 3u64)
+    for color in sorted {
+        palette.push((color >> 24u32).to_u8())
+        palette.push(((color >> 16u32) & 0xffu32).to_u8())
+        palette.push(((color >> 8u32) & 0xffu32).to_u8())
+    }
+    let transparent: Option<u8> = if hole is .Some(color) {
+        .Some(sorted_position(sorted.view_of(), color))
     } else {
         .None
     }
-    // Cache each distinct source color's palette index in a direct-mapped table.
-    let cache_keys: Vec<u32> = Vec.filled(1u64 << 14u64, 0xffff_ffffu32)
-    let cache_vals: Vec<u8> = Vec.filled(1u64 << 14u64, 0u8)
-    let indices: Vec<u8> = Vec.with_capacity_u8(total)
-    for i in 0..total {
-        let at = i * 4u64
-        let alpha = rgba[at + 3u64]
-        if alpha == 0u8 {
-            indices.push(transparent_index ?? 0u8)
-            continue
-        }
-        let key = rgba[at].to_u32() | (rgba[at + 1u64].to_u32() << 8u32) | (rgba[at + 2u64].to_u32() << 16u32) | 0x0100_0000u32
-        let slot = ((key * 0x9e37_79b1u32) >> 18u32).to_u64()
-        if cache_keys[slot] == key {
-            indices.push(cache_vals[slot])
-            continue
-        }
-        let best = 0u64
-        let best_distance = std.u64.MAX
-        for c in 0..colors.len() {
-            let distance = color_distance(key, colors[c])
-            if distance < best_distance {
-                best_distance = distance
-                best = c
-            }
-        }
-        let index = best.to_u8()
-        cache_keys[slot] = key
-        cache_vals[slot] = index
-        indices.push(index)
-    }
-    IndexedImage { palette, indices, transparent: transparent_index }
+    .Some(IndexedImage { palette, indices, transparent })
 }
 
+priv fn sorted_position(sorted: [u32], color: u32) -> u8 {
+    let at = 0u64
+    while at < sorted.len() && sorted[at] < color {
+        at += 1u64
+    }
+    at.to_u8()
+}
+
+priv fn neuquant_palette(colors: [u32], hole: Option<u32>) -> IndexedImage {
+    let pixels: Vec<u8> = Vec.with_capacity_u8(colors.len() * 4u64)
+    for color in colors {
+        pixels.push((color >> 24u32).to_u8())
+        pixels.push(((color >> 16u32) & 0xffu32).to_u8())
+        pixels.push(((color >> 8u32) & 0xffu32).to_u8())
+        pixels.push((color & 0xffu32).to_u8())
+    }
+    let nq = NeuQuant.train(pixels.view_of(), NQ_SPEED)
+    // A memo entry is zero or `1 << 40 | index << 32 | color`.
+    let memo: Vec<u64> = Vec.filled(NQ_MEMO_SLOTS, 0u64)
+    let indices: Vec<u8> = Vec.with_capacity_u8(colors.len())
+    for color in colors {
+        let slot = color_slot(color, NQ_MEMO_SLOTS)
+        let entry = memo[slot]
+        if entry != 0u64 && entry & 0xffff_ffffu64 == color.to_u64() {
+            indices.push(((entry >> 32u64) & 0xffu64).to_u8())
+            continue
+        }
+        let index = nq_index(nq, color)
+        memo[slot] = (1u64 << 40u64) | (index.to_u64() << 32u64) | color.to_u64()
+        indices.push(index)
+    }
+    let transparent: Option<u8> = if hole is .Some(color) { .Some(nq_index(nq, color)) } else { .None }
+    IndexedImage { palette: nq.palette(), indices, transparent }
+}
+
+priv fn nq_index(nq: NeuQuant, color: u32) -> u8 {
+    nq.index_of(
+        (color >> 24u32).to_u8(),
+        ((color >> 16u32) & 0xffu32).to_u8(),
+        ((color >> 8u32) & 0xffu32).to_u8(),
+        (color & 0xffu32).to_u8(),
+    )
+}
 /// Encodes a sequence of RGBA frames into one looping GIF.
 pub fn encode_animation(frames: [(u32, u32, Vec<u8>, u16)], width: u32, height: u32) -> Vec<u8> fails { GifError } {
     let writer = GifWriter.new(width.to_u16(), height.to_u16())

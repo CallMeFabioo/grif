@@ -1,0 +1,332 @@
+//! NeuQuant Neural-Net Quantization Algorithm
+//! ------------------------------------------
+//!
+//! Copyright (c) 1994 Anthony Dekker
+//!
+//! NEUQUANT Neural-Net quantization algorithm by Anthony Dekker, 1994. See "Kohonen neural
+//! networks for optimal colour quantization" in "Network: Computation in Neural Systems" Vol. 5
+//! (1994) pp 351-367 for a discussion of the algorithm.
+//!
+//! Any party obtaining a copy of these files from the author, directly or indirectly, is granted,
+//! free of charge, a full and unrestricted irrevocable, world-wide, paid up, royalty-free,
+//! nonexclusive right and license to deal in this software and documentation files (the
+//! "Software"), including without limitation the rights to use, copy, modify, merge, publish,
+//! distribute, sublicense, and/or sell copies of the Software, and to permit persons who receive
+//! copies from any such party to do so, with the only requirement being that this copyright
+//! notice remain intact.
+//!
+//! Incorporated bugfixes and alpha channel handling from pngnq, http://pngnq.sourceforge.net
+//!
+//! Copyright (c) 2014 The Piston Developers
+//!
+//! Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+//! and associated documentation files (the "Software"), to deal in the Software without
+//! restriction, including without limitation the rights to use, copy, modify, merge, publish,
+//! distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+//! Software is furnished to do so, subject to the following conditions:
+//!
+//! The above copyright notice and this permission notice shall be included in all copies or
+//! substantial portions of the Software.
+//!
+//! THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+//! BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+//! NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+//! DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//!
+//! Port of the `color_quant` 1.1.0 crate for 256 colors, kept step for step so that both
+//! implementations produce the same palette and the same indices.
+namespace grif
+
+const NQ_SIZE: u64 = 256u64
+const NQ_INIT_ALPHA: i64 = 1024i64
+const NQ_BETA: f64 = 0.0009765625
+const NQ_RADIUS_DEC: i64 = 30i64
+const NQ_RADIUS_SHIFT: i64 = 6i64
+
+/// Training speed used for recordings: 1 is best and slowest, 30 fastest.
+pub const NQ_SPEED: u64 = 10u64
+
+/// A trained network: 256 colors sorted by green, with an index over green.
+pub struct NeuQuant {
+    /// `r, g, b, a` per neuron.
+    priv network: Vec<f64>
+    priv bias: Vec<f64>
+    priv freq: Vec<f64>
+    /// `r, g, b, a` per color.
+    priv colormap: Vec<i32>
+    priv netindex: Vec<u64>
+}
+
+/// Trains a 256-color network with every `speed`th pixel of `rgba`, `speed` in `1..=30`.
+pub fn NeuQuant.train(rgba: [u8], speed: u64) -> NeuQuant {
+    let nq = NeuQuant {
+        network: Vec.with_capacity<f64>(NQ_SIZE * 4u64),
+        bias: Vec.filled(NQ_SIZE, 0.0),
+        freq: Vec.filled(NQ_SIZE, 1.0 / 256.0),
+        colormap: Vec.with_capacity<i32>(NQ_SIZE * 4u64),
+        netindex: Vec.filled(256u64, 0u64),
+    }
+    for i in 0..NQ_SIZE {
+        let level = i.to_f64()
+        nq.network.push(level)
+        nq.network.push(level)
+        nq.network.push(level)
+        // Alpha starts low for dark neurons.
+        nq.network.push(if i < 16u64 { level * 16.0 } else { 255.0 })
+    }
+    nq.learn(rgba, std.num.clamp<u64>(speed, 1u64, 30u64))
+    for i in 0..(NQ_SIZE * 4u64) {
+        nq.colormap.push(nq_round(nq.network[i]))
+    }
+    nq.build_index()
+    nq
+}
+
+/// Rounds half away from zero and clamps to a byte.
+priv fn nq_round(v: f64) -> i32 {
+    if v <= 0.0 { return 0i32 }
+    if v >= 255.0 { return 255i32 }
+    let whole = v.to_i32()
+    if v - whole.to_f64() >= 0.5 { whole + 1i32 } else { whole }
+}
+
+priv fn nq_move(mut network: Vec<f64>, neuron: u64, alpha: f64, color: [f64; 4]) {
+    let at = neuron * 4u64
+    for c in 0..4u64 {
+        network[at + c] -= alpha * (network[at + c] - color[c])
+    }
+}
+
+/// Moves the neurons around `center` towards `color`, less with distance.
+priv fn NeuQuant.alter_neighbours(mut nq: NeuQuant, alpha: f64, rad: i64, center: i64, color: [f64; 4]) {
+    let lo = std.num.max<i64>(center - rad, 0i64)
+    let hi = std.num.min<i64>(center + rad, NQ_SIZE.to_i64())
+    let j = center + 1i64
+    let k = center - 1i64
+    let q = 0.0
+    let rad_sq = rad.to_f64() * rad.to_f64()
+    while j < hi || k > lo {
+        let a = alpha * (rad_sq - q * q) / rad_sq
+        q += 1.0
+        if j < hi {
+            nq_move(mut nq.network, j.to_u64(), a, color)
+            j += 1i64
+        }
+        if k > lo {
+            nq_move(mut nq.network, k.to_u64(), a, color)
+            k -= 1i64
+        }
+    }
+}
+
+priv fn nq_abs(v: f64) -> f64 {
+    if v < 0.0 { -v } else { v }
+}
+
+/// Finds the closest neuron and updates its frequency; returns the closest biased one.
+priv fn NeuQuant.contest(mut nq: NeuQuant, color: [f64; 4]) -> i64 {
+    let bestd = std.f64.MAX
+    let bestbiasd = std.f64.MAX
+    let bestpos = 0u64
+    let bestbiaspos = 0u64
+    for i in 0..NQ_SIZE {
+        let at = i * 4u64
+        let bias = nq.bias[i]
+        let limit = bestbiasd + bias
+        let dist = nq_abs(nq.network[at + 2u64] - color[2u64]) + nq_abs(nq.network[at] - color[0u64])
+        if dist < bestd || dist < limit {
+            dist += nq_abs(nq.network[at + 1u64] - color[1u64])
+            dist += nq_abs(nq.network[at + 3u64] - color[3u64])
+            if dist < bestd {
+                bestd = dist
+                bestpos = i
+            }
+            if dist - bias < bestbiasd {
+                bestbiasd = dist - bias
+                bestbiaspos = i
+            }
+        }
+        let freq = nq.freq[i] - NQ_BETA * nq.freq[i]
+        nq.freq[i] = freq
+        nq.bias[i] = bias + freq
+    }
+    nq.freq[bestpos] += NQ_BETA
+    nq.bias[bestpos] -= 1.0
+    bestbiaspos.to_i64()
+}
+
+priv fn nq_radius(bias_radius: i64) -> i64 {
+    let rad = bias_radius >> NQ_RADIUS_SHIFT
+    if rad <= 1i64 { 0i64 } else { rad }
+}
+
+priv fn NeuQuant.learn(mut nq: NeuQuant, rgba: [u8], speed: u64) {
+    let count = rgba.len() / 4u64
+    let samples = count / speed
+    let bias_radius = (NQ_SIZE.to_i64() / 8i64) << NQ_RADIUS_SHIFT
+    let alpha_dec = 30i64 + (speed.to_i64() - 1i64) / 3i64
+    let delta = std.num.max<u64>(samples / (NQ_SIZE / 2u64), 1u64)
+    let alpha = NQ_INIT_ALPHA
+    let rad = nq_radius(bias_radius)
+    // Steps near 500, as in the original; no realistic image length is divisible by all four.
+    let step = 503u64
+    for prime in [499u64, 491u64, 478u64, 503u64] {
+        if count % prime != 0u64 {
+            step = prime
+            break
+        }
+    }
+    let pos = 0u64
+    for i in 0..samples {
+        let at = pos * 4u64
+        let color = [
+            rgba[at].to_f64(),
+            rgba[at + 1u64].to_f64(),
+            rgba[at + 2u64].to_f64(),
+            rgba[at + 3u64].to_f64(),
+        ]
+        let winner = nq.contest(color)
+        let strength = alpha.to_f64() / NQ_INIT_ALPHA.to_f64()
+        nq_move(mut nq.network, winner.to_u64(), strength, color)
+        if rad > 0i64 { nq.alter_neighbours(strength, rad, winner, color) }
+        pos = (pos + step) % count
+        if (i + 1u64) % delta == 0u64 {
+            alpha -= alpha / alpha_dec
+            bias_radius -= bias_radius / NQ_RADIUS_DEC
+            rad = nq_radius(bias_radius)
+        }
+    }
+}
+
+/// Sorts the colors by green and records where each green value starts.
+priv fn NeuQuant.build_index(mut nq: NeuQuant) {
+    let previous = 0u64
+    let start = 0u64
+    for i in 0..NQ_SIZE {
+        let smallest = i
+        for j in (i + 1u64)..NQ_SIZE {
+            if nq.colormap[j * 4u64 + 1u64] < nq.colormap[smallest * 4u64 + 1u64] { smallest = j }
+        }
+        if smallest != i {
+            for c in 0..4u64 {
+                let held = nq.colormap[i * 4u64 + c]
+                nq.colormap[i * 4u64 + c] = nq.colormap[smallest * 4u64 + c]
+                nq.colormap[smallest * 4u64 + c] = held
+            }
+        }
+        let green = nq.colormap[i * 4u64 + 1u64].to_u64()
+        if green != previous {
+            nq.netindex[previous] = (start + i) >> 1u64
+            for j in (previous + 1u64)..green {
+                nq.netindex[j] = i
+            }
+            previous = green
+            start = i
+        }
+    }
+    nq.netindex[previous] = (start + NQ_SIZE - 1u64) >> 1u64
+    for j in (previous + 1u64)..256u64 {
+        nq.netindex[j] = NQ_SIZE - 1u64
+    }
+}
+
+/// The palette as `r, g, b` bytes.
+pub fn NeuQuant.palette(nq: NeuQuant) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(NQ_SIZE * 3u64)
+    for i in 0..NQ_SIZE {
+        out.push(nq.colormap[i * 4u64].to_u8())
+        out.push(nq.colormap[i * 4u64 + 1u64].to_u8())
+        out.push(nq.colormap[i * 4u64 + 2u64].to_u8())
+    }
+    out
+}
+
+/// Squared distance to color `i`.
+priv fn NeuQuant.distance(nq: NeuQuant, i: u64, r: i32, g: i32, b: i32, a: i32) -> i32 {
+    let at = i * 4u64
+    let dr = nq.colormap[at] - r
+    let dg = nq.colormap[at + 1u64] - g
+    let db = nq.colormap[at + 2u64] - b
+    let da = nq.colormap[at + 3u64] - a
+    dr * dr + dg * dg + db * db + da * da
+}
+
+/// The best matching color, searching outwards from the pixel's green value.
+pub fn NeuQuant.index_of(nq: NeuQuant, r: u8, g: u8, b: u8, a: u8) -> u8 {
+    let (ri, gi, bi, ai) = (r.to_i32(), g.to_i32(), b.to_i32(), a.to_i32())
+    let bestd = 1i32 << 30i32
+    let best = 0u64
+    let i = nq.netindex[g.to_u64()]
+    let j = if i > 0u64 { i - 1u64 } else { 0u64 }
+    while i < NQ_SIZE || j > 0u64 {
+        if i < NQ_SIZE {
+            let e = nq.colormap[i * 4u64 + 1u64] - gi
+            if e * e >= bestd { break }
+            let dist = nq.distance(i, ri, gi, bi, ai)
+            if dist < bestd {
+                bestd = dist
+                best = i
+            }
+            i += 1u64
+        }
+        if j > 0u64 {
+            let e = nq.colormap[j * 4u64 + 1u64] - gi
+            if e * e >= bestd { break }
+            let dist = nq.distance(j, ri, gi, bi, ai)
+            if dist < bestd {
+                bestd = dist
+                best = j
+            }
+            j -= 1u64
+        }
+    }
+    best.to_u8()
+}
+
+/// FNV-1a of the palette and the indices.
+@overflow(wrap)
+priv fn palette_hash(img: IndexedImage) -> u64 {
+    let h = 0xcbf2_9ce4_8422_2325u64
+    for b in img.palette { h = (h ^ b.to_u64()) * 0x100_0000_01b3u64 }
+    for b in img.indices { h = (h ^ b.to_u64()) * 0x100_0000_01b3u64 }
+    h
+}
+
+/// `count` distinct colors, eight pixels each on average, optionally with transparent holes.
+@overflow(wrap)
+priv fn palette_image(count: u64, holes: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(count * 32u64)
+    for i in 0..(count * 8u64) {
+        if holes && i % 5u64 == 0u64 {
+            out.push_bytes([0u8, 0u8, 0u8, 0u8])
+        } else {
+            let c = (i * 7u64 / 3u64 % count).to_u32() * 0x0061_c88fu32
+            out.push((c & 0xffu32).to_u8())
+            out.push(((c >> 8u32) & 0xffu32).to_u8())
+            out.push(((c >> 16u32) & 0xffu32).to_u8())
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+// Expected values come from the Rust encoder (`encoder/palette.rs`, speed 10) on the same pixels.
+test "palettes and indices match the Rust encoder byte for byte" {
+    let cases = [
+        (20u64, false, 0xf538_dd0f_93d6_04a2u64, 999u32),
+        (256u64, false, 0x3e72_aded_0ba5_4e82u64, 999u32),
+        (256u64, true, 0xbafc_c9c7_c745_8d76u64, 8u32),
+        (257u64, false, 0x5484_3d91_f48a_fa44u64, 999u32),
+        (1000u64, false, 0x59e5_cb7a_3bc3_d9d1u64, 999u32),
+        (1000u64, true, 0x5891_de3b_0cf9_42afu64, 4u32),
+        (8000u64, true, 0xdefa_cf02_6f80_6449u64, 3u32),
+    ]
+    for (count, holes, hash, hole) in cases {
+        let pixels = palette_image(count, holes)
+        let img = quantize_rgba(pixels.view_of(), (count * 8u64).to_u32(), 1u32)?
+        let transparent = if img.transparent is .Some(index) { index.to_u32() } else { 999u32 }
+        assert transparent == hole
+        assert palette_hash(img) == hash
+    }
+}

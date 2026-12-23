@@ -1,0 +1,80 @@
+//! `https://` URLs for the update check. Only `https` is accepted; WinHTTP performs the request.
+namespace grif
+
+/// An `https://host[:port]/path` URL split for WinHTTP.
+@derive(Eq, std.Show)
+pub struct HttpsUrl {
+    pub host: str
+    pub port: u16
+    /// Path and query, starting with `/`.
+    pub path: str
+}
+
+/// Why a URL was refused.
+@derive(Copy, Eq, std.Show)
+pub enum UrlError {
+    NotHttps
+    BadHost
+    BadPort
+    BadPath
+}
+
+/// Splits `url`, refusing other schemes, credentials, bad ports and characters that could
+/// smuggle a header into the request.
+pub fn HttpsUrl.parse(url: str) -> HttpsUrl fails { UrlError } {
+    let scheme = "https://"
+    if !url.starts_with(scheme) { fail UrlError.NotHttps }
+    let rest = url[scheme.len()..url.len()].clone()
+    let slash = rest.find("/") ?? rest.len()
+    let authority = rest[0u64..slash].clone()
+    let path = if slash == rest.len() { "/" } else { rest[slash..rest.len()].clone() }
+    if authority.is_empty() || contains_any(authority, "@ \\\r\n") { fail UrlError.BadHost }
+    let parts = authority.split(":")
+    if parts.len() > 2u64 || parts[0u64].is_empty() { fail UrlError.BadHost }
+    let port = if parts.len() == 2u64 {
+        let n = std.num.parse_u64(parts[1u64]) catch { _ => fail UrlError.BadPort }
+        if n == 0u64 || n > 65535u64 { fail UrlError.BadPort }
+        n.to_u16()
+    } else {
+        443u16
+    }
+    if contains_any(path, "\r\n #") { fail UrlError.BadPath }
+    HttpsUrl { host: parts[0u64].clone(), port, path }
+}
+
+priv fn contains_any(text: str, bytes: str) -> bool {
+    for i in 0..text.len() {
+        for j in 0..bytes.len() {
+            if text.byte(i) == bytes.byte(j) { return true }
+        }
+    }
+    false
+}
+
+test "only https urls with a host are accepted" {
+    assert HttpsUrl.parse("https://github.com/a/b/releases/latest/download/latest.json")? == HttpsUrl {
+        host: "github.com",
+        port: 443u16,
+        path: "/a/b/releases/latest/download/latest.json",
+    }
+    assert HttpsUrl.parse("https://example.com:8443")? == HttpsUrl { host: "example.com", port: 8443u16, path: "/" }
+    let bad = [
+        "http://github.com/latest.json",
+        "ftp://x/y",
+        "github.com/latest.json",
+        "https:///latest.json",
+        "https://user@host/x",
+        "https://host:0/x",
+        "https://host:http/x",
+        "https://host:65536/x",
+        "https://host/a b",
+        "https://host/a\r\nHost: evil",
+    ]
+    for url in bad {
+        let refused: Option<UrlError> = try {
+            let _ = HttpsUrl.parse(url)?
+            .None
+        } catch { e => .Some(e) }
+        assert refused is .Some(_)
+    }
+}
