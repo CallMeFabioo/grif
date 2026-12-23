@@ -128,7 +128,8 @@ The user can dismiss a result or error, or start a new session directly from eit
    renders a copy of the latest masked crop even on a still screen. Masks are applied again
    after zoom. Pausing drops the input observer and pending animations.
 8. Stop freezes active time. The worker stops capture and finalizes the last frame up to that
-   instant. A discarded recording stops the same way and removes its file.
+   instant. A discarded recording stops the same way and removes its file. A change of the
+   monitor's resolution also stops the recording and saves what came before it.
 9. A successful finish records the path and optionally copies the file on the worker. A
    successful copy-only session returns to idle. A failed automatic copy opens the result with
    an error and keeps the saved GIF. Preview and export workers stop when their result closes.

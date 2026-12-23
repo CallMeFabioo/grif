@@ -7,6 +7,11 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- When the monitor's resolution changes during a recording, Grif stops and saves what it recorded until
+  then. Before, it discarded the recording, or went on with another part of the screen.
+
 ## [0.7.0] - 2026-12-23
 
 ### Changed

@@ -78,6 +78,7 @@ says why. After changing the layout of a window, update the positions at the top
 Check these by hand when a change touches them, and say in the pull request what you tried:
 
 - a second monitor, a negative monitor origin, and scales other than 100%;
+- a resolution change while recording: the recording stops and is saved;
 - click and zoom effects from real clicks;
 - a real restart of Explorer (the tests send its message), Windows 10, Narrator and NVDA.
 

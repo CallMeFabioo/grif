@@ -219,6 +219,8 @@ typedef struct {
     EventRegistrationToken arrived_token;
     EventRegistrationToken closed_token;
     uint32_t x, y, w, h;
+    // The monitor when the capture started.
+    __x_ABI_CWindows_CGraphics_CSizeInt32 size;
 } Capture;
 
 #define RELEASE(p)                    \
@@ -325,15 +327,14 @@ static HRESULT start_session(Capture *c, HMONITOR monitor, bool cursor) {
     RELEASE(interop);
     if (FAILED(hr)) return hr;
 
-    __x_ABI_CWindows_CGraphics_CSizeInt32 size;
-    hr = c->item->lpVtbl->get_Size(c->item, &size);
+    hr = c->item->lpVtbl->get_Size(c->item, &c->size);
     if (FAILED(hr)) return hr;
-    if ((uint64_t)c->x + c->w > (uint64_t)size.Width || (uint64_t)c->y + c->h > (uint64_t)size.Height) return E_BOUNDS;
+    if ((uint64_t)c->x + c->w > (uint64_t)c->size.Width || (uint64_t)c->y + c->h > (uint64_t)c->size.Height) return E_BOUNDS;
 
     PoolStatics *statics = NULL;
     hr = activation_factory(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool, &ID_PoolStatics, (void **)&statics);
     if (SUCCEEDED(hr)) {
-        hr = statics->lpVtbl->CreateFreeThreaded(statics, c->winrt_device, (int)DXGI_FORMAT_R8G8B8A8_UNORM, 2, size, &c->pool);
+        hr = statics->lpVtbl->CreateFreeThreaded(statics, c->winrt_device, (int)DXGI_FORMAT_R8G8B8A8_UNORM, 2, c->size, &c->pool);
     }
     RELEASE(statics);
     if (FAILED(hr)) return hr;
@@ -448,7 +449,8 @@ enum { NEXT_NONE = 0, NEXT_FRAME = 1, NEXT_CLOSED = -1, NEXT_RESIZED = -2, NEXT_
 static int32_t read_frame(Capture *c, CaptureFrame *frame, uint8_t *out, int64_t *ticks) {
     __x_ABI_CWindows_CGraphics_CSizeInt32 size;
     if (FAILED(frame->lpVtbl->get_ContentSize(frame, &size))) return NEXT_FAILED;
-    if ((uint64_t)c->x + c->w > (uint64_t)size.Width || (uint64_t)c->y + c->h > (uint64_t)size.Height) return NEXT_RESIZED;
+    // Even when the crop still fits, it shows another part of the desktop.
+    if (size.Width != c->size.Width || size.Height != c->size.Height) return NEXT_RESIZED;
     __x_ABI_CWindows_CFoundation_CTimeSpan time;
     if (FAILED(frame->lpVtbl->get_SystemRelativeTime(frame, &time))) return NEXT_FAILED;
     *ticks = time.Duration;

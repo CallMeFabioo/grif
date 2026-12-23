@@ -29,7 +29,6 @@ pub enum CaptureError {
     InvalidMasks
     /// Windows refused to start; carries the HRESULT.
     Start { code: i32 }
-    ResolutionChanged
     /// The system ended the capture, for example because the monitor was disconnected.
     Closed
     Read
@@ -46,7 +45,6 @@ pub fn CaptureError.message(e: CaptureError) -> str {
         .OutsideMonitor => "the selection is outside the monitor",
         .InvalidMasks => "the private areas must be inside the selection",
         .Start { code } => "could not start capture (error $code)",
-        .ResolutionChanged => "the monitor resolution changed during recording",
         .Closed => "capture was stopped by the system (monitor disconnected?)",
         .Read => "failed to read a frame",
         .Effects { code } => "could not start the demo effects (error $code)",
@@ -209,11 +207,27 @@ priv fn capture_step(
     if !running { return .Stopped }
     let size = rect.w.to_u64() * rect.h.to_u64() * 4u64
     if buf.len() != size { buf = Vec.filled(size, 0u8) }
-    let ticks = match live.next(wait_ms, mut buf) {
+    let next = live.next(wait_ms, mut buf)
+    step_after(next, rect, masks, timing, mut buf)?
+}
+
+/// What a wait means for the recording. `buf` has the pixels of a new frame.
+priv fn step_after(
+    next: capture.Next,
+    rect: MonitorRect,
+    masks: [MonitorRect],
+    timing: std.sync.Mutex<Timing>,
+    mut buf: Vec<u8>,
+) -> CaptureStep needs { std.sys.Clock } fails { CaptureError } {
+    let ticks = match next {
         .Frame { ticks } => ticks,
         .Idle => return .Idle,
+        // The selection no longer shows the same place: end here, and save what came before.
+        .Resized => {
+            let _ = stop_timing(timing)
+            return .Stopped
+        }
         .Closed => fail CaptureError.Closed,
-        .Resized => fail CaptureError.ResolutionChanged,
         .Failed => fail CaptureError.Read,
     }
     let delivered = clock_ticks()
@@ -529,6 +543,44 @@ test "masks black out exactly their pixels" {
         for x in 0u32..6u32 {
             let expected = if x >= 4u32 && y >= 1u32 { [0u8, 0u8, 0u8, 255u8] } else { [200u8, 200u8, 200u8, 200u8] }
             assert frame.pixel(x, y) == expected
+        }
+    }
+}
+
+test "a resolution change stops the recording like the stop button" {
+    provide { std.sys.Clock.Test } {
+        let rect = MonitorRect { x: 0u32, y: 0u32, w: 1u32, h: 1u32 }
+        let buf: Vec<u8> = Vec.filled(4u64, 200u8)
+        for paused in [false, true] {
+            let control = RecordControl.new(5_000_000u64)
+            begin_recording(control.timing, control.started)
+            std.sys.Clock.sleep(std.time.millis(1500i64))
+            control.set_paused(paused)
+            let stopped: Result<bool, CaptureError> = try {
+                .Ok(step_after(.Resized, rect, [], control.timing, mut buf)? is .Stopped)
+            } catch { e => .Err(e) }
+            assert stopped == .Ok(true)
+            assert control.has_stopped() && !control.is_discarded()
+            // The time before the change stays.
+            std.sys.Clock.sleep(std.time.millis(1000i64))
+            assert control.stop() == 1_500_000u64
+            control.release()
+        }
+    }
+}
+
+test "an ended or broken capture still fails the recording" {
+    provide { std.sys.Clock.Test } {
+        let rect = MonitorRect { x: 0u32, y: 0u32, w: 1u32, h: 1u32 }
+        let buf: Vec<u8> = Vec.filled(4u64, 200u8)
+        for (next, expected) in [(capture.Next.Closed, CaptureError.Closed), (capture.Next.Failed, CaptureError.Read)] {
+            let control = RecordControl.new(5_000_000u64)
+            let error: Option<CaptureError> = try {
+                let _ = step_after(next, rect, [], control.timing, mut buf)?
+                .None
+            } catch { e => .Some(e) }
+            assert error == .Some(expected)
+            control.release()
         }
     }
 }
