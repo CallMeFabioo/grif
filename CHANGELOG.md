@@ -7,6 +7,8 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-23
+
 ### Changed
 
 - Grif is now written in Blood instead of Rust. Settings, favorites and recent files carry over.

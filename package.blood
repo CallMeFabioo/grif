@@ -1,7 +1,7 @@
 /// Grif: selects a screen region, records, and generates a GIF.
 Package {
     name: "grif"
-    version: "0.6.1"
+    version: "0.7.0"
     src: "src"
     deps: [
         Dep { name: "semver", source: .Blood }
