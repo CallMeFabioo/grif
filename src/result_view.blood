@@ -1,0 +1,459 @@
+//! Result window. When saved, the animated preview fills the top, with the name, file details and
+//! actions below; "Copy file" is the only highlighted action (the most common path is pasting the
+//! GIF into a chat). On error, it shows a title, message and Close in a smaller window.
+//!
+//! `ResultForm.apply` only changes the form and notes what it needs in `UiState.outbox`.
+namespace grif
+
+/// Window sizes with preview (saved GIF) and without preview (error).
+pub const RESULT_SIZE: (f32, f32) = (520.0, 424.0)
+pub const RESULT_SIZE_FAILED: (f32, f32) = (520.0, 166.0)
+/// Height of the preview area.
+pub const STAGE_H: f32 = 252.0
+/// The preview's image in the window.
+pub const PREVIEW_IMAGE: u32 = 1u32
+/// How far the pointer moves before a press on the preview becomes a file drag.
+const DRAG_THRESHOLD: f32 = 4.0
+
+@derive(Eq, std.Show)
+pub enum Outcome {
+    Saved { path: str }
+    Failed { message: str }
+}
+
+@derive(Copy, Eq, std.Show)
+pub enum Export {
+    Optimize { max_bytes: u64 }
+    Gif { options: EditOptions }
+    Png { at: u64 }
+}
+
+/// Preview state of the saved GIF.
+@derive(Copy, Eq, std.Show)
+pub enum PreviewState {
+    Loading
+    Ready { info: GifInfo }
+    Unavailable
+}
+
+@derive(Copy, Eq, std.Show)
+pub enum Panel { Main, Files, Rename, Recycle, Working, Optimize, Edit }
+
+@derive(Eq, std.Show)
+pub enum ResultMsg {
+    Show { panel: Panel }
+    CopyFile
+    CopyPath
+    Open
+    Reveal
+    RecordAgain
+    BeginEdit
+    BeginRename
+    Name { text: str }
+    Limit { text: str }
+    /// The confirming button of the rename and delete panels.
+    Confirm
+    Optimize
+    PressPreview
+    DragPreview
+    Close
+}
+
+pub struct ResultForm {
+    pub outcome: Option<Outcome>
+    pub panel: Panel
+    pub editor: EditForm
+    pub notice: Option<str>
+    pub can_repeat: bool
+    pub name: str
+    pub size_limit: str
+    pub copied: bool
+    pub copied_path: bool
+    pub preview: PreviewState
+    /// Size of the preview image, once there is one.
+    pub image: Option<(u32, u32)>
+    /// A file drag has begun with this press.
+    dragging: bool
+}
+
+pub fn ResultForm.new() -> ResultForm {
+    ResultForm {
+        outcome: .None,
+        panel: Panel.Main,
+        editor: EditForm.new(0u64),
+        notice: .None,
+        can_repeat: false,
+        name: "",
+        size_limit: "5",
+        copied: false,
+        copied_path: false,
+        preview: PreviewState.Loading,
+        image: .None,
+        dragging: false,
+    }
+}
+
+/// Shows another outcome, without the previous GIF's frame, name or messages.
+pub fn ResultForm.set(mut f: ResultForm, move outcome: Outcome) {
+    f.outcome = .Some(move outcome)
+    f.panel = Panel.Main
+    f.notice = .None
+    f.name = ""
+    f.copied = false
+    f.copied_path = false
+    f.preview = PreviewState.Loading
+    f.image = .None
+    f.dragging = false
+}
+
+pub fn ResultForm.path(f: ResultForm) -> Option<str> {
+    match f.outcome {
+        .Some(.Saved { path }) => .Some(path.clone()),
+        _ => .None,
+    }
+}
+
+pub fn ResultForm.size(f: ResultForm) -> (f32, f32) {
+    match f.outcome {
+        .Some(.Failed { .. }) => RESULT_SIZE_FAILED,
+        _ => RESULT_SIZE,
+    }
+}
+
+/// The size limit in bytes, when it is between 0.001 and 4096 MB.
+pub fn ResultForm.limit(f: ResultForm) -> Option<u64> {
+    let raw = f.size_limit.trim()
+    let bytes: u64 = 0u64
+    let digits: u64 = 0u64
+    let places: Option<u64> = .None
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == '.' || b == ',' {
+            if places is .Some(_) { return .None }
+            places = .Some(0u64)
+            continue
+        }
+        if b < '0' || b > '9' { return .None }
+        digits += 1u64
+        let d = (b - '0').to_u64()
+        match places {
+            .None => {
+                bytes = bytes * 10u64 + d
+                if bytes > 4096u64 { return .None }
+            }
+            // Whole bytes only: further decimals of a megabyte are dropped.
+            .Some(n) => {
+                if n < 6u64 { bytes = bytes * 10u64 + d }
+                places = .Some(n + 1u64)
+            }
+        }
+    }
+    if digits == 0u64 { return .None }
+    let have = std.num.min<u64>(places ?? 0u64, 6u64)
+    for _ in have..6u64 { bytes *= 10u64 }
+    if bytes >= 1_000u64 && bytes <= 4_096_000_000u64 { .Some(bytes) } else { .None }
+}
+
+fn ResultForm.export(mut f: ResultForm, job: Export, mut out: Vec<UiRequest>) {
+    let .Some(path) = f.path() else { return }
+    f.panel = Panel.Working
+    f.notice = .None
+    out.push(.Export { path, job })
+}
+
+/// The editor asked for something.
+pub fn ResultForm.act(mut f: ResultForm, action: EditAction, mut out: Vec<UiRequest>) {
+    f.notice = .None
+    match action {
+        .Seek { at } => out.push(.Seek { at: .Some(at) }),
+        .Save { options } => f.export(.Gif { options }, mut out),
+        .Png { at } => f.export(.Png { at }, mut out),
+        .Back => {
+            f.panel = Panel.Main
+            out.push(.Seek { at: .None })
+        }
+    }
+}
+
+pub fn ResultForm.apply(mut f: ResultForm, move msg: ResultMsg, mut out: Vec<UiRequest>) {
+    match move msg {
+        .Close => {
+            out.push(.Dismiss)
+            return
+        }
+        .RecordAgain => {
+            out.push(.RecordAgain)
+            return
+        }
+        .Name { text } => {
+            f.name = move text
+            return
+        }
+        .Limit { text } => {
+            f.size_limit = move text
+            return
+        }
+        .Show { panel } => {
+            f.panel = panel
+            f.notice = .None
+            return
+        }
+        .PressPreview => {
+            f.dragging = false
+            return
+        }
+        // Everything below works on the saved file.
+        .CopyFile => if f.path() is .Some(path) {
+            f.copied = true
+            f.copied_path = false
+            out.push(.CopyFile { path })
+        },
+        .CopyPath => if f.path() is .Some(path) {
+            f.copied_path = true
+            f.copied = false
+            out.push(.CopyText { text: path })
+        },
+        .Open => if f.path() is .Some(path) { out.push(.Open { path }) },
+        .Reveal => if f.path() is .Some(path) { out.push(.Reveal { path }) },
+        .DragPreview => if f.path() is .Some(path) {
+            if f.dragging || !(f.panel is .Main) { return }
+            f.dragging = true
+            out.push(.Drag { path })
+        },
+        .BeginEdit => if f.preview is .Ready { info } {
+            f.editor = EditForm.new(info.total_cs)
+            f.panel = Panel.Edit
+            f.act(.Seek { at: 0u64 }, mut out)
+        },
+        .BeginRename => if f.path() is .Some(path) {
+            f.name = file_stem(path)
+            f.notice = .None
+            f.panel = Panel.Rename
+            out.push(.SelectName)
+        },
+        .Optimize => if f.limit() is .Some(max_bytes) { f.export(.Optimize { max_bytes }, mut out) },
+        .Confirm => if f.path() is .Some(path) {
+            let rename = f.panel is .Rename
+            if rename && f.name.trim().len() == 0u64 { return }
+            f.panel = Panel.Working
+            f.notice = .None
+            out.push(if rename { UiRequest.Rename { path, name: f.name.clone() } } else { UiRequest.Recycle { path } })
+        },
+    }
+}
+
+/// The file name of `path` without its last extension.
+priv fn file_stem(path: str) -> str {
+    let name = host_file_name(path) ?? path.clone()
+    name[0u64..(name.rfind(".") ?? name.len())].clone()
+}
+
+priv fn does(move msg: ResultMsg) -> UiMsg { UiMsg.Result { msg: move msg } }
+
+priv fn to_panel(panel: Panel) -> UiMsg { does(.Show { panel }) }
+
+/// File detail (dimensions, duration, size): subtle label, never clickable.
+priv fn fact(mut v: ui.View<UiMsg>, k: Skin, key: str, text: str) {
+    let chip = v.style(ui.Style { bg: .Some(k.layer_02), radius: 4.0 })
+    v.row(key, ui.Box { w: .Hug, h: pt(20.0), align: .Center, style: chip, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        let s = ink(mut v, 11.0, ui.FACE_REGULAR, k.muted)
+        v.text("text", text, s)
+    }
+}
+
+priv fn stage(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm) {
+    let height = if f.panel is .Edit { RESULT_SIZE.1 - EDITOR_H } else { STAGE_H }
+    let black = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0u32, 1.0)) })
+    v.stack("stage", ui.Box { w: .Fill, h: pt(height), style: black }) { mut v =>
+        if f.image is .Some((w, h)) {
+            let scale = std.num.min<f32>(RESULT_SIZE.0 / w.to_f32(), height / h.to_f32())
+            v.row("place", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.image("image", ui.Size { w: w.to_f32() * scale, h: h.to_f32() * scale }, ui.ImageId { raw: PREVIEW_IMAGE })
+            }
+        }
+        // Loading and unavailable previews say so in the corner.
+        let caption = match f.preview {
+            .Loading => "Preparing preview…",
+            .Unavailable => "Preview unavailable",
+            .Ready { .. } => "",
+        }
+        if caption.len() > 0u64 {
+            v.row("caption", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
+                let s = ink(mut v, 11.0, ui.FACE_REGULAR, k.faint)
+                v.text("text", caption, s)
+            }
+        }
+        v.col("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            v.decorative()
+            let s = v.style(ui.Style { bg: .Some(k.border_muted) })
+            v.rect("line", ui.Box { w: .Fill, h: pt(1.0), style: s })
+        }
+        // On top of the image: the whole stage starts the drag.
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("drag", ui.Box { w: .Fill, h: .Fill, style: clear })
+        if f.panel is .Main {
+            v.on_drag(|ev: ui.DragEvent| -> Option<UiMsg> {
+                match ev.kind {
+                    .Start => .Some(does(.PressPreview)),
+                    .Move => if ev.dx * ev.dx + ev.dy * ev.dy > DRAG_THRESHOLD * DRAG_THRESHOLD { .Some(does(.DragPreview)) } else { .None },
+                    _ => .None,
+                }
+            })
+        }
+    }
+}
+
+priv fn heading(mut v: ui.View<UiMsg>, k: Skin, text: str) {
+    let s = ink(mut v, 15.0, ui.FACE_SEMIBOLD, k.text)
+    v.text("title", text, s)
+}
+
+priv fn button_bar(mut v: ui.View<UiMsg>, body: (mut ui.View<UiMsg>) -> ()) {
+    v.row("bar", ui.Box { w: .Fill, h: pt(24.0), gap: 7.0, align: .Center }) { mut v => body(mut v) }
+}
+
+priv fn button(mut v: ui.View<UiMsg>, k: Skin, key: str, label: str, kind: ButtonKind, enabled: bool, move msg: UiMsg) {
+    push_button(mut v, k, key, label, kind, .Regular, enabled, move msg)
+}
+
+priv fn optimize_panel(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm) {
+    let limit = f.limit()
+    heading(mut v, k, "Maximum file size")
+    let message = if limit is .None {
+        "Enter a size between 0.001 and 4096 MB."
+    } else if f.preview is .Ready { info } {
+        "Original ${hundredths((info.bytes + 5_000u64) / 10_000u64)} MB. Grif saves a separate copy."
+    } else {
+        "Grif saves a separate copy and keeps the original."
+    }
+    let quiet = ink(mut v, 13.0, ui.FACE_REGULAR, k.muted)
+    v.text("message", message, quiet)
+    v.row("limits", ui.Box { w: .Fill, h: pt(28.0), gap: 7.0, align: .Center }) { mut v =>
+        for mb in [2u64, 5u64, 10u64] {
+            button(mut v, k, "limit-$mb", "$mb MB", .Neutral, true, does(.Limit { text: "$mb" }))
+        }
+        v.space()
+        text_input(mut v, k, "custom", "Maximum size in MB", f.size_limit, pt(100.0), "", limit is .Some(_), |move text| does(.Limit { text: move text }))
+        let s = ink(mut v, 13.0, ui.FACE_MEDIUM, k.text)
+        v.text("mb", "MB", s)
+    }
+    v.spacer("gap", .Fill, .Fill)
+    button_bar(mut v) { mut v =>
+        button(mut v, k, "back", "Back", .Ghost, true, to_panel(.Main))
+        v.space()
+        button(mut v, k, "optimize-save", "Save optimized copy", .Contrast, limit is .Some(_), does(.Optimize))
+    }
+}
+
+priv fn file_panel(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm, path: str) {
+    let title = match f.panel {
+        .Rename => "Rename GIF",
+        .Recycle => "Move this GIF to the Recycle Bin?",
+        .Working => "Working…",
+        _ => "GIF saved",
+    }
+    v.row("heading", ui.Box { w: .Fill, h: pt(20.0), gap: 12.0, align: .Center }) { mut v =>
+        heading(mut v, k, title)
+        v.space()
+        if f.panel is .Main {
+            let s = ink(mut v, 11.0, ui.FACE_REGULAR, k.muted)
+            v.text("hint", "Drag the preview to share", s)
+            if f.can_repeat { push_button(mut v, k, "again", "Record again", .Neutral, .Small, true, does(.RecordAgain)) }
+        }
+    }
+    if f.panel is .Rename {
+        text_input(mut v, k, "name", "File name", f.name, .Fill, "", true, |move text| does(.Name { text: move text }))
+    } else {
+        let s = ink(mut v, 13.0, ui.FACE_REGULAR, k.muted)
+        let name = host_file_name(path) ?? path.clone()
+        let shown = elide(mut v, name, ui.Font.sized(13.0, ui.FACE_REGULAR), 484.0)
+        v.text("detail", shown, s)
+    }
+    if f.notice is .Some(note) {
+        let s = ink(mut v, 11.0, ui.FACE_REGULAR, k.danger)
+        let shown = elide(mut v, note, ui.Font.sized(11.0, ui.FACE_REGULAR), 484.0)
+        v.text("notice", shown, s)
+    } else if f.panel is .Main || f.panel is .Files {
+        v.row("facts", ui.Box { w: .Fill, h: pt(20.0), gap: 6.0 }) { mut v =>
+            if f.preview is .Ready { info } {
+                fact(mut v, k, "size", "${info.width} × ${info.height} px")
+                fact(mut v, k, "duration", human_duration(info.total_cs))
+                fact(mut v, k, "bytes", human_bytes(info.bytes))
+            }
+        }
+    }
+    v.spacer("gap", .Fill, .Fill)
+    button_bar(mut v) { mut v =>
+        match f.panel {
+            .Main => {
+                button(mut v, k, "copy", if f.copied { "Copied" } else { "Copy file" }, .Contrast, true, does(.CopyFile))
+                button(mut v, k, "open", "Open", .Neutral, true, does(.Open))
+                button(mut v, k, "edit", "Edit", .Neutral, f.preview is .Ready { .. }, does(.BeginEdit))
+                button(mut v, k, "files", "File actions", .Neutral, true, to_panel(.Files))
+                button(mut v, k, "optimize", "Optimize", .Neutral, true, to_panel(.Optimize))
+                v.space()
+                button(mut v, k, "close", "Close", .Ghost, true, does(.Close))
+            }
+            .Files => {
+                button(mut v, k, "back", "Back", .Ghost, true, to_panel(.Main))
+                button(mut v, k, "reveal", "Show in folder", .Neutral, true, does(.Reveal))
+                button(mut v, k, "copy-path", if f.copied_path { "Copied" } else { "Copy path" }, .Neutral, true, does(.CopyPath))
+                button(mut v, k, "rename", "Rename", .Neutral, true, does(.BeginRename))
+                v.space()
+                button(mut v, k, "delete", "Delete…", .Danger, true, to_panel(.Recycle))
+            }
+            .Rename => {
+                button(mut v, k, "back", "Back", .Ghost, true, to_panel(.Main))
+                v.space()
+                button(mut v, k, "confirm", "Save name", .Contrast, f.name.trim().len() > 0u64, does(.Confirm))
+            }
+            .Recycle => {
+                button(mut v, k, "back", "Back", .Ghost, true, to_panel(.Main))
+                v.space()
+                button(mut v, k, "confirm", "Move to Recycle Bin", .Danger, true, does(.Confirm))
+            }
+            _ => {
+                v.space()
+                button(mut v, k, "close", "Close", .Ghost, true, does(.Close))
+            }
+        }
+    }
+}
+
+priv fn failure(mut v: ui.View<UiMsg>, k: Skin, message: str) {
+    v.row("heading", ui.Box { w: .Fill, h: pt(20.0), gap: 8.0, align: .Center }) { mut v =>
+        let dot = v.style(ui.Style { corners: .Circle, bg: .Some(k.danger) })
+        v.rect("dot", ui.Box { w: pt(8.0), h: pt(8.0), style: dot })
+        heading(mut v, k, "Grif needs your attention")
+    }
+    let s = ink(mut v, 13.0, ui.FACE_REGULAR, k.muted)
+    v.text("detail", message, s)
+    v.spacer("gap", .Fill, .Fill)
+    v.row("bar", ui.Box { w: .Fill, h: pt(24.0), align: .Center }) { mut v =>
+        v.space()
+        button(mut v, k, "close", "Close", .Ghost, true, does(.Close))
+    }
+}
+
+pub fn result_view(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm) {
+    let bg = v.style(ui.Style { bg: .Some(k.deep) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        match f.outcome {
+            .Some(.Saved { path }) => {
+                stage(mut v, k, f)
+                if f.panel is .Edit {
+                    editor_controls(mut v, k, f.editor, f.notice)
+                } else {
+                    v.col("panel", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
+                        if f.panel is .Optimize { optimize_panel(mut v, k, f) } else { file_panel(mut v, k, f, path) }
+                    }
+                }
+            }
+            .Some(.Failed { message }) => {
+                v.col("panel", ui.Box { w: .Fill, h: .Fill, gap: 6.0, pad: ui.Insets.xy(20.0, 18.0) }) { mut v => failure(mut v, k, message) }
+            }
+            .None => (),
+        }
+    }
+}

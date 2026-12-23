@@ -9,6 +9,9 @@ Package {
     deps: [
         Dep { name: "semver", source: .Blood }
         Dep { name: "image", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
     ]
     // Windows services: monitors, Windows Graphics Capture, WinHTTP, file actions, start with Windows, tray,
     ffi: Ffi {

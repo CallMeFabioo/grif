@@ -1,0 +1,390 @@
+//! Settings window: sections with cards of rows (title, description, control). Changes are saved
+//! and applied at once. The folder dialog, the registry and the global shortcut stay outside:
+//! the form asks for them in `UiState.outbox` and hears back through its other functions.
+namespace grif
+
+pub const SETTINGS_SIZE: (f32, f32) = (620.0, 492.0)
+
+const FPS_CHOICES: [u32; 4] = [10u32, 15u32, 20u32, 30u32]
+const MAX_SECS: [u32; 4] = [30u32, 60u32, 120u32, 300u32]
+const COUNTDOWNS: [u32; 3] = [0u32, 3u32, 5u32]
+const AFTER_SAVE: [AfterSave; 3] = [AfterSave.Preview, AfterSave.CopyAndPreview, AfterSave.CopyOnly]
+
+/// The switches of the Demo tab.
+@derive(Copy, Eq, std.Show)
+pub enum DemoSwitch { Halo, Clicks, Scroll, Chords, Zoom }
+
+@derive(Eq, std.Show)
+pub enum SettingsMsg {
+    Tab { index: u64 }
+    Fps { index: u64 }
+    MaxDuration { index: u64 }
+    Countdown { index: u64 }
+    AfterSave { index: u64 }
+    Cursor
+    Updates
+    Autostart
+    Demo { which: DemoSwitch }
+    ChangeFolder
+    OpenFolder
+    ProfileName { text: str }
+    SaveProfile
+    ApplyProfile { index: u64 }
+    RemoveProfile { index: u64 }
+    /// The recorder was pressed.
+    RecordShortcut
+}
+
+/// The shortcut control.
+@derive(Eq, std.Show)
+pub enum RecorderState {
+    Idle
+    /// Keys go to the recorder. `held` are the `MOD_*` flags now down; `refused` is the chord that
+    /// did not work and `why`.
+    Recording { held: u32, refused: str, why: str }
+}
+
+pub struct SettingsForm {
+    pub tab: u64
+    pub settings: Settings
+    pub recorder: RecorderState
+    pub profile_name: str
+    pub profile_notice: Option<str>
+    /// What the Start with Windows switch shows: the `Run` value as last read or written.
+    pub start_with_windows: bool
+    /// Why the folder picker could not open, shown under the GIF folder.
+    pub folder_error: Option<str>
+    /// Why Start with Windows could not change, shown under it.
+    pub autostart_error: Option<str>
+}
+
+pub fn SettingsForm.new(settings: Settings) -> SettingsForm {
+    SettingsForm {
+        tab: 0u64,
+        settings: settings.clone(),
+        recorder: RecorderState.Idle,
+        profile_name: "",
+        profile_notice: .None,
+        start_with_windows: false,
+        folder_error: .None,
+        autostart_error: .None,
+    }
+}
+
+pub fn SettingsForm.is_recording(f: SettingsForm) -> bool { f.recorder is .Recording { .. } }
+
+priv fn SettingsForm.commit(f: SettingsForm, mut out: Vec<UiRequest>) {
+    out.push(.SaveSettings { settings: f.settings.clone() })
+}
+
+pub fn SettingsForm.apply(mut f: SettingsForm, move msg: SettingsMsg, mut out: Vec<UiRequest>) {
+    match move msg {
+        .Tab { index } => {
+            f.tab = index
+            f.stop_recording(mut out)
+            return
+        }
+        .Fps { index } => f.settings.fps = FPS_CHOICES[index],
+        .MaxDuration { index } => f.settings.max_duration_secs = MAX_SECS[index],
+        .Countdown { index } => f.settings.countdown_secs = COUNTDOWNS[index],
+        .AfterSave { index } => f.settings.after_save = AFTER_SAVE[index],
+        .Cursor => f.settings.cursor = !f.settings.cursor,
+        .Updates => f.settings.check_for_updates = !f.settings.check_for_updates,
+        .Autostart => {
+            out.push(.SetAutostart { on: !f.start_with_windows })
+            return
+        }
+        .Demo { which } => match which {
+            .Halo => f.settings.demo.cursor_highlight = !f.settings.demo.cursor_highlight,
+            .Clicks => f.settings.demo.clicks = !f.settings.demo.clicks,
+            .Scroll => f.settings.demo.scroll = !f.settings.demo.scroll,
+            .Chords => f.settings.demo.shortcuts = !f.settings.demo.shortcuts,
+            .Zoom => f.settings.demo.zoom = !f.settings.demo.zoom,
+        },
+        .ChangeFolder => {
+            out.push(.ChooseFolder { from: f.settings.output_dir.clone() })
+            return
+        }
+        .OpenFolder => {
+            out.push(.OpenFolder { path: f.settings.output_dir.clone() })
+            return
+        }
+        .ProfileName { text } => {
+            f.profile_name = move text
+            return
+        }
+        .SaveProfile => {
+            if !f.settings.save_profile(f.profile_name) {
+                f.profile_notice = .Some("Use 1–24 characters and up to four profiles.")
+                return
+            }
+            f.profile_notice = .Some("Saved ${f.profile_name.trim()}")
+            f.profile_name = ""
+        }
+        .ApplyProfile { index } => {
+            if index >= f.settings.profiles.len() { return }
+            f.profile_notice = .Some("Applied ${f.settings.profiles[index].name}")
+            f.settings.apply_profile(index)
+        }
+        .RemoveProfile { index } => {
+            if index >= f.settings.profiles.len() { return }
+            let kept: Vec<Profile> = []
+            for i in 0..f.settings.profiles.len() { if i != index { kept.push(f.settings.profiles[i].clone()) } }
+            f.settings.profiles = move kept
+            f.profile_notice = .None
+        }
+        .RecordShortcut => {
+            f.recorder = RecorderState.Recording { held: 0u32, refused: "", why: "" }
+            out.push(.WatchKeys { on: true })
+            return
+        }
+    }
+    f.commit(mut out)
+}
+
+/// The folder dialog's answer: a folder is saved at once, cancelling changes nothing.
+pub fn SettingsForm.folder_chosen(mut f: SettingsForm, picked: Option<str>, mut out: Vec<UiRequest>) {
+    let .Some(dir) = picked else { return }
+    f.folder_error = .None
+    if dir.len() == 0u64 || dir == f.settings.output_dir { return }
+    f.settings.output_dir = dir.clone()
+    f.commit(mut out)
+}
+
+/// What changing Start with Windows led to.
+pub fn SettingsForm.autostart_set(mut f: SettingsForm, on: bool, failure: Option<str>) {
+    if failure is .None { f.start_with_windows = on }
+    f.autostart_error = failure.clone()
+}
+
+/// Leaves the recorder without a change, as when the window loses the keyboard.
+pub fn SettingsForm.stop_recording(mut f: SettingsForm, mut out: Vec<UiRequest>) {
+    if !f.is_recording() { return }
+    f.recorder = RecorderState.Idle
+    out.push(.WatchKeys { on: false })
+}
+
+priv fn SettingsForm.refuse(mut f: SettingsForm, chord: str, why: str) {
+    f.recorder = RecorderState.Recording { held: 0u32, refused: chord.clone(), why: why.clone() }
+}
+
+/// A key reached the recorder: the `MOD_*` flags held and the scan code, 0 when only the
+/// modifiers changed.
+pub fn SettingsForm.key(mut f: SettingsForm, mods: u32, scan: u32, mut out: Vec<UiRequest>) {
+    let .Recording { held, refused, why } = f.recorder else { return }
+    if scan == 0u32 {
+        // Pressing another modifier starts over; letting go keeps the message.
+        let fresh = mods & ~held != 0u32
+        f.recorder = RecorderState.Recording {
+            held: mods,
+            refused: if fresh { "" } else { refused.clone() },
+            why: if fresh { "" } else { why.clone() },
+        }
+        return
+    }
+    let chord = Shortcut { mods, scan }
+    let text = chord.text()
+    let name = key_name(scan)
+    if name == "escape" {
+        f.stop_recording(mut out)
+    } else if name == "backspace" {
+        f.try_shortcut("", mut out)
+    } else if name.len() == 0u64 {
+        f.refuse("", "That key can't be part of a shortcut.")
+    } else {
+        if chord.lacks_modifier() { f.refuse(text, "Add Ctrl, Alt or Super.") } else { f.try_shortcut(text, mut out) }
+    }
+}
+
+priv fn SettingsForm.try_shortcut(mut f: SettingsForm, text: str, mut out: Vec<UiRequest>) {
+    if text == f.settings.shortcut {
+        f.stop_recording(mut out)
+        return
+    }
+    out.push(.TryShortcut { text: text.clone() })
+}
+
+/// The app registered `text` (empty: released the shortcut), or could not and kept the old one.
+pub fn SettingsForm.shortcut_tried(mut f: SettingsForm, text: str, failure: Option<ShortcutError>, mut out: Vec<UiRequest>) {
+    let .Some(e) = failure else {
+        f.settings.shortcut = text.clone()
+        f.stop_recording(mut out)
+        f.commit(mut out)
+        return
+    }
+    if !f.is_recording() { return }
+    if text.len() == 0u64 {
+        f.refuse("", "The shortcut couldn't be cleared.")
+        return
+    }
+    let chord = pretty_shortcut(text)
+    f.refuse(text, match e {
+        .Conflict => "$chord is already in use.",
+        _ => "$chord couldn't be registered.",
+    })
+}
+
+// ---- View --------------------------------------------------------------------------------
+
+priv fn sets(move msg: SettingsMsg) -> UiMsg { UiMsg.Settings { msg: move msg } }
+
+priv fn recorder_control(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
+    let (caps, why, recording) = match f.recorder {
+        .Idle => (shortcut_caps(f.settings.shortcut), "", false),
+        .Recording { held, refused, why } => (if refused.len() > 0u64 { shortcut_caps(refused) } else { modifier_caps(held) }, why.clone(), true),
+    }
+    v.col("shortcut", ui.Box { w: pt(240.0), gap: 4.0 }) { mut v =>
+        let edge = if why.len() > 0u64 { k.danger } else if recording { k.focus } else { k.border }
+        v.stack("recorder", ui.Box { w: .Fill, h: pt(32.0) }) { mut v =>
+            let face = v.style(ui.Style {
+                radius: 6.0, border_w: 1.0, bg: .Some(k.base), hover_bg: .Some(k.base), pressed_bg: .Some(k.base),
+                border: .Some(edge), hover_border: .Some(if recording { edge } else { k.border_strong }), pressed_border: .Some(edge),
+                font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(),
+            })
+            v.button_box("action", "Recording shortcut", .Fill, .Fill, face, sets(.RecordShortcut))
+            let spoken = if caps.len() > 0u64 { join_caps(caps) } else if recording { "Press shortcut" } else { "Record shortcut" }
+            v.describe(0u8, spoken)
+            v.row("keys", ui.Box { w: .Fill, h: .Fill, gap: 2.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.decorative()
+                if caps.len() == 0u64 {
+                    let faint = ink(mut v, 13.0, ui.FACE_REGULAR, k.faint)
+                    v.text("hint", if recording { "Press shortcut" } else { "Record shortcut" }, faint)
+                }
+                for i in 0..caps.len() {
+                    let cap = v.style(ui.Style { radius: 2.0, bg: .Some(k.layer_03) })
+                    v.row("key$i", ui.Box { w: .Hug, h: pt(16.0), min_w: 16.0, align: .Center, justify: .Center, style: cap, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                        let s = ink(mut v, 11.0, ui.FACE_MEDIUM, k.muted)
+                        v.text("text", caps[i], s)
+                    }
+                }
+            }
+        }
+        if why.len() > 0u64 {
+            let s = ink(mut v, 11.0, ui.FACE_MEDIUM, k.danger)
+            v.text("error", why, s)
+        }
+    }
+}
+
+priv fn place_of<T: std.Eq>(items: [T], item: T) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i] == item { return .Some(i) }
+    }
+    .None
+}
+
+priv fn recording_tab(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
+    let s = f.settings
+    section(mut v, k, "recording", "Recording") { mut v =>
+        setting_row(mut v, k, "row-shortcut", "Shortcut", "Select a region or stop and save") { mut v => recorder_control(mut v, k, f) }
+        separator(mut v, k, "sep1")
+        setting_row(mut v, k, "row-fps", "Frames per second", "More frames give smoother motion and larger files") { mut v =>
+            choice(mut v, k, "fps", "Frames per second", 200.0, ["10", "15", "20", "30"], place_of(FPS_CHOICES, s.fps), |i| sets(.Fps { index: i }))
+        }
+        separator(mut v, k, "sep2")
+        setting_row(mut v, k, "row-cursor", "Show cursor", "") { mut v => toggle(mut v, k, "cursor", "Show cursor", s.cursor, sets(.Cursor)) }
+        separator(mut v, k, "sep3")
+        setting_row(mut v, k, "row-max", "Maximum duration", "Recording stops automatically at the limit") { mut v =>
+            choice(mut v, k, "max", "Maximum duration", 232.0, ["30 s", "1 min", "2 min", "5 min"], place_of(MAX_SECS, s.max_duration_secs), |i| sets(.MaxDuration { index: i }))
+        }
+        separator(mut v, k, "sep4")
+        setting_row(mut v, k, "row-countdown", "Countdown", "Press Esc to cancel before recording starts") { mut v =>
+            choice(mut v, k, "countdown", "Countdown", 200.0, ["Off", "3 s", "5 s"], place_of(COUNTDOWNS, s.countdown_secs), |i| sets(.Countdown { index: i }))
+        }
+    }
+}
+
+priv fn folder_buttons(mut v: ui.View<UiMsg>, k: Skin) {
+    v.row("folder", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+        push_button(mut v, k, "change", "Change…", .Neutral, .Small, true, sets(.ChangeFolder))
+        push_button(mut v, k, "open", "Open", .Neutral, .Small, true, sets(.OpenFolder))
+    }
+}
+
+priv fn profile_form(mut v: ui.View<UiMsg>, k: Skin, name: str) {
+    v.row("form", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        text_input(mut v, k, "name", "Profile name", name, pt(180.0), "", true, |move text| sets(.ProfileName { text: move text }))
+        push_button(mut v, k, "save", "Save", .Contrast, .Small, true, sets(.SaveProfile))
+    }
+}
+
+priv fn profile_buttons(mut v: ui.View<UiMsg>, k: Skin, index: u64) {
+    v.row("actions", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+        push_button(mut v, k, "apply", "Apply", .Neutral, .Small, true, sets(.ApplyProfile { index }))
+        push_button(mut v, k, "remove", "Remove", .Ghost, .Small, true, sets(.RemoveProfile { index }))
+    }
+}
+
+priv fn files_tab(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
+    let s = f.settings
+    section(mut v, k, "files", "Files") { mut v =>
+        setting_row(mut v, k, "row-after-save", "After saving", "Copy only skips preview") { mut v =>
+            choice(mut v, k, "after-save", "After saving a recording", 378.0, ["Preview", "Copy + preview", "Copy only"], place_of(AFTER_SAVE, s.after_save), |i| sets(.AfterSave { index: i }))
+        }
+        separator(mut v, k, "sep1")
+        setting_row(mut v, k, "row-output-folder", "GIF folder", f.folder_error ?? shorten(s.output_dir, 44u64)) { mut v => folder_buttons(mut v, k) }
+    }
+    section(mut v, k, "system", "System") { mut v =>
+        setting_row(mut v, k, "row-autostart", "Start with Windows", f.autostart_error ?? "Grif waits in the tray after you sign in") { mut v =>
+            toggle(mut v, k, "autostart", "Start with Windows", f.start_with_windows, sets(.Autostart))
+        }
+        separator(mut v, k, "sep1")
+        setting_row(mut v, k, "row-updates", "Check for updates", "Asks GitHub for a newer release every few hours") { mut v =>
+            toggle(mut v, k, "updates", "Check for updates", s.check_for_updates, sets(.Updates))
+        }
+    }
+}
+
+priv fn demo_row(mut v: ui.View<UiMsg>, k: Skin, key: str, title: str, description: str, on: bool, which: DemoSwitch) {
+    setting_row(mut v, k, "row-$key", title, description) { mut v => toggle(mut v, k, key, title, on, sets(.Demo { which })) }
+}
+
+priv fn demo_tab(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
+    let d = f.settings.demo
+    section(mut v, k, "effects", "Demo effects") { mut v =>
+        demo_row(mut v, k, "halo", "Cursor highlight", "Follow the pointer with a soft halo", d.cursor_highlight, .Halo)
+        separator(mut v, k, "sep1")
+        demo_row(mut v, k, "clicks", "Mouse clicks", "Show different rings for left and right clicks", d.clicks, .Clicks)
+        separator(mut v, k, "sep2")
+        demo_row(mut v, k, "scroll", "Scroll direction", "Show an arrow when you scroll inside the region", d.scroll, .Scroll)
+        separator(mut v, k, "sep3")
+        demo_row(mut v, k, "chords", "Shortcut badges", "Show only Ctrl+C, Ctrl+V and Ctrl+Z in the active region", d.shortcuts, .Chords)
+        separator(mut v, k, "sep4")
+        demo_row(mut v, k, "zoom", "Zoom on click", "Zoom in briefly around the click, then return to full view", d.zoom, .Zoom)
+    }
+}
+
+priv fn profile_info(p: Profile) -> str {
+    let info = "${p.fps} fps · ${p.max_duration_secs} s limit"
+    if p.countdown_secs != 0u32 { info.push(" · ${p.countdown_secs} s countdown") }
+    if p.cursor { info.push(" · Cursor") }
+    if p.demo.enabled() { info.push(" · Demo") }
+    info
+}
+
+priv fn profiles_tab(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
+    section(mut v, k, "profiles", "Recording and demo profiles") { mut v =>
+        setting_row(mut v, k, "profile-new", "Save current settings", f.profile_notice ?? "Reuse a name to update a profile") { mut v =>
+            profile_form(mut v, k, f.profile_name)
+        }
+        for i in 0..f.settings.profiles.len() {
+            separator(mut v, k, "sep$i")
+            let p = f.settings.profiles[i]
+            setting_row(mut v, k, "profile-$i", p.name, profile_info(p)) { mut v => profile_buttons(mut v, k, i) }
+        }
+    }
+}
+
+pub fn settings_view(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
+    let all = open_page(mut v, k, "Settings")
+    v.row("tabs", ui.Box { h: pt(28.0), pad: ui.Insets.xy(ROW_PX, 0.0) }) { mut v =>
+        choice(mut v, k, "choice", "Settings category", 524.0, ["Recording", "Files & system", "Demo", "Profiles"], .Some(f.tab), |i| sets(.Tab { index: i }))
+    }
+    match f.tab {
+        1u64 => files_tab(mut v, k, f),
+        2u64 => demo_tab(mut v, k, f),
+        3u64 => profiles_tab(mut v, k, f),
+        _ => recording_tab(mut v, k, f),
+    }
+    v.end(move all)
+}

@@ -166,11 +166,90 @@ pub fn Shortcut.text(s: Shortcut) -> str {
 /// Refuses a shortcut that would take its key from typing everywhere: only F1 to F24 work
 /// without Ctrl, Alt or Super.
 pub fn Shortcut.require_modifier(s: Shortcut) -> () fails { ShortcutError } {
+    if s.lacks_modifier() { fail ShortcutError.NeedsModifier { text: s.text() } }
+}
+
+/// Whether it would take the key from typing everywhere.
+pub fn Shortcut.lacks_modifier(s: Shortcut) -> bool {
     let name = key_name(s.scan)
     let function = name.len() > 1u64 && name.byte(0u64) == 'f'
-    if !function && s.mods & (MOD_CTRL | MOD_ALT | MOD_SUPER) == 0u32 {
-        fail ShortcutError.NeedsModifier { text: s.text() }
+    !function && s.mods & (MOD_CTRL | MOD_ALT | MOD_SUPER) == 0u32
+}
+
+/// Keycaps for the modifiers held.
+pub fn modifier_caps(mods: u32) -> Vec<str> {
+    let caps: Vec<str> = []
+    if mods & MOD_CTRL != 0u32 { caps.push("Ctrl") }
+    if mods & MOD_ALT != 0u32 { caps.push("Alt") }
+    if mods & MOD_SHIFT != 0u32 { caps.push("Shift") }
+    if mods & MOD_SUPER != 0u32 { caps.push("Super") }
+    caps
+}
+
+/// What is printed on a key.
+priv fn key_cap(name: str) -> str {
+    match name {
+        "escape" => "Esc",
+        "enter" => "Return",
+        "space" => "Space",
+        "tab" => "Tab",
+        "backspace" => "Backspace",
+        "delete" => "Delete",
+        "insert" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "Page Up",
+        "pagedown" => "Page Down",
+        "left" => "←",
+        "right" => "→",
+        "up" => "↑",
+        "down" => "↓",
+        "minus" => "-",
+        "equal" => "=",
+        "comma" => ",",
+        "period" => ".",
+        "slash" => "/",
+        "semicolon" => ";",
+        "quote" => "'",
+        "bracketleft" => "[",
+        "bracketright" => "]",
+        "backslash" => "\\",
+        "backquote" => "`",
+        _ => std.text.ascii_upper_str(name),
     }
+}
+
+/// Keycaps of a saved shortcut; none for an empty or unreadable one.
+pub fn shortcut_caps(text: str) -> Vec<str> {
+    try {
+        let s = Shortcut.parse(text)?
+        let caps = modifier_caps(s.mods)
+        caps.push(key_cap(key_name(s.scan)))
+        caps
+    } catch { e => { let _: ShortcutError = e; [] } }
+}
+
+pub fn join_caps(caps: [str]) -> str {
+    let out = ""
+    for i in 0..caps.len() {
+        if i > 0u64 { out.push("+") }
+        out.push(caps[i])
+    }
+    out
+}
+
+/// `ctrl+alt+g` as `Ctrl+Alt+G`; text that isn't a shortcut comes back unchanged.
+pub fn pretty_shortcut(text: str) -> str {
+    let caps = shortcut_caps(text)
+    if caps.len() == 0u64 { text.clone() } else { join_caps(caps) }
+}
+
+test "a shortcut reads as keycaps" {
+    assert pretty_shortcut("ctrl+alt+g") == "Ctrl+Alt+G"
+    assert pretty_shortcut("super+shift+pageup") == "Shift+Super+Page Up"
+    assert pretty_shortcut("ctrl+f13") == "Ctrl+F13"
+    assert pretty_shortcut("not a shortcut") == "not a shortcut"
+    assert pretty_shortcut("") == ""
 }
 
 test "aliases normalize and round trip" {
