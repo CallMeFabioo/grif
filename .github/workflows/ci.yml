@@ -237,7 +237,11 @@ jobs:
           exit 0
 
       - name: Build the installer
-        run: ./scripts/package-windows.ps1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          blood build grif.release.main -o release-tool.exe
+          ./release-tool.exe package
 
       # Those that need a larger screen or the mouse and keyboard are skipped here.
       - name: Run the desktop tests

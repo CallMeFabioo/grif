@@ -11,6 +11,10 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 - Grif is now written in Blood instead of Rust. Settings, favorites and recent files carry over.
 - The installer is about a quarter of its previous size.
+- Grif starts faster and uses much less memory while it waits in the tray.
+- Windows and buttons change at once, without the short fades. Settings and About open in the middle of
+  the screen.
+- Open windows and the tray menu follow Windows when it changes between light and dark.
 
 ### Fixed
 

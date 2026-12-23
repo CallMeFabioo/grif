@@ -50,7 +50,7 @@ blood build grif.main --release -o grif-blood.exe
 
 A build from a checkout does not update itself. It needs no Visual C++ Redistributable.
 
-`scripts/package-windows.ps1` builds the installer and also needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+The [release tool](src/release.blood) builds the installer with `release-tool.exe package`, which also needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
 ## Validation and handoff
 

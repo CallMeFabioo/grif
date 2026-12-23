@@ -82,8 +82,8 @@ The app uses the same settings as an installed Grif. Quit that one first, or poi
 
 ## Package
 
-`scripts/package-windows.ps1` builds the installer from the Blood sources; [Releasing](releasing.md) has
-the whole procedure. It uses the release tool:
+`release-tool.exe package` builds the installer; [Releasing](releasing.md) has
+the whole procedure. The tool does more:
 
 ```powershell
 blood build grif.release.main -o release-tool.exe

@@ -1,0 +1,165 @@
+//! Moves the project to its next version: `package.blood`, `src/version.blood` and `CHANGELOG.md`.
+namespace grif
+
+priv const PACKAGE_VERSION: str = "\n    version: \""
+priv const APP_VERSION: str = "GRIF_VERSION: str = \""
+priv const UNRELEASED: str = "## [Unreleased]"
+
+/// `MAJOR.MINOR.PATCH` and nothing else.
+pub fn release_version(text: str) -> semver.Version fails { ExportError } {
+    let version = semver.Version.parse(text) ?? semver.Version.new(0u64, 0u64, 0u64)
+    if semver.Version.new(version.major, version.minor, version.patch).to_str() != text {
+        fail ExportError { message: "'$text' is not a version like 1.2.3" }
+    }
+    version
+}
+
+/// Where the version after `marker` starts and ends.
+priv fn version_span(text: str, marker: str) -> (u64, u64) fails { ExportError } {
+    try {
+        let start = text.find(marker)? + marker.len()
+        (start, text.find_from("\"", start)?)
+    } catch { NotFound => fail ExportError { message: "no version after '${marker.trim()}'" } }
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { ExportError } {
+    std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => {
+        fail ExportError { message: "could not read $path; run this from the root of the repository" }
+    } }
+}
+
+priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { ExportError } {
+    std.sys.write_text(path, text) catch { e => fail ExportError { message: "$path: $e" } }
+}
+
+/// The project's version, which both files have to name.
+pub fn project_version() -> semver.Version needs { std.sys.Fs } fails { ExportError } {
+    let package = read_file("package.blood")?
+    let app = read_file("src/version.blood")?
+    let ((a, b), (c, d)) = (version_span(package, PACKAGE_VERSION)?, version_span(app, APP_VERSION)?)
+    let (one, two) = (package[a..b].clone(), app[c..d].clone())
+    if one != two { fail ExportError { message: "package.blood says $one but src/version.blood says $two" } }
+    release_version(one)?
+}
+
+/// The version `target` asks for: `patch`, `minor`, `major` or the version itself.
+priv fn next_version(current: semver.Version, target: str, force: bool) -> semver.Version fails { ExportError } {
+    let next = match target {
+        "patch" => semver.Version.new(current.major, current.minor, current.patch + 1u64),
+        "minor" => semver.Version.new(current.major, current.minor + 1u64, 0u64),
+        "major" => semver.Version.new(current.major + 1u64, 0u64, 0u64),
+        other => release_version(other)?,
+    }
+    if !force && !newer_version(next, current) {
+        fail ExportError { message: "${next.to_str()} is not newer than ${current.to_str()} (--force allows it)" }
+    }
+    next
+}
+
+pub fn newer_version(a: semver.Version, b: semver.Version) -> bool {
+    if a.major != b.major { return a.major > b.major }
+    if a.minor != b.minor { return a.minor > b.minor }
+    a.patch > b.patch
+}
+
+priv fn with_version(text: str, marker: str, version: str) -> str fails { ExportError } {
+    let (start, end) = version_span(text, marker)?
+    "${text[0u64..start]}$version${text[end..text.len()]}"
+}
+
+/// The unreleased notes become those of `version`.
+priv fn with_release(changelog: str, version: str, date: str) -> str fails { ExportError } {
+    let at = changelog.find(UNRELEASED) catch { NotFound => fail ExportError { message: "CHANGELOG.md has no '$UNRELEASED'" } }
+    let rest = changelog[at + UNRELEASED.len()..changelog.len()]
+    "${changelog[0u64..at]}$UNRELEASED\n\n## [$version] - $date$rest"
+}
+
+/// What CHANGELOG.md says about `version`, or "".
+pub fn release_notes(changelog: str, version: str) -> str {
+    let start = changelog.find("## [$version]") catch { NotFound => return "" }
+    let from = changelog.find_from("\n", start) catch { NotFound => return "" }
+    let to = changelog.find_from("\n## [", from) catch { NotFound => changelog.len() }
+    changelog[from..to].trim().clone()
+}
+
+/// Runs a program in `folder` with its output on the screen.
+pub fn run_program(program: str, args: [str], folder: str) needs { std.sys.Process } fails { ExportError } {
+    let command = std.sys.command(program)
+    command.args = args.to_vec()
+    command.cwd = folder.clone()
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    let done = std.sys.Process.run_status(command) catch { e => fail ExportError { message: "could not run $program: $e" } }
+    if done.status != (std.sys.Exit.Code { code: 0u8 }) { fail ExportError { message: "$program failed" } }
+}
+
+pub fn bump(args: [str]) -> str needs { WinSys, std.sys.Fs, std.sys.Process } fails { ExportError } {
+    let (target, dry, commit, tag, force) = ("", false, false, false, false)
+    for arg in args {
+        match arg {
+            "--dry-run" => dry = true,
+            "--commit" => commit = true,
+            "--tag" => tag = true,
+            "--force" => force = true,
+            other => {
+                if target.len() > 0u64 || other.starts_with("-") { fail ExportError { message: RELEASE_USAGE } }
+                target = other.clone()
+            }
+        }
+    }
+    let current = project_version()?
+    let next = next_version(current, target, force)?.to_str()
+    let day = local_stamp().base_name()
+    // `grif-YYYYMMDD-HHMMSS`
+    let date = "${day[5u64..9u64]}-${day[9u64..11u64]}-${day[11u64..13u64]}"
+    // Everything is prepared before anything is written.
+    let package = with_version(read_file("package.blood")?, PACKAGE_VERSION, next)?
+    let app = with_version(read_file("src/version.blood")?, APP_VERSION, next)?
+    let changelog = with_release(read_file("CHANGELOG.md")?, next, date)?
+    let line = "${current.to_str()} -> $next ($date)"
+    if dry { return "would change $line" }
+    write_file("package.blood", package)?
+    write_file("src/version.blood", app)?
+    write_file("CHANGELOG.md", changelog)?
+    if commit || tag {
+        run_program("git", ["add", "--", "package.blood", "src/version.blood", "CHANGELOG.md"], "")?
+        run_program("git", ["commit", "-m", "chore: release v$next"], "")?
+    }
+    if tag { run_program("git", ["tag", "-a", "v$next", "-m", "Release v$next"], "")? }
+    "changed $line\nBefore publishing, run the desktop tests with --input against the packaged program (docs/testing.md)."
+}
+
+test "a version is three plain numbers" {
+    assert release_version("10.0.3")?.to_str() == "10.0.3"
+    for text in ["", "1.2", "1.2.3.4", "v1.2.3", "1.2.3-rc.1", "1.2.3+4", "01.2.3", " 1.2.3"] {
+        let refused = try {
+            let _ = release_version(text)?
+            false
+        } catch { ExportError { .. } => true }
+        assert refused
+    }
+}
+
+test "the next version is newer" {
+    let current = release_version("0.6.9")?
+    assert next_version(current, "patch", false)?.to_str() == "0.6.10"
+    assert next_version(current, "minor", false)?.to_str() == "0.7.0"
+    assert next_version(current, "major", false)?.to_str() == "1.0.0"
+    assert next_version(current, "0.6.1", true)?.to_str() == "0.6.1"
+    for target in ["0.6.9", "0.6.1", "next", ""] {
+        let refused = try {
+            let _ = next_version(current, target, false)?
+            false
+        } catch { ExportError { .. } => true }
+        assert refused
+    }
+}
+
+test "a bump changes only the version and the changelog heading" {
+    let package = "Package {\n    name: \"grif\"\n    version: \"0.6.1\"\n    src: \"src\"\n}\n"
+    assert with_version(package, PACKAGE_VERSION, "0.7.0")? == package.replace("0.6.1", "0.7.0")
+    let old = "# Changelog\n\n## [Unreleased]\n\n- New.\n\n## [0.6.1] - 2026-12-21\n\n- Old.\n"
+    let new = with_release(old, "0.7.0", "2026-12-23")?
+    assert new == "# Changelog\n\n## [Unreleased]\n\n## [0.7.0] - 2026-12-23\n\n- New.\n\n## [0.6.1] - 2026-12-21\n\n- Old.\n"
+    assert release_notes(new, "0.7.0") == "- New." && release_notes(new, "0.6.1") == "- Old." && release_notes(new, "9.9.9") == ""
+}

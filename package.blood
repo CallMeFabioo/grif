@@ -13,7 +13,7 @@ Package {
     // Windows services: monitors, Windows Graphics Capture, WinHTTP, file actions, start with Windows, tray,
     // windows. `libvcruntime` is linked in, so grif.exe needs no Visual C++ runtime installed.
     ffi: Ffi {
-        symbols: ["grif_win_*"]
+        symbols: ["grif_win_*", "BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW"]
         windows: Link {
             c_sources: ["native/grif_win.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]

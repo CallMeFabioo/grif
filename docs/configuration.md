@@ -177,7 +177,7 @@ When enabled, the installed app checks five seconds after startup. A folder feed
 minute. A web feed is checked every six hours. The About window's **Check now** action runs a check
 regardless of the automatic switch.
 
-Grif uses `update_source` first, then a folder embedded by `-UpdateFeed`, then the GitHub URL below. An invalid explicit source disables the feed.
+Grif uses `update_source` first, then a folder embedded by `--feed`, then the GitHub URL below. An invalid explicit source disables the feed.
 
 ```text
 https://github.com/CallMeFabioo/grif/releases/latest/download/
@@ -221,7 +221,7 @@ To switch feeds, quit Grif and merge one of these examples into `config.json` be
 
 The custom feed still needs the same signed manifest and installer contract. HTTP, FTP, and other
 URL schemes are rejected. Maintainers can publish a folder feed with
-`scripts/package-windows.ps1 -UpdateFeed FOLDER`. See [`releasing.md`](releasing.md).
+`release-tool.exe package --feed FOLDER`. See [`releasing.md`](releasing.md).
 
 Web update checks and installer downloads use Windows WinHTTP, the system proxy,
 HTTPS, 30-second timeouts, response-size caps, and the user agent `Grif/<version>`. GitHub sees the
