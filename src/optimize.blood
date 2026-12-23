@@ -1,0 +1,216 @@
+//! Size-limited exports of existing GIFs. Every attempt starts from the original.
+namespace grif
+
+// Bound work even for tiny files containing very large, highly compressed frames.
+pub const OPTIMIZE_MAX_PIXELS: u64 = 4096u64 * 2160u64
+pub const OPTIMIZE_MAX_FRAMES: u64 = 30_001u64
+pub const OPTIMIZE_MAX_INPUT_BYTES: u64 = 4u64 << 30u64
+
+/// One attempt: scale percentage, minimum delay kept per frame, palette levels.
+@derive(Copy, Eq, std.Show)
+pub struct OptimizeProfile {
+    pub percent: u64
+    pub min_delay: u16
+    pub levels: u8
+}
+
+// Keep text at native resolution first. Reduce motion before shrinking further.
+// Zero levels means the encoder's full adaptive palette.
+pub const OPTIMIZE_PROFILES: [OptimizeProfile; 8] = [
+    OptimizeProfile { percent: 100u64, min_delay: 0u16, levels: 0u8 },
+    OptimizeProfile { percent: 100u64, min_delay: 10u16, levels: 0u8 },
+    OptimizeProfile { percent: 85u64, min_delay: 12u16, levels: 6u8 },
+    OptimizeProfile { percent: 70u64, min_delay: 16u16, levels: 6u8 },
+    OptimizeProfile { percent: 55u64, min_delay: 20u16, levels: 5u8 },
+    OptimizeProfile { percent: 40u64, min_delay: 25u16, levels: 4u8 },
+    OptimizeProfile { percent: 25u64, min_delay: 40u16, levels: 4u8 },
+    OptimizeProfile { percent: 15u64, min_delay: 50u16, levels: 3u8 },
+]
+
+/// Why an optimization could not finish.
+@derive(Copy, Eq, std.Show)
+pub enum OptimizeError {
+    ZeroLimit
+    TooLarge
+    TooManyFrames
+    BadSource
+    NoFrames
+    DoesNotFit
+    Write
+    Cancelled
+}
+
+priv fn opt_scale(n: u32, percent: u64) -> u32 {
+    let scaled = (n.to_u64() * percent + 50u64) / 100u64
+    std.num.max<u64>(scaled, 1u64).to_u32()
+}
+
+/// Resamples every frame to `percent` of its size (nearest when unchanged).
+pub fn resample_frames(frames: [(RgbaFrame, u16)], percent: u64) -> Vec<(RgbaFrame, u16)> fails { OptimizeError } {
+    let out: Vec<(RgbaFrame, u16)> = Vec.new()
+    for i in 0..frames.len() {
+        let (frame, delay) = frames[i]
+        let w = opt_scale(frame.width, percent)
+        let h = opt_scale(frame.height, percent)
+        if w == frame.width && h == frame.height {
+            out.push((frame.clone(), delay))
+            continue
+        }
+        let source = image.Image { w: frame.width, h: frame.height, pixels: frame.data.clone() }
+        let resized = image.resize(source, w, h) catch { _ => fail OptimizeError.BadSource }
+        out.push((RgbaFrame { width: resized.w, height: resized.h, data: resized.pixels }, delay))
+    }
+    out
+}
+
+/// Drops short frames by extending the previous one, never dropping the final state.
+pub fn merge_short_frames(frames: [(RgbaFrame, u16)], min_delay: u16) -> Vec<(RgbaFrame, u16)> {
+    let out: Vec<(RgbaFrame, u16)> = Vec.new()
+    for i in 0..frames.len() {
+        let (frame, delay) = frames[i]
+        let is_last = i + 1u64 == frames.len()
+        if out.len() > 0u64 && delay < min_delay && !is_last {
+            let prev = out.pop() ?? return out
+            let (prev_frame, prev_delay) = prev
+            let merged = prev_delay.to_u64() + delay.to_u64()
+            let clamped = if merged > std.u16.MAX.to_u64() { std.u16.MAX } else { merged.to_u16() }
+            out.push((prev_frame, clamped))
+            continue
+        }
+        out.push((frame.clone(), delay))
+    }
+    out
+}
+
+/// Encodes frames with the Grif writer, returning the GIF bytes.
+pub fn encode_optimized(frames: [(RgbaFrame, u16)], width: u32, height: u32) -> Vec<u8> fails { OptimizeError } {
+    let encoder = GifEncoder.new(width, height) catch { _ => fail OptimizeError.BadSource }
+    for i in 0..frames.len() {
+        let (frame, delay) = frames[i]
+        encoder.push(frame.clone(), delay) catch { _ => fail OptimizeError.Write }
+    }
+    encoder.finish()
+}
+
+/// Write a separate adjacent GIF, returning its path only after finalization.
+/// A target below the smallest usable attempt is an error.
+pub fn optimize(input: str, max_bytes: u64) -> str needs { std.sys.Fs } fails { OptimizeError } {
+    if max_bytes == 0u64 { fail OptimizeError.ZeroLimit }
+    let data = std.sys.Fs.read(input) catch { std.sys.IoError { .. } => fail OptimizeError.BadSource }
+    if data.len() > OPTIMIZE_MAX_INPUT_BYTES { fail OptimizeError.TooLarge }
+    let frames = decode_animation(data.view_of(), image.Caps.default()) catch { _ => fail OptimizeError.BadSource }
+    if frames.len() == 0u64 { fail OptimizeError.NoFrames }
+    if frames.len() > OPTIMIZE_MAX_FRAMES { fail OptimizeError.TooManyFrames }
+    let first = frames[0u64].0
+    if first.width.to_u64() * first.height.to_u64() > OPTIMIZE_MAX_PIXELS {
+        fail OptimizeError.TooLarge
+    }
+    let chosen: Option<Vec<u8>> = if data.len() <= max_bytes {
+        .Some(data)
+    } else {
+        let mut_choice: Option<Vec<u8>> = .None
+        for pi in 0..OPTIMIZE_PROFILES.len() {
+            let profile = OPTIMIZE_PROFILES[pi]
+            let scaled = resample_frames(frames, profile.percent)?
+            let merged = merge_short_frames(scaled, profile.min_delay)
+            if merged.len() == 0u64 { continue }
+            let w = merged[0u64].0.width
+            let h = merged[0u64].0.height
+            let gif = encode_optimized(merged, w, h)?
+            if gif.len() <= max_bytes {
+                mut_choice = .Some(gif)
+                break
+            }
+        }
+        mut_choice
+    }
+    let .Some(bytes) = chosen else { fail OptimizeError.DoesNotFit }
+    if bytes.len() == 0u64 || bytes.len() > max_bytes { fail OptimizeError.DoesNotFit }
+    let (temp, fd) = TempGif.export(input) catch { std.sys.IoError { .. } => fail OptimizeError.Write }
+    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => fail OptimizeError.Write }
+    std.sys.Fs.write(temp.path, bytes) catch { std.sys.IoError { .. } => fail OptimizeError.Write }
+    try {
+        move temp.publish_export(input, "optimized", "gif", false)?
+    } catch {
+        std.sys.IoError { .. } => fail OptimizeError.Write
+    }
+}
+
+priv fn opt_solid(w: u32, h: u32, c: u8) -> RgbaFrame {
+    let data: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4u64)
+    for _ in 0..(w.to_u64() * h.to_u64()) {
+        data.push(c)
+        data.push(c)
+        data.push(c)
+        data.push(255u8)
+    }
+    RgbaFrame { width: w, height: h, data }
+}
+
+test "merging short frames never drops the final state" {
+    let a = RgbaFrame { width: 1u32, height: 1u32, data: [1u8, 1u8, 1u8, 255u8] }
+    let b = RgbaFrame { width: 1u32, height: 1u32, data: [2u8, 2u8, 2u8, 255u8] }
+    let c = RgbaFrame { width: 1u32, height: 1u32, data: [3u8, 3u8, 3u8, 255u8] }
+    let merged = merge_short_frames([(a, 5u16), (b, 5u16), (c, 3u16)], 10u16)
+    assert merged.len() == 2u64
+    assert merged[0u64].0.data == [1u8, 1u8, 1u8, 255u8] && merged[0u64].1 == 10u16
+    assert merged[1u64].0.data == [3u8, 3u8, 3u8, 255u8] && merged[1u64].1 == 3u16
+}
+
+test "an exact limit preserves every byte and avoids name collisions" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("grif-opt-copy")?
+        defer d.close_quiet()
+        let input = d.join("recording.gif")?
+let source_gif = encode_optimized([(opt_solid(4u32, 3u32, 9u8), 9u16)], 4u32, 3u32)?
+        std.sys.Fs.write(input, source_gif)?
+        let original = std.sys.Fs.read(input)?
+        let junk: std.bytes.Bytes = std.bytes.Bytes.new()
+        junk.push_str("unrelated")
+        std.sys.Fs.write(d.join("recording-optimized.gif")?, std.bytes.Bytes.into_vec(move junk))?
+        std.sys.Fs.create_dir(d.join("recording-optimized-2.gif"))?
+        let copies: Vec<str> = Vec.new()
+        for cap in [original.len(), 2_000_000u64, 5_000_000u64] {
+            let path = optimize(input, cap)?
+            assert host_parent(path) == host_parent(input)
+            assert path != input
+            assert !copies.contains(path)
+            assert std.sys.Fs.read(path)? == original
+            copies.push(move path)
+        }
+        let edited: std.bytes.Bytes = std.bytes.Bytes.new()
+        edited.push_str("edited copy")
+        std.sys.Fs.write(copies[0u64], std.bytes.Bytes.into_vec(move edited))?
+        let again = optimize(input, 2_000_000u64)?
+        assert again != copies[0u64]
+    }
+}
+
+test "a limit below the original re-encodes smaller and still decodes" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("grif-opt-shrink")?
+        defer d.close_quiet()
+        let input = d.join("big.gif")?
+        let frames: Vec<RgbaFrame> = Vec.new()
+        for i in 0..4u64 {
+            let data: Vec<u8> = Vec.with_capacity_u8(64u64 * 64u64 * 4u64)
+            for n in 0..(64u64 * 64u64) {
+                data.push(((n + i * 17u64) % 200u64).to_u8())
+                data.push(((n / 3u64) % 200u64).to_u8())
+                data.push(((n / 7u64) % 200u64).to_u8())
+                data.push(255u8)
+            }
+            frames.push(RgbaFrame { width: 64u32, height: 64u32, data })
+        }
+        let delays: [u16; 4] = [5u16, 5u16, 5u16, 5u16]
+        let source_gif = encode_frames(frames, delays, 64u32, 64u32)?
+        std.sys.Fs.write(input, source_gif)?
+        let original_len = std.sys.Fs.read(input)?.len()
+        let outcome: Result<str, OptimizeError> = try { .Ok(optimize(input, original_len - 1u64)?) } catch { e => .Err(e) }
+        let .Ok(path) = outcome else { assert false; return }
+        let out_data = std.sys.Fs.read(path)?
+        assert out_data.len() < original_len
+        let decoded = decode_animation(out_data.view_of(), image.Caps.default())?
+        assert decoded.len() > 0u64
+    }
+}
