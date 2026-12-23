@@ -132,6 +132,9 @@ pub struct App {
     updates: std.sync.Sink<UpdateOrder>
     /// Windows are open, or about to be.
     ui_active: bool
+    /// The capture, and the window for its GIF, are being got ready.
+    capture_warm: bool
+    window_warm: bool
     /// The newer release the feed offers.
     update: Option<(Feed, Release)>
     installing: bool
@@ -172,6 +175,8 @@ priv fn App.new(
         ui,
         updates,
         ui_active: false,
+        capture_warm: false,
+        window_warm: false,
         update: .None,
         installing: false,
         unique: 0u64,
@@ -539,7 +544,25 @@ priv fn App.settle(mut a: App, mut tray: Tray) needs { WinSys, std.sys.Clock } {
         let .Some(command) = next else { break }
         a.run_command(mut tray, command)
     }
+    a.get_ready()
     a.refresh_tray(tray)
+}
+
+/// Has what is slow to open ready before it is needed, and only then: Grif stays small while idle.
+priv fn App.get_ready(mut a: App) needs { WinSys } {
+    let (capture, window) = match a.phase() {
+        .Selecting { .. } | .Countdown { .. } | .Starting { .. } => (true, false),
+        .Recording { .. } | .Paused { .. } | .Finishing { .. } => (false, true),
+        .Idle | .Done { .. } | .Error { .. } => (false, false),
+    }
+    if a.capture_warm != capture {
+        a.capture_warm = capture
+        WinSys.capture_warm(if capture { 1u32 } else { 0u32 })
+    }
+    if a.window_warm != window {
+        a.window_warm = window
+        a.tell(.Prepare { on: window })
+    }
 }
 
 priv fn App.run_command(mut a: App, mut tray: Tray, command: AppCommand) needs { WinSys, std.sys.Clock } {

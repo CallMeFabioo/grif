@@ -55,6 +55,8 @@ pub struct UiState {
     pub about: AboutForm
     pub settings_open: bool
     pub about_open: bool
+    /// A GIF will probably be shown soon.
+    pub prepared: bool
     pub outbox: Vec<UiRequest>
 }
 
@@ -73,6 +75,7 @@ pub fn UiState.new(dark: bool, facts: AppFacts, settings: Settings) -> UiState {
         about: AboutForm.new(facts.version, facts.build, settings, facts.config),
         settings_open: false,
         about_open: false,
+        prepared: false,
         outbox: [],
     }
 }

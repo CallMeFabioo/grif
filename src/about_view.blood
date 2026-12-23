@@ -147,10 +147,10 @@ priv fn elide_middle(mut v: ui.View<UiMsg>, text: str, font: ui.Font, max: f32) 
 /// A compact label/value line for the card.
 priv fn about_line(mut v: ui.View<UiMsg>, k: Skin, key: str, label: str, value: str) {
     v.row(key, ui.Box { h: pt(44.0), gap: 16.0, align: .Center, pad: ui.Insets.xy(ROW_PX, 0.0) }) { mut v =>
-        let quiet = ink(mut v, 13.0, ui.FACE_REGULAR, k.muted)
+        let quiet = ink(mut v, 13.0, FACE_REGULAR, k.muted)
         v.text_box("label", label, pt(150.0), .Hug, quiet)
-        let strong = ink(mut v, 13.0, ui.FACE_REGULAR, k.text)
-        let shown = elide_middle(mut v, value, ui.Font.sized(13.0, ui.FACE_REGULAR), 248.0)
+        let strong = ink(mut v, 13.0, FACE_REGULAR, k.text)
+        let shown = elide_middle(mut v, value, ui.Font.sized(13.0, FACE_REGULAR), 248.0)
         v.text("value", shown, strong)
     }
 }
@@ -170,9 +170,9 @@ pub fn about_view(mut v: ui.View<UiMsg>, k: Skin, f: AboutForm) {
     v.row("header", ui.Box { h: pt(56.0), gap: 16.0, align: .Center, pad: ui.Insets.xy(ROW_PX, 0.0) }) { mut v =>
         v.image("icon", ui.Size { w: 56.0, h: 56.0 }, ui.ImageId { raw: ABOUT_IMAGE })
         v.col("name", ui.Box { gap: 2.0 }) { mut v =>
-            let big = ink(mut v, 24.0, ui.FACE_SEMIBOLD, k.text)
+            let big = ink(mut v, 24.0, FACE_SEMIBOLD, k.text)
             v.text("title", "Grif", big)
-            let quiet = ink(mut v, 13.0, ui.FACE_REGULAR, k.muted)
+            let quiet = ink(mut v, 13.0, FACE_REGULAR, k.muted)
             v.text("version", "Version ${f.version}", quiet)
         }
     }
@@ -187,8 +187,8 @@ pub fn about_view(mut v: ui.View<UiMsg>, k: Skin, f: AboutForm) {
     }
     v.spacer("gap", .Fill, .Fill)
     v.row("legal", ui.Box { h: .Hug, pad: ui.Insets.xy(ROW_PX, 0.0) }) { mut v =>
-        let quiet = ink(mut v, 12.0, ui.FACE_REGULAR, k.muted)
-        v.text_box("license", "Grif is MIT-licensed. It is written in Blood and uses its UI, image and semver packages (MIT).", .Fill, .Hug, quiet)
+        let quiet = ink(mut v, 12.0, FACE_REGULAR, k.muted)
+        v.text_box("license", "Grif is MIT-licensed. It uses Blood's UI, image and semver packages (MIT) and the Inter font (OFL).", .Fill, .Hug, quiet)
     }
     v.row("actions", ui.Box { h: pt(24.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(ROW_PX, 0.0) }) { mut v =>
         about_button(mut v, k, "check", "Check now", .Neutral, f.can_check(), .Check)

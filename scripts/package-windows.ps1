@@ -158,6 +158,8 @@ if (-not $SkipBuild) {
     New-Item -ItemType Directory -Force $sources | Out-Null
     Copy-Item "$root\package.blood", "$root\package.lock" $sources
     Copy-Item -Recurse "$root\native" $sources
+    New-Item -ItemType Directory -Force "$sources\assets" | Out-Null
+    Copy-Item -Recurse "$root\assets\fonts" "$sources\assets"
     foreach ($file in Get-ChildItem "$root\src" -Recurse -Filter '*.blood') {
         $to = Join-Path $sources ('src' + $file.FullName.Substring((Join-Path $root 'src').Length))
         New-Item -ItemType Directory -Force (Split-Path -Parent $to) | Out-Null
@@ -176,9 +178,10 @@ if (-not $SkipBuild) {
     [IO.File]::WriteAllText($infoFile, $packaged, [Text.UTF8Encoding]::new($false))
     Push-Location $sources
     try {
-        blood build grif.main --release -o $exe
+        # A database of its own: an old one can produce a broken program without an error.
+        blood --db "$build\blood-db" build grif.main --release -o $exe
         if ($LASTEXITCODE -ne 0) { throw "blood build failed" }
-        blood build grif.release.main --release -o $tool
+        blood --db "$build\blood-db" build grif.release.main --release -o $tool
         if ($LASTEXITCODE -ne 0) { throw "blood build failed for the release tool" }
     } finally { Pop-Location }
     & "$PSScriptRoot\stamp-exe.ps1" -Exe $exe -Version $version
@@ -219,7 +222,7 @@ $stage = Join-Path $dist "$name-setup-files"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item $exe $stage
-Copy-Item "$root\README.md", "$root\LICENSE", "$root\THIRD-PARTY-NOTICES.md", "$root\CHANGELOG.md" $stage
+Copy-Item "$root\README.md", "$root\LICENSE", "$root\THIRD-PARTY-NOTICES.md", "$root\CHANGELOG.md", "$root\assets\fonts\Inter-LICENSE.txt" $stage
 
 $iscc = @(
     (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source,

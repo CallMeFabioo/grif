@@ -10,6 +10,7 @@ Everything built by `scripts/package-windows.ps1`. The exact commits are pinned 
 | --- | --- | --- |
 | Blood standard library and runtime | MIT | https://github.com/anomalyco/blood |
 | ui, ui.app, ui.tokens, image, semver and the packages they use | MIT | https://github.com/anomalyco/blood |
+| Inter, three weights of a reduced character set | SIL Open Font License 1.1, in `Inter-LICENSE.txt` | https://github.com/rsms/inter |
 | Microsoft Visual C++ runtime library (`libvcruntime`, linked in) | Microsoft Visual Studio license, distributable code | https://visualstudio.microsoft.com/license-terms/ |
 
 Parts of Blood's library that end up in `grif.exe` derive from other work, such as Unicode data,

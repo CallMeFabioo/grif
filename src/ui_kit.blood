@@ -2,11 +2,17 @@
 //! segmented choices, switches, text inputs and the settings page's sections, cards and rows.
 namespace grif
 
+/// Inter, which `ui_task` registers with every window.
+pub const FACE_REGULAR: u8 = 16u8
+pub const FACE_MEDIUM: u8 = 17u8
+pub const FACE_SEMIBOLD: u8 = 18u8
+
 /// Page measurements.
 pub const PAGE_GUTTER: f32 = 32.0
 pub const ROW_PX: f32 = 16.0
 const SECTION_GAP: f32 = 20.0
 const LABEL_GAP: f32 = 8.0
+const LARGE_RADIUS: f32 = 9.0
 const ROW_H: f32 = 48.0
 const ROW_H_DESCRIBED: f32 = 60.0
 
@@ -90,6 +96,14 @@ pub fn ink<Msg>(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui
     v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
 }
 
+/// One line of 13 point text in the theme's line of 20 points.
+pub fn text_row<Msg>(mut v: ui.View<Msg>, key: str, text: str, face: u8, color: ui.Color) {
+    v.row("$key-line", ui.Box { w: .Fill, h: pt(20.0), align: .Center }) { mut v =>
+        let s = ink(mut v, 13.0, face, color)
+        v.text(key, text, s)
+    }
+}
+
 /// Text cut at the end with "…" when it is wider than `max`.
 pub fn elide<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max: f32) -> str {
     if v.measure_text(text, font) <= max { return text.clone() }
@@ -139,19 +153,13 @@ pub fn push_button<Msg>(
             ui.Color.over_srgb(k.contrast, if k.dark { rgb(0u32) } else { rgb(0xffffffu32) }, if k.dark { 0.40 } else { 0.24 }),
             k.on_contrast, ui.Color.clear(),
         ),
-        .Neutral => (
+        .Neutral | .Danger => (
             ui.Color.over_srgb(k.deep, k.neutral, if k.dark { 0.06 } else { 1.0 }),
             ui.Color.over_srgb(k.deep, k.text, 0.11),
             ui.Color.over_srgb(k.deep, k.text, 0.16),
-            k.text, k.ring,
+            if kind is .Danger { k.danger } else { k.text }, k.ring,
         ),
         .Ghost => (ui.Color.clear(), k.hover, k.pressed, k.text, ui.Color.clear()),
-        .Danger => (
-            ui.Color.over_srgb(k.deep, k.danger, 0.14),
-            ui.Color.over_srgb(k.deep, k.danger, 0.22),
-            ui.Color.over_srgb(k.deep, k.danger, 0.30),
-            k.danger, ui.Color.clear(),
-        ),
     }
     let side: f32 = if small { 10.0 } else { 12.0 }
     let style = v.style(ui.Style {
@@ -165,11 +173,30 @@ pub fn push_button<Msg>(
         color: .Some(color),
         hover_color: .Some(color),
         pressed_color: .Some(color),
+        shadow_blur: if kind is .Ghost { 0.0 } else { 0.75 },
+        shadow_dy: 1.0,
+        shadow_alpha: if kind is .Ghost || !enabled { 0.0 } else if k.dark { 0.5 } else if kind is .Contrast { 0.39 } else { 0.21 },
         opacity: if enabled { 1.0 } else if kind is .Contrast { 0.4 } else { 0.5 },
-        font: ui.Font.aligned(if small { 11.0 } else { 13.0 }, ui.FACE_MEDIUM, .Center),
+        font: ui.Font.aligned(if small { 11.0 } else { 13.0 }, if kind is .Contrast { FACE_SEMIBOLD } else { FACE_MEDIUM }, .Center),
     })
-    v.button_box(key, label, .Hug, pt(if small { 20.0 } else { 24.0 }), style, move msg)
-    if !enabled { v.describe(ui.DISABLED, "") }
+    let height = pt(if small { 20.0 } else { 24.0 })
+    if !(kind is .Contrast) {
+        v.button_box(key, label, .Hug, height, style, move msg)
+        if !enabled { v.describe(ui.DISABLED, "") }
+        return
+    }
+    // Light falls on it from above, over the label too: that is white anyway.
+    v.stack(key, ui.Box { w: .Hug, h: height }) { mut v =>
+        v.button_box("action", label, .Hug, height, style, move msg)
+        if !enabled { v.describe(ui.DISABLED, "") }
+        let white = rgb(0xffffffu32)
+        let sheen = v.style(ui.Style {
+            radius: if small { 4.0 } else { 6.0 },
+            gradient: .Some(ui.Gradient { from: white.with_alpha(if k.dark { 0.108 } else { 0.064 }), to: white.with_alpha(0.0), vertical: true }),
+            opacity: if enabled { 1.0 } else { 0.4 },
+        })
+        v.row("sheen", ui.Box { w: .Fill, h: .Fill, style: sheen }) { mut v => v.decorative() }
+    }
 }
 
 /// One choice among `labels`, `width` wide. The segments are named `segment0`, `segment1`…
@@ -200,7 +227,7 @@ pub fn choice<Msg>(
                 hover_color: .Some(k.text),
                 pressed_color: .Some(k.text),
                 pad: ui.Insets.zero(),
-                font: ui.Font.aligned(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center),
+                font: ui.Font.aligned(13.0, FACE_REGULAR, .Center),
             })
             v.button_box("segment$i", labels[i], .Fill, .Fill, style, pick(i))
             v.describe(if on { ui.SELECTED } else { 0u8 }, title)
@@ -208,23 +235,26 @@ pub fn choice<Msg>(
     }
 }
 
-/// An on/off switch (54 by 24).
+/// An on/off switch (36 by 16).
 pub fn toggle<Msg>(mut v: ui.View<Msg>, k: Skin, key: str, label: str, on: bool, move msg: Msg) {
-    v.stack(key, ui.Box { w: pt(54.0), h: pt(24.0) }) { mut v =>
+    v.stack(key, ui.Box { w: pt(36.0), h: pt(16.0) }) { mut v =>
         let owner = v.scope_id().child("action")
         // The label is for screen readers; the row next to the switch already shows it.
         let hidden = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
         v.button_box("action", label, .Fill, .Fill, hidden, move msg)
         v.describe_switch(on)
+        let base = if on { k.accent } else { k.layer_04 }
         let track = v.style(ui.Style {
             corners: .Capsule,
-            bg: .Some(if on { k.accent } else { k.layer_04 }),
+            gradient: .Some(ui.Gradient { from: base, to: ui.Color.over_srgb(base, k.neutral, if on { 0.1 } else { 0.2 }), vertical: true }),
+            border_w: 0.5,
+            border: .Some(ui.Color.over_srgb(base, if k.dark { k.neutral } else { rgb(0u32) }, if k.dark { 0.16 } else if on { 0.2 } else { 0.1 })),
             focus_for: owner,
         })
-        v.row("track", ui.Box { w: .Fill, h: .Fill, style: track, pad: ui.Insets { left: if on { 20.0 } else { 2.0 }, top: 2.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+        v.row("track", ui.Box { w: .Fill, h: .Fill, style: track, pad: ui.Insets { left: if on { 14.0 } else { 1.0 }, top: 1.0, right: 0.0, bottom: 1.0 } }) { mut v =>
             v.decorative()
-            let knob = v.style(ui.Style { corners: .Capsule, bg: .Some(k.knob) })
-            v.rect("knob", ui.Box { w: pt(32.0), h: pt(20.0), style: knob })
+            let knob = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.over_srgb(k.knob, k.neutral, 0.6)), shadow_blur: 0.5, shadow_dy: 0.5, shadow_alpha: 0.5 })
+            v.rect("knob", ui.Box { w: pt(21.0), h: pt(14.0), style: knob })
         }
     }
 }
@@ -245,20 +275,22 @@ pub fn text_input<Msg>(
     let field = v.style(ui.Style {
         radius: 6.0,
         border_w: 1.0,
-        bg: .Some(k.layer_01),
+        bg: .Some(k.base),
         border: .Some(edge),
         hover_border: .Some(if valid { k.border_strong } else { k.danger }),
         pressed_border: .Some(if valid { k.focus } else { k.danger }),
-        color: .Some(k.text),
+        // An empty field shows its label.
+        color: .Some(if value.len() > 0u64 { k.text } else { k.faint }),
+        caret_ink: .Some(k.text),
         pad: ui.Insets { left: 8.0, top: 0.0, right: if unit.len() > 0u64 { 18.0 } else { 8.0 }, bottom: 0.0 },
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR),
+        font: ui.Font.sized(13.0, FACE_REGULAR),
     })
     v.stack(key, ui.Box { w: width, h: pt(28.0) }) { mut v =>
         v.field("field", label, value, ui.FieldSpec { h: pt(28.0), style: field }, send)
         if unit.len() > 0u64 {
             v.row("unit", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
                 v.decorative()
-                let s = ink(mut v, 11.0, ui.FACE_REGULAR, k.muted)
+                let s = ink(mut v, 11.0, FACE_REGULAR, k.muted)
                 v.text("text", unit, s)
             }
         }
@@ -272,7 +304,7 @@ pub fn open_page(mut v: ui.View<UiMsg>, k: Skin, title: str) -> ui.Group {
     let side = PAGE_GUTTER - ROW_PX
     let all = v.open_col("root", ui.Box { w: .Fill, h: .Fill, gap: SECTION_GAP, style: bg, pad: ui.Insets { left: side, top: 20.0, right: side, bottom: PAGE_GUTTER } })
     let heading = v.open_row("heading", ui.Box { h: pt(24.0), align: .Center, pad: ui.Insets.xy(ROW_PX, 0.0) })
-    let s = ink(mut v, 17.0, ui.FACE_SEMIBOLD, k.text)
+    let s = ink(mut v, 17.0, FACE_SEMIBOLD, k.text)
     v.text("title", title, s)
     v.end(move heading)
     all
@@ -282,10 +314,10 @@ pub fn open_page(mut v: ui.View<UiMsg>, k: Skin, title: str) -> ui.Group {
 pub fn section(mut v: ui.View<UiMsg>, k: Skin, key: str, title: str, rows: (mut ui.View<UiMsg>) -> ()) {
     let all = v.open_col(key, ui.Box { gap: LABEL_GAP })
     let label = v.open_row("label", ui.Box { h: pt(16.0), align: .Center, pad: ui.Insets.xy(ROW_PX, 0.0) })
-    let s = ink(mut v, 13.0, ui.FACE_MEDIUM, k.muted)
+    let s = ink(mut v, 13.0, FACE_MEDIUM, k.muted)
     v.text("text", title, s)
     v.end(move label)
-    let surface = v.style(ui.Style { bg: .Some(k.base), radius: 10.0, border_w: 0.5, border: .Some(k.border) })
+    let surface = v.style(ui.Style { bg: .Some(k.base), radius: LARGE_RADIUS, border_w: 0.5, border: .Some(k.ring), shadow_blur: 1.5, shadow_dy: 1.5, shadow_alpha: if k.dark { 0.4 } else { 0.16 } })
     let card = v.open_col("card", ui.Box { style: surface })
     rows(mut v)
     v.end(move card)
@@ -306,11 +338,12 @@ pub fn setting_row(mut v: ui.View<UiMsg>, k: Skin, key: str, title: str, descrip
     let height = if description.len() > 0u64 { ROW_H_DESCRIBED } else { ROW_H }
     let all = v.open_row(key, ui.Box { min_h: height, gap: 16.0, align: .Center, pad: ui.Insets.xy(ROW_PX, 8.0) })
     v.col("copy", ui.Box { gap: 2.0 }) { mut v =>
-        let strong = ink(mut v, 13.0, ui.FACE_MEDIUM, k.text)
-        v.text("title", title, strong)
+        text_row(mut v, "title", title, FACE_MEDIUM, k.text)
         if description.len() > 0u64 {
-            let quiet = ink(mut v, 12.0, ui.FACE_REGULAR, k.muted)
-            v.text("description", description, quiet)
+            v.row("description-line", ui.Box { w: .Fill, h: pt(16.0), align: .Center }) { mut v =>
+                let quiet = ink(mut v, 12.0, FACE_REGULAR, k.muted)
+                v.text("description", description, quiet)
+            }
         }
     }
     control(mut v)

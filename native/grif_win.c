@@ -22,6 +22,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <winhttp.h>
@@ -264,13 +265,37 @@ static HRESULT activation_factory(const wchar_t *name, REFIID iid, void **out) {
     return hr;
 }
 
-static HRESULT create_device(Capture *c) {
+// A graphics device takes a quarter of a second to open, so one is opened while the user still
+// chooses the area. It is only a head start: without it the capture opens its own.
+static SRWLOCK spare_lock = SRWLOCK_INIT;
+static ID3D11Device *spare_device;
+static ID3D11DeviceContext *spare_context;
+static bool spare_wanted, spare_opening;
+
+static HRESULT open_device(ID3D11Device **device, ID3D11DeviceContext **context) {
     const D3D_DRIVER_TYPE kinds[] = {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
     HRESULT hr = E_FAIL;
-    for (int i = 0; i < 2 && c->device == NULL; i++) {
+    for (int i = 0; i < 2 && *device == NULL; i++) {
         hr = D3D11CreateDevice(NULL, kinds[i], NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0, D3D11_SDK_VERSION,
-                               &c->device, NULL, &c->context);
+                               device, NULL, context);
     }
+    return hr;
+}
+
+static HRESULT create_device(Capture *c) {
+    AcquireSRWLockExclusive(&spare_lock);
+    c->device = spare_device;
+    c->context = spare_context;
+    spare_device = NULL;
+    spare_context = NULL;
+    spare_wanted = false;
+    ReleaseSRWLockExclusive(&spare_lock);
+    // The driver may have restarted meanwhile.
+    if (c->device != NULL && c->device->lpVtbl->GetDeviceRemovedReason(c->device) != S_OK) {
+        RELEASE(c->context);
+        RELEASE(c->device);
+    }
+    HRESULT hr = c->device != NULL ? S_OK : open_device(&c->device, &c->context);
     if (FAILED(hr)) return hr;
     IDXGIDevice *dxgi = NULL;
     IInspectable *inspectable = NULL;
@@ -344,12 +369,60 @@ static BOOL CALLBACK keep_mta(INIT_ONCE *once, void *param, void **context) {
     return SUCCEEDED(CoIncrementMTAUsage(&cookie));
 }
 
+static INIT_ONCE mta = INIT_ONCE_STATIC_INIT;
+
+static void CALLBACK open_spare(PTP_CALLBACK_INSTANCE instance, void *param) {
+    (void)instance, (void)param;
+    ID3D11Device *device = NULL;
+    ID3D11DeviceContext *context = NULL;
+    (void)open_device(&device, &context);
+    // Loads the capture library too.
+    if (InitOnceExecuteOnce(&mta, keep_mta, NULL, NULL)) {
+        ItemInterop *interop = NULL;
+        PoolStatics *statics = NULL;
+        (void)activation_factory(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem, &ID_ItemInterop, (void **)&interop);
+        (void)activation_factory(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool, &ID_PoolStatics, (void **)&statics);
+        RELEASE(interop);
+        RELEASE(statics);
+    }
+    AcquireSRWLockExclusive(&spare_lock);
+    spare_opening = false;
+    if (spare_wanted && spare_device == NULL) {
+        spare_device = device;
+        spare_context = context;
+        device = NULL;
+        context = NULL;
+    }
+    ReleaseSRWLockExclusive(&spare_lock);
+    RELEASE(context);
+    RELEASE(device);
+}
+
+// Gets ready for a capture that will probably start soon, or drops what that prepared. Returns
+// at once; any thread.
+void grif_win_capture_warm(uint32_t on) {
+    ID3D11Device *device = NULL;
+    ID3D11DeviceContext *context = NULL;
+    AcquireSRWLockExclusive(&spare_lock);
+    spare_wanted = on != 0;
+    if (on == 0) {
+        device = spare_device;
+        context = spare_context;
+        spare_device = NULL;
+        spare_context = NULL;
+    } else if (spare_device == NULL && !spare_opening) {
+        spare_opening = TrySubmitThreadpoolCallback(open_spare, NULL, NULL) != 0;
+    }
+    ReleaseSRWLockExclusive(&spare_lock);
+    RELEASE(context);
+    RELEASE(device);
+}
+
 // Starts capturing the `w` x `h` crop at `x, y` of a monitor. Returns an HRESULT; on success
 // `*out` is a handle for `grif_win_capture_next` and `grif_win_capture_stop`.
 int32_t grif_win_capture_start(int64_t monitor, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t cursor, uint64_t *out) {
     *out = 0;
     if (w == 0 || h == 0) return E_INVALIDARG;
-    static INIT_ONCE mta = INIT_ONCE_STATIC_INIT;
     if (!InitOnceExecuteOnce(&mta, keep_mta, NULL, NULL)) return E_FAIL;
     Capture *c = calloc(1, sizeof *c);
     if (c == NULL) return E_OUTOFMEMORY;
@@ -973,8 +1046,83 @@ typedef struct {
 
 static const wchar_t OVERLAY_CLASS[] = L"GrifOverlay";
 
+// ---- Fonts -------------------------------------------------------------------------------
+
+// Inter, as `scripts/make-fonts.py` cuts it (SIL Open Font License, assets/fonts/Inter-LICENSE.txt).
+static const uint8_t INTER_REGULAR[] = {
+#embed "../assets/fonts/inter-regular.ttf"
+};
+static const uint8_t INTER_MEDIUM[] = {
+#embed "../assets/fonts/inter-medium.ttf"
+};
+static const uint8_t INTER_SEMIBOLD[] = {
+#embed "../assets/fonts/inter-semibold.ttf"
+};
+static const struct {
+    const uint8_t *data;
+    DWORD size;
+    const wchar_t *file, *family;
+} INTER[] = {
+    {INTER_REGULAR, sizeof INTER_REGULAR, L"inter-regular.ttf", L"Grif Inter regular"},
+    {INTER_MEDIUM, sizeof INTER_MEDIUM, L"inter-medium.ttf", L"Grif Inter medium"},
+    {INTER_SEMIBOLD, sizeof INTER_SEMIBOLD, L"inter-semibold.ttf", L"Grif Inter semibold"},
+};
+
+static bool file_holds(const wchar_t *path, const uint8_t *data, DWORD size) {
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER length;
+    uint8_t *found = malloc(size);
+    DWORD got = 0;
+    bool same = found != NULL && GetFileSizeEx(file, &length) && length.QuadPart == (LONGLONG)size &&
+                ReadFile(file, found, size, &got, NULL) && got == size && memcmp(found, data, size) == 0;
+    free(found);
+    CloseHandle(file);
+    return same;
+}
+
+// pkg/ui takes fonts from files only, so weight `index` of Inter goes to the folder for temporary
+// files, unless it is there already. Returns the length of its UTF-8 path in `out`, or 0.
+size_t grif_win_font_file(uint32_t index, uint8_t *out, size_t len) {
+    wchar_t folder[MAX_PATH + 1], path[MAX_PATH + 64], fresh[MAX_PATH + 96];
+    DWORD n = GetTempPathW(ARRAYSIZE(folder), folder);
+    if (index >= ARRAYSIZE(INTER) || n == 0 || n >= ARRAYSIZE(folder) || len > INT_MAX) return 0;
+    if (_snwprintf_s(path, ARRAYSIZE(path), _TRUNCATE, L"%lsGrif", folder) < 0) return 0;
+    CreateDirectoryW(path, NULL);
+    if (_snwprintf_s(path, ARRAYSIZE(path), _TRUNCATE, L"%lsGrif\\%ls", folder, INTER[index].file) < 0) return 0;
+    if (!file_holds(path, INTER[index].data, INTER[index].size)) {
+        // Never half a font under its final name.
+        if (_snwprintf_s(fresh, ARRAYSIZE(fresh), _TRUNCATE, L"%ls.%lu", path, GetCurrentProcessId()) < 0) return 0;
+        HANDLE file = CreateFileW(fresh, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file == INVALID_HANDLE_VALUE) return 0;
+        DWORD wrote = 0;
+        bool ok = WriteFile(file, INTER[index].data, INTER[index].size, &wrote, NULL) && wrote == INTER[index].size;
+        CloseHandle(file);
+        if (!ok || !MoveFileExW(fresh, path, MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(fresh);
+            return 0;
+        }
+    }
+    int written = WideCharToMultiByte(CP_UTF8, 0, path, (int)wcslen(path), (char *)out, (int)len, NULL, NULL);
+    return written > 0 ? (size_t)written : 0;
+}
+
+static BOOL CALLBACK load_inter(INIT_ONCE *once, void *param, void **context) {
+    (void)once, (void)param, (void)context;
+    for (size_t i = 0; i < ARRAYSIZE(INTER); i++) {
+        DWORD count = 0;
+        AddFontMemResourceEx((void *)(uintptr_t)INTER[i].data, INTER[i].size, NULL, &count);
+    }
+    return TRUE;
+}
+
+// GDI places letters on whole pixels, so overlays draw their text this much larger and shrink it.
+#define TEXT_SCALE 4
+
 // Fonts are few (two sizes per scale), so they are kept until the process ends.
 static HFONT overlay_font(int height, int weight) {
+    static INIT_ONCE loaded = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&loaded, load_inter, NULL, NULL);
     static SRWLOCK lock = SRWLOCK_INIT;
     static struct {
         int height, weight;
@@ -987,8 +1135,9 @@ static HFONT overlay_font(int height, int weight) {
         if (fonts[i].height == height && fonts[i].weight == weight) font = fonts[i].font;
     }
     if (font == NULL && count < ARRAYSIZE(fonts)) {
-        font = CreateFontW(-height, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                           ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        font = CreateFontW(-height * TEXT_SCALE, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                           ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS,
+                           INTER[weight >= 600 ? 2 : weight >= 500 ? 1 : 0].family);
         if (font != NULL) {
             fonts[count].height = height;
             fonts[count].weight = weight;
@@ -1046,7 +1195,7 @@ static void paint_round(Overlay *o, RECT box, RECT clip, uint32_t color, float r
     }
 }
 
-// GDI draws the text white on black in a scratch bitmap; its brightness is the coverage.
+// GDI draws the text white on black in a larger scratch bitmap; its brightness is the coverage.
 static void paint_text(Overlay *o, const Shape *s, RECT box, RECT clip) {
     RECT visible;
     HFONT font = overlay_font((int)s->size, (int)s->weight);
@@ -1055,8 +1204,8 @@ static void paint_text(Overlay *o, const Shape *s, RECT box, RECT clip) {
         free(text);
         return;
     }
-    int w = box.right - box.left, h = box.bottom - box.top;
-    BITMAPINFO info = {.bmiHeader = {.biSize = sizeof info.bmiHeader, .biWidth = w, .biHeight = -h, .biPlanes = 1, .biBitCount = 32}};
+    int w = box.right - box.left, h = box.bottom - box.top, wide_w = w * TEXT_SCALE;
+    BITMAPINFO info = {.bmiHeader = {.biSize = sizeof info.bmiHeader, .biWidth = wide_w, .biHeight = -h * TEXT_SCALE, .biPlanes = 1, .biBitCount = 32}};
     uint32_t *ink = NULL;
     HDC dc = CreateCompatibleDC(NULL);
     HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&ink, NULL, 0);
@@ -1064,13 +1213,18 @@ static void paint_text(Overlay *o, const Shape *s, RECT box, RECT clip) {
         HGDIOBJ old_bitmap = SelectObject(dc, bitmap), old_font = SelectObject(dc, font);
         SetTextColor(dc, RGB(255, 255, 255));
         SetBkMode(dc, TRANSPARENT);
-        RECT local = {0, 0, w, h};
+        RECT local = {0, 0, wide_w, h * TEXT_SCALE};
         DrawTextW(dc, text, -1, &local, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP | (s->centered ? DT_CENTER : DT_LEFT));
         GdiFlush();
         size_t stride = (size_t)(o->rect.right - o->rect.left);
         for (LONG y = visible.top; y < visible.bottom; y++) {
             for (LONG x = visible.left; x < visible.right; x++) {
-                uint32_t cover = ink[(size_t)(y - box.top) * (size_t)w + (size_t)(x - box.left)] >> 8 & 255;
+                uint32_t sum = 0;
+                for (int v = 0; v < TEXT_SCALE; v++) {
+                    const uint32_t *line = ink + ((size_t)(y - box.top) * TEXT_SCALE + (size_t)v) * (size_t)wide_w + (size_t)(x - box.left) * TEXT_SCALE;
+                    for (int u = 0; u < TEXT_SCALE; u++) sum += line[u] >> 8 & 255;
+                }
+                uint32_t cover = (sum + TEXT_SCALE * TEXT_SCALE / 2) / (TEXT_SCALE * TEXT_SCALE);
                 if (cover != 0) blend(&o->pixels[(size_t)y * stride + (size_t)x], (uint32_t)s->color, cover);
             }
         }
@@ -1940,7 +2094,7 @@ int32_t grif_win_text_width(const uint8_t *text, size_t len, uint32_t height, ui
     }
     if (dc != NULL) DeleteDC(dc);
     free(line);
-    return box.right;
+    return (box.right + TEXT_SCALE - 1) / TEXT_SCALE;
 }
 
 typedef struct {
@@ -2102,8 +2256,8 @@ static LRESULT CALLBACK leave_proc(HWND window, UINT message, WPARAM w, LPARAM l
 }
 
 // Gives this thread's window `title` the icon (straight RGBA), a fixed `w` x `h` client area in
-// logical pixels and a place on the monitor under the pointer. `corner`: always on top at the
-// bottom right, instead of centered. Returns 0 when there is no such window.
+// logical pixels and a place on the monitor under the pointer. `corner`: at the bottom right,
+// instead of centered. Returns 0 when there is no such window.
 int32_t grif_win_dress(const uint8_t *title, size_t title_len, int32_t w, int32_t h, uint32_t corner, const uint8_t *rgba,
                        size_t rgba_len, uint32_t size) {
     // Shared by all windows, for as long as the process lives.
@@ -2131,12 +2285,12 @@ int32_t grif_win_dress(const uint8_t *title, size_t title_len, int32_t w, int32_
     int x = area.left + (area.right - area.left - outer_w) / 2, y = area.top + (area.bottom - area.top - outer_h) / 2;
     if (corner != 0) {
         // From the edges of the whole monitor, which leaves room for the taskbar.
-        x = monitor.rcMonitor.right - MulDiv(24, (int)dpi, 96) - outer_w;
-        y = monitor.rcMonitor.bottom - MulDiv(80, (int)dpi, 96) - outer_h;
+        x = monitor.rcMonitor.right - MulDiv(24 + w, (int)dpi, 96);
+        y = monitor.rcMonitor.bottom - MulDiv(80 + h, (int)dpi, 96);
     }
     if (x < area.left) x = area.left;
     if (y < area.top) y = area.top;
-    SetWindowPos(window, corner != 0 ? HWND_TOPMOST : HWND_NOTOPMOST, x, y, outer_w, outer_h, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    SetWindowPos(window, NULL, x, y, outer_w, outer_h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     return 1;
 }
 
@@ -2204,12 +2358,23 @@ int32_t grif_win_pick_folder(const uint8_t *title, size_t title_len, const uint8
     return SUCCEEDED(hr) ? 1 : hr;
 }
 
-// Restores this thread's window `title` and gives it the keyboard, as far as Windows allows.
-void grif_win_front(const uint8_t *title, size_t len) {
+// Restores this thread's window `title` and gives it the keyboard, as far as Windows allows. The
+// window has to be on screen: of a hidden one Windows keeps `above`, always on top, as a note only,
+// and then takes the same request for done. Asking for the opposite first clears that.
+void grif_win_front(const uint8_t *title, size_t len, uint32_t above) {
     HWND window = own_window(title, len);
     if (window == NULL) return;
     if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
-    SetForegroundWindow(window);
+    if (above != 0 && (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
+        SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    if (!SetForegroundWindow(window) && above == 0) {
+        // Windows may keep the keyboard with the active program. The window still has to be seen: going
+        // through always-on-top and back leaves it above the other ordinary windows.
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     BringWindowToTop(window);
 }
 

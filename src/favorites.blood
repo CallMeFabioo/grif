@@ -69,7 +69,7 @@ pub fn Favorite.validate(f: Favorite, current: MonitorGeometry, max: (u32, u32))
 /// Human label for a favorite in menus: size and global desktop position.
 pub fn Favorite.label(f: Favorite) -> str {
     let area = f.monitor.to_desktop(f.rect)
-    let label = "${area.w}×${area.h} at ${area.x}, ${area.y}"
+    let label = "${area.w} × ${area.h} at ${area.x}, ${area.y}"
     if f.masks.len() > 0u64 {
         label.push(" · Masked")
     }

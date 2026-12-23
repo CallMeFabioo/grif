@@ -259,7 +259,7 @@ priv fn to_panel(panel: Panel) -> UiMsg { does(.Show { panel }) }
 priv fn fact(mut v: ui.View<UiMsg>, k: Skin, key: str, text: str) {
     let chip = v.style(ui.Style { bg: .Some(k.layer_02), radius: 4.0 })
     v.row(key, ui.Box { w: .Hug, h: pt(20.0), align: .Center, style: chip, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        let s = ink(mut v, 11.0, ui.FACE_REGULAR, k.muted)
+        let s = ink(mut v, 11.0, FACE_REGULAR, k.muted)
         v.text("text", text, s)
     }
 }
@@ -283,7 +283,7 @@ priv fn stage(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm) {
         }
         if caption.len() > 0u64 {
             v.row("caption", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
-                let s = ink(mut v, 11.0, ui.FACE_REGULAR, k.faint)
+                let s = ink(mut v, 11.0, FACE_REGULAR, k.faint)
                 v.text("text", caption, s)
             }
         }
@@ -310,8 +310,10 @@ priv fn stage(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm) {
 }
 
 priv fn heading(mut v: ui.View<UiMsg>, k: Skin, text: str) {
-    let s = ink(mut v, 15.0, ui.FACE_SEMIBOLD, k.text)
-    v.text("title", text, s)
+    v.row("title-line", ui.Box { w: .Hug, h: pt(20.0), align: .Center }) { mut v =>
+        let s = ink(mut v, 15.0, FACE_SEMIBOLD, k.text)
+        v.text("title", text, s)
+    }
 }
 
 priv fn button_bar(mut v: ui.View<UiMsg>, body: (mut ui.View<UiMsg>) -> ()) {
@@ -332,15 +334,14 @@ priv fn optimize_panel(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm) {
     } else {
         "Grif saves a separate copy and keeps the original."
     }
-    let quiet = ink(mut v, 13.0, ui.FACE_REGULAR, k.muted)
-    v.text("message", message, quiet)
+    text_row(mut v, "message", message, FACE_REGULAR, k.muted)
     v.row("limits", ui.Box { w: .Fill, h: pt(28.0), gap: 7.0, align: .Center }) { mut v =>
         for mb in [2u64, 5u64, 10u64] {
             button(mut v, k, "limit-$mb", "$mb MB", .Neutral, true, does(.Limit { text: "$mb" }))
         }
         v.space()
         text_input(mut v, k, "custom", "Maximum size in MB", f.size_limit, pt(100.0), "", limit is .Some(_), |move text| does(.Limit { text: move text }))
-        let s = ink(mut v, 13.0, ui.FACE_MEDIUM, k.text)
+        let s = ink(mut v, 13.0, FACE_MEDIUM, k.text)
         v.text("mb", "MB", s)
     }
     v.spacer("gap", .Fill, .Fill)
@@ -362,7 +363,7 @@ priv fn file_panel(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm, path: str) {
         heading(mut v, k, title)
         v.space()
         if f.panel is .Main {
-            let s = ink(mut v, 11.0, ui.FACE_REGULAR, k.muted)
+            let s = ink(mut v, 11.0, FACE_REGULAR, k.muted)
             v.text("hint", "Drag the preview to share", s)
             if f.can_repeat { push_button(mut v, k, "again", "Record again", .Neutral, .Small, true, does(.RecordAgain)) }
         }
@@ -370,14 +371,13 @@ priv fn file_panel(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm, path: str) {
     if f.panel is .Rename {
         text_input(mut v, k, "name", "File name", f.name, .Fill, "", true, |move text| does(.Name { text: move text }))
     } else {
-        let s = ink(mut v, 13.0, ui.FACE_REGULAR, k.muted)
         let name = host_file_name(path) ?? path.clone()
-        let shown = elide(mut v, name, ui.Font.sized(13.0, ui.FACE_REGULAR), 484.0)
-        v.text("detail", shown, s)
+        let shown = elide(mut v, name, ui.Font.sized(13.0, FACE_REGULAR), 484.0)
+        text_row(mut v, "detail", shown, FACE_REGULAR, k.muted)
     }
     if f.notice is .Some(note) {
-        let s = ink(mut v, 11.0, ui.FACE_REGULAR, k.danger)
-        let shown = elide(mut v, note, ui.Font.sized(11.0, ui.FACE_REGULAR), 484.0)
+        let s = ink(mut v, 11.0, FACE_REGULAR, k.danger)
+        let shown = elide(mut v, note, ui.Font.sized(11.0, FACE_REGULAR), 484.0)
         v.text("notice", shown, s)
     } else if f.panel is .Main || f.panel is .Files {
         v.row("facts", ui.Box { w: .Fill, h: pt(20.0), gap: 6.0 }) { mut v =>
@@ -432,7 +432,7 @@ priv fn failure(mut v: ui.View<UiMsg>, k: Skin, message: str) {
         v.rect("dot", ui.Box { w: pt(8.0), h: pt(8.0), style: dot })
         heading(mut v, k, "Grif needs your attention")
     }
-    let s = ink(mut v, 13.0, ui.FACE_REGULAR, k.muted)
+    let s = ink(mut v, 13.0, FACE_REGULAR, k.muted)
     v.text("detail", message, s)
     v.spacer("gap", .Fill, .Fill)
     v.row("bar", ui.Box { w: .Fill, h: pt(24.0), align: .Center }) { mut v =>

@@ -16,6 +16,7 @@ pub shareable extern service WinSys {
         "grif_win_capture_start"
     fn capture_next(handle: u64, timeout_ms: u32, mut out: [u8], mut ticks: i64) -> i32 = "grif_win_capture_next"
     fn capture_stop(handle: u64) = "grif_win_capture_stop"
+    fn capture_warm(on: u32) = "grif_win_capture_warm"
     fn http_get(
         host: [u8],
         port: u16,
@@ -54,6 +55,7 @@ pub shareable extern service WinSys {
     fn overlay_close(handle: u64, slot: u32) = "grif_win_overlay_close"
     fn overlay_draw(handle: u64, slot: u32, words: [i64], text: [u8]) -> u32 = "grif_win_overlay_draw"
     fn overlay_cursor(handle: u64, slot: u32, cursor: u32) = "grif_win_overlay_cursor"
+    fn font_file(index: u32, mut out: [u8]) -> u64 = "grif_win_font_file"
     fn text_width(text: [u8], height: u32, weight: u32) -> i32 = "grif_win_text_width"
     fn window_at(x: i32, y: i32, mut out: [i32]) -> i32 = "grif_win_window_at"
     fn input_start(x: i32, y: i32, w: i32, h: i32, flags: u32, mut handle: u64) -> u32 = "grif_win_input_start"
@@ -69,7 +71,7 @@ pub shareable extern service WinSys {
     fn dress(title: [u8], w: i32, h: i32, corner: u32, rgba: [u8], size: u32) -> i32 = "grif_win_dress"
     fn pick_folder(title: [u8], from: [u8], mut out: [u8], mut written: u32) -> i32 = "grif_win_pick_folder"
     fn cancel_dialog() -> u32 = "grif_win_cancel_dialog"
-    fn front(title: [u8]) = "grif_win_front"
+    fn front(title: [u8], above: u32) = "grif_win_front"
     fn keys_watch(on: u32) -> u32 = "grif_win_keys_watch"
     fn keys_next(mut out: [u32]) -> i32 = "grif_win_keys_next"
 }
@@ -80,6 +82,14 @@ pub fn env_var(name: str) -> Option<str> needs { WinSys } {
     let n = WinSys.env(name, mut out)
     if n < 0i64 { return .None }
     try { .Some(std.text.from_utf8_slice(out.view_of()[0u64..n.to_u64()])?) } catch { std.Malformed { .. } => .None }
+}
+
+/// The file with weight `index` of Inter: 0 regular, 1 medium, 2 semibold.
+pub fn inter_file(index: u32) -> Option<str> needs { WinSys } {
+    let out: Vec<u8> = Vec.filled(1024u64, 0u8)
+    let n = WinSys.font_file(index, mut out)
+    if n == 0u64 { return .None }
+    try { .Some(std.text.from_utf8_slice(out.view_of()[0u64..n])?) } catch { std.Malformed { .. } => .None }
 }
 
 /// The folder for temporary files.

@@ -410,7 +410,7 @@ priv enum ToolbarLine {
     Buttons { items: Vec<(SelectorButton, str, bool)> }
 }
 
-const SELECTOR_ACCENT: u32 = 0xfff2_4040u32
+const SELECTOR_ACCENT: u32 = 0xfff9_8989u32
 
 priv fn Selector.toolbar(s: Selector) -> Vec<ToolbarLine> {
     let lines: Vec<ToolbarLine> = []
@@ -459,11 +459,11 @@ priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { WinSys } 
     let widest = 0i32
     for line in lines {
         let (w, h) = match line {
-            .Text { text, style, .. } => (text_width(text, style, scale), if style == TextStyle.Title { points(18i32, scale) } else { points(16i32, scale) }),
+            .Text { text, style, .. } => (text_width(text, style, scale), if style == TextStyle.Title { points(16i32, scale) } else { points(15i32, scale) }),
             .Buttons { items } => {
                 let total = points(6i32, scale) * (items.len().to_i32() - 1i32)
                 for (_, label, _) in items { total += text_width(label, TextStyle.Title, scale) + points(20i32, scale) }
-                (total, points(30i32, scale))
+                (total, points(28i32, scale))
             }
         }
         widths.push(w)
@@ -480,7 +480,7 @@ priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { WinSys } 
         let x = (vw - widths[i]) / 2i32
         match lines[i] {
             .Text { text, style, color } => {
-                let h = if style == TextStyle.Title { points(18i32, scale) } else { points(16i32, scale) }
+                let h = if style == TextStyle.Title { points(16i32, scale) } else { points(15i32, scale) }
                 // A little wider than measured, so rounding never cuts the last letter.
                 d.text(PxRect.new(x, y, widths[i] + points(4i32, scale), h), text, style, scale, color, false)
                 y += h + points(7i32, scale)
@@ -488,7 +488,7 @@ priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { WinSys } 
             .Buttons { items } => {
                 for (button, label, active) in items {
                     let w = text_width(label, TextStyle.Title, scale) + points(20i32, scale)
-                    let rect = PxRect.new(x, y, w, points(30i32, scale))
+                    let rect = PxRect.new(x, y, w, points(28i32, scale))
                     // Record is the way on, not a switch.
                     d.button(rect, label, active && button != SelectorButton.Record)
                     d.fill(rect, points(6i32, scale), if active { SELECTOR_ACCENT } else { faded(WHITE, 12u32) })
@@ -497,7 +497,7 @@ priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { WinSys } 
                     s.buttons.push((rect, button))
                     x += w + points(6i32, scale)
                 }
-                y += points(37i32, scale)
+                y += points(35i32, scale)
             }
         }
     }

@@ -247,20 +247,20 @@ priv fn recorder_control(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
             v.row("keys", ui.Box { w: .Fill, h: .Fill, gap: 2.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 v.decorative()
                 if caps.len() == 0u64 {
-                    let faint = ink(mut v, 13.0, ui.FACE_REGULAR, k.faint)
+                    let faint = ink(mut v, 13.0, FACE_REGULAR, k.faint)
                     v.text("hint", if recording { "Press shortcut" } else { "Record shortcut" }, faint)
                 }
                 for i in 0..caps.len() {
                     let cap = v.style(ui.Style { radius: 2.0, bg: .Some(k.layer_03) })
                     v.row("key$i", ui.Box { w: .Hug, h: pt(16.0), min_w: 16.0, align: .Center, justify: .Center, style: cap, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
-                        let s = ink(mut v, 11.0, ui.FACE_MEDIUM, k.muted)
+                        let s = ink(mut v, 11.0, FACE_MEDIUM, k.muted)
                         v.text("text", caps[i], s)
                     }
                 }
             }
         }
         if why.len() > 0u64 {
-            let s = ink(mut v, 11.0, ui.FACE_MEDIUM, k.danger)
+            let s = ink(mut v, 11.0, FACE_MEDIUM, k.danger)
             v.text("error", why, s)
         }
     }

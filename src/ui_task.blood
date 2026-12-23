@@ -7,6 +7,8 @@ namespace grif
 
 /// What reaches the window task.
 pub enum UiMail {
+    /// A recording is running: gets the result's window ready out of sight, or lets it go.
+    Prepare { on: bool }
     ShowSaved { path: str, can_repeat: bool }
     ShowFailed { message: str }
     /// The shown GIF went to the clipboard after saving, or why it did not.
@@ -118,6 +120,9 @@ fn GrifWindow.size(w: GrifWindow) -> (f32, f32) {
     }
 }
 
+/// What a recording left behind shows over everything else, in the corner.
+fn GrifWindow.stays_above(w: GrifWindow) -> bool { w == GrifWindow.Result || w == GrifWindow.Failure }
+
 fn GrifWindow.slot(w: GrifWindow) -> u64 {
     match w { .Result => 0u64, .Failure => 1u64, .Settings => 2u64, .About => 3u64 }
 }
@@ -176,7 +181,7 @@ priv struct Windows {
 
 fn UiState.declares(s: UiState, w: GrifWindow) -> bool {
     match w {
-        .Result => s.result.outcome is .Some(.Saved { .. }),
+        .Result => s.prepared || s.result.outcome is .Some(.Saved { .. }),
         .Failure => s.result.outcome is .Some(.Failed { .. }),
         .Settings => s.settings_open,
         .About => s.about_open,
@@ -209,6 +214,11 @@ pub fn ui_task(
     defer r.close()
     r.set_quit_policy(.Explicit)
     r.set_idle_wait_ms(1u64)
+    for index in 0u32..3u32 {
+        let face = FACE_REGULAR + index.to_u8()
+        // Without the file, Windows' own font.
+        if inter_file(index) is .Some(path) { r.font(face, path) } else { r.font(face, "Segoe UI", index.to_u8()) }
+    }
     let quiet = 0u64
     let turns = 0u64
     // Drawing knows where the pointer is: 0 is nowhere special, else the hint's place plus one.
@@ -313,13 +323,15 @@ priv fn Windows.follow_up(mut w: Windows, mut r: ui.app.Runner<GrifWindow, UiMsg
                 w.stages[at] = WindowStage.Hidden
             }
             .Hidden => {
+                // A prepared window waits here for its GIF.
+                if id == GrifWindow.Result && !(s.result.outcome is .Some(.Saved { .. })) { continue }
                 let (width, height) = id.size()
-                let corner = if id == GrifWindow.Result || id == GrifWindow.Failure { 1u32 } else { 0u32 }
+                let corner = if id.stays_above() { 1u32 } else { 0u32 }
                 let _ = WinSys.dress(id.title(), width.to_i32(), height.to_i32(), corner, w.icon.view_of(), w.icon_size)
                 w.stages[at] = WindowStage.Placed
             }
             .Placed => {
-                WinSys.front(id.title())
+                WinSys.front(id.title(), if id.stays_above() { 1u32 } else { 0u32 })
                 w.stages[at] = WindowStage.Shown
             }
             .Shown => {}
@@ -407,6 +419,7 @@ priv fn Windows.take(
             .None => s.result.copied = true,
             .Some(why) => s.result.notice = .Some("Saved. Couldn't copy the file. $why"),
         },
+        .Prepare { on } => s.prepared = on,
         .HideResult => w.hide(mut s, orders, wanted),
         .OpenSettings => {
             if !s.settings_open {

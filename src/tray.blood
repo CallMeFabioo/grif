@@ -410,7 +410,7 @@ test "favorites and recent GIFs get their own sections" {
         "replay: Start replay…",
         "-",
         "(favorites): Favorite regions",
-        "favorite-0: 640×400 at 10, 20",
+        "favorite-0: 640 × 400 at 10, 20",
         "clear-favorites: Clear favorite regions",
         "-",
         "(recent): Recent GIFs",

@@ -336,6 +336,12 @@ priv fn timeline(mut v: ui.View<UiMsg>, k: Skin, e: EditForm) {
                 v.spacer("between", pt(width), .Fill)
                 trim_handle(mut v, k, "out", "Trim end", .End, "${seconds_text(end)} s")
             }
+            v.row("grips", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: from + 5.0, top: 7.0, right: 0.0, bottom: 7.0 }, gap: width + HANDLE - 2.0 }) { mut v =>
+                v.decorative()
+                let grip = v.style(ui.Style { radius: 1.0, bg: .Some(k.base) })
+                v.rect("in", ui.Box { w: pt(2.0), h: pt(10.0), style: grip })
+                v.rect("out", ui.Box { w: pt(2.0), h: pt(10.0), style: grip })
+            }
         }
         let at = TRACK * (e.frame_time() ?? 0u64).to_f32() / span
         v.row("cursor", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: HANDLE + at - 1.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -347,7 +353,7 @@ priv fn timeline(mut v: ui.View<UiMsg>, k: Skin, e: EditForm) {
 }
 
 priv fn time_field(mut v: ui.View<UiMsg>, k: Skin, key: str, title: str, mark: EditMark, value: str, valid: bool) {
-    let label = ink(mut v, 13.0, ui.FACE_MEDIUM, k.text)
+    let label = ink(mut v, 13.0, FACE_MEDIUM, k.text)
     v.text("$key-label", title, label)
     text_input(mut v, k, key, "$title in seconds", value, pt(78.0), "s", valid, |move text| edits(.Type { mark, text: move text }))
 }
@@ -355,7 +361,7 @@ priv fn time_field(mut v: ui.View<UiMsg>, k: Skin, key: str, title: str, mark: E
 /// A label column followed by a control.
 priv fn edit_row(mut v: ui.View<UiMsg>, k: Skin, key: str, title: str, body: (mut ui.View<UiMsg>) -> ()) {
     v.row(key, ui.Box { w: .Fill, h: pt(28.0), gap: 8.0, align: .Center }) { mut v =>
-        let label = ink(mut v, 13.0, ui.FACE_MEDIUM, k.text)
+        let label = ink(mut v, 13.0, FACE_MEDIUM, k.text)
         v.text_box("label", title, pt(72.0), .Hug, label)
         body(mut v)
     }
@@ -390,7 +396,7 @@ pub fn edit_hint(mut v: ui.View<UiMsg>, k: Skin, hint: EditHint, stage: f32) {
         v.decorative()
         let chip = v.style(ui.Style { bg: .Some(k.layer_03), radius: 4.0, border_w: 0.5, border: .Some(k.border_strong) })
         v.row("chip", ui.Box { w: .Hug, h: pt(22.0), align: .Center, style: chip, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            let s = ink(mut v, 11.0, ui.FACE_REGULAR, k.text)
+            let s = ink(mut v, 11.0, FACE_REGULAR, k.text)
             v.text("text", hint.words(), s)
         }
     }
@@ -435,7 +441,7 @@ pub fn editor_controls(mut v: ui.View<UiMsg>, k: Skin, e: EditForm, notice: Opti
         edit_row(mut v, k, "speed", "Speed") { mut v =>
             choice(mut v, k, "choice", "Playback speed", 228.0, ["0.5×", "1×", "1.5×", "2×"], index_of(SPEEDS, e.speed), |i| edits(.PickSpeed { index: i }))
             v.space()
-            let label = ink(mut v, 13.0, ui.FACE_MEDIUM, k.text)
+            let label = ink(mut v, 13.0, FACE_MEDIUM, k.text)
             v.text("freeze-label", "Freeze end", label)
             text_input(mut v, k, "freeze", "Freeze last frame in seconds", e.freeze, pt(78.0), "s", e.freeze_time() is .Some(_), |move text| edits(.Freeze { text: move text }))
         }
@@ -454,8 +460,8 @@ pub fn editor_controls(mut v: ui.View<UiMsg>, k: Skin, e: EditForm, notice: Opti
         edit_row(mut v, k, "idle", "Idle time") { mut v =>
             choice(mut v, k, "choice", "Inactive frames", 400.0, ["Original", "Max 1 s", "Max 0.5 s", "Shorten"], index_of(IDLES, e.inactivity), |i| edits(.PickIdle { index: i }))
         }
-        let small = ink(mut v, 11.0, ui.FACE_REGULAR, if wrong { k.danger } else { k.muted })
-        let shown = elide(mut v, status, ui.Font.sized(11.0, ui.FACE_REGULAR), 480.0)
+        let small = ink(mut v, 11.0, FACE_REGULAR, if wrong { k.danger } else { k.muted })
+        let shown = elide(mut v, status, ui.Font.sized(11.0, FACE_REGULAR), 480.0)
         v.text_box("status", shown, .Fill, pt(16.0), small)
         v.row("bar", ui.Box { w: .Fill, h: pt(24.0), gap: 8.0, align: .Center }) { mut v =>
             push_button(mut v, k, "back", "Back", .Ghost, .Regular, true, edits(.Back))

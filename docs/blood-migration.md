@@ -34,7 +34,9 @@ in the repository, and the published 0.6.1 was built from them.
 
 ## Differences from the Rust app
 
-- Windows use Segoe UI. The Rust app embeds Inter and IBM Plex Mono.
+- Text is drawn by Windows instead of Rune, so its edges look slightly thinner. The font is Inter in both.
+- Windows and buttons change at once. The Rust app fades and slides some of them.
+- Settings and About open in the middle of the screen, and the rename field is focused.
 - The failure window has a title of its own, "Grif — Attention".
 - The tray icon comes back when Explorer restarts. Rune's hidden window never hears about that.
 - An editor hint shows over its control. In the Rust app the Idle time hint also shows over the label.
@@ -43,6 +45,12 @@ in the repository, and the published 0.6.1 was built from them.
 
 ## Port notes
 
+- `pkg/ui` only loads fonts from files, so the app writes its embedded Inter faces to `%TEMP%\Grif`.
+  `scripts/make-fonts.py` cuts them from the variable font.
+- Preparing the capture device and the result window takes about half a second, so both are made ready
+  while the user is selecting or recording, and released afterwards.
+- With Blood 0.0.19, a build on an old compiler database once produced a smaller `grif.exe` whose windows
+  never opened, without any error. Give builds that matter a new database (`--db DIR`).
 - Paths are `str` in Blood (Rust used `PathBuf`); the monitor handle is `i64` (Rust `isize`).
 - Blood traits have no associated types: `Backend<R>` carries the recording type as a parameter,
   and `Controller<B, R>` bounds it with `Discard` because the struct stores and drops it.

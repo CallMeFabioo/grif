@@ -39,7 +39,7 @@ pub fn points(value: i32, scale: f64) -> i32 {
 pub const WHITE: u32 = 0xffff_ffffu32
 pub const BLACK: u32 = 0xff00_0000u32
 /// The recording red of the frame, the dot and Stop.
-pub const RED: u32 = 0xffeb_3333u32
+pub const RED: u32 = 0xfff6_7c7cu32
 
 /// `color` with an opacity in percent.
 pub fn faded(color: u32, percent: u32) -> u32 {
@@ -238,8 +238,8 @@ test "a drawing encodes eleven numbers per shape and shares one text block" {
     let (words, block) = d.encode()
     let expected: Vec<i64> = [
         0i64, 1i64, 2i64, 3i64, 4i64, 0xffff_ffffi64, 5i64, 0i64, 0i64, 0i64, 0i64,
-        3i64, 0i64, 0i64, 9i64, 9i64, 0xffeb_3333i64, 13i64, 600i64, 1i64, 0i64, 2i64,
-        3i64, -1i64, 0i64, 9i64, 9i64, 0xffeb_3333i64, 24i64, 500i64, 0i64, 2i64, 2i64,
+        3i64, 0i64, 0i64, 9i64, 9i64, 0xfff6_7c7ci64, 13i64, 600i64, 1i64, 0i64, 2i64,
+        3i64, -1i64, 0i64, 9i64, 9i64, 0xfff6_7c7ci64, 24i64, 500i64, 0i64, 2i64, 2i64,
         4i64, 5i64, 6i64, 7i64, 8i64, 0i64, 0i64, 1i64, 0i64, 4i64, 4i64,
     ]
     assert words == expected
