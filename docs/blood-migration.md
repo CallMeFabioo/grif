@@ -22,7 +22,7 @@ app replaces every module.
 | 2b | File actions (`file_actions`: rename, recycle, copy, drag, open, reveal) and start with Windows (`autostart`) | Done; drag, open and reveal still need a run from the UI |
 | 2c | Tray icon, menu and tooltip (`tray`) and global shortcuts (`shortcut`, Esc while recording) | Done |
 | 2d | Region selector (`selector`), recording frame and controls (`indicator`), their native windows (`overlay`) and the resident app (`app`) | Done, verified with live sessions on one 1920×1080 monitor at 100% |
-| 2e | Demo input hooks and effects during capture | Pending |
+| 2e | Demo effects during capture: input observer (`demo/observe`) and painting (`Painter` in `capture`) | Done |
 | 3 | UI in `pkg/ui` (native windows, text, controls) replacing Rune | Pending |
 | 4 | Packaging, installer, CI and Windows release flow on Blood; then delete Rust | Pending |
 
@@ -45,12 +45,17 @@ app replaces every module.
 - Until the UI is ported, a tray notice replaces the result window (a click shows the file), Settings opens
   `config.json` (reread before each session) and About is a notice with the version.
 - Not in the Blood app yet: update check, single instance, `grif://` links.
+- With demo effects on, the recording task repaints the latest frame on a timer, since a static desktop
+  delivers none. Only the mouse hook has a thread of its own, in C; it keeps nothing from outside the
+  recorded area and asks for C, V and Z only while Ctrl is held.
+- Build with `--release` to record with the zoom: at 1920×1080 a frame takes about 14 ms, against 56 ms
+  in a development build.
 - Tasks are scoped, so `record_screen` blocks its own task and `RecordControl` pauses, stops or discards it.
 
 ## Try it
 
 ```sh
-blood build grif.main -o grif-blood.exe
+blood build grif.main --release -o grif-blood.exe
 ./grif-blood.exe                     # the app: tray icon, shortcut, selector
 ./grif-blood.exe --record-region 0,0,640,400 --seconds 3 --output-dir .
 ```

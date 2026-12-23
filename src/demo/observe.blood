@@ -1,0 +1,110 @@
+//! Watches clicks, wheel turns and three shortcuts inside the recorded area, and draws the demo
+//! effects for them. Nothing is observed while the recording is paused.
+namespace grif
+
+/// `grif_win_input_start` flags.
+const WATCH_CLICKS: u32 = 1u32
+const WATCH_WHEEL: u32 = 2u32
+const WATCH_SHORTCUTS: u32 = 4u32
+
+/// The effects of one recording.
+pub struct Demo {
+    /// The recorded area on the desktop.
+    priv area: PxRect
+    priv options: DemoOptions
+    /// The native observer; 0 while there is none.
+    priv watch: u64
+    priv effects: DemoEffects
+}
+
+/// Effects for `target`; nothing is observed before `resume`.
+pub fn Demo.new(target: Target, options: DemoOptions) -> Demo {
+    let (x, y) = target.monitor.origin
+    let r = target.rect.px()
+    Demo { area: PxRect.new(x + r.x, y + r.y, r.w, r.h), options, watch: 0u64, effects: DemoEffects.new() }
+}
+
+/// Stops observing and drops every pending event and animation. Also ends the last use.
+pub fn Demo.pause(mut d: Demo) needs { WinSys } {
+    if d.watch != 0u64 { WinSys.input_stop(d.watch) }
+    d.watch = 0u64
+    d.effects.clear()
+}
+
+/// Starts observing; fails with a Win32 error code.
+pub fn Demo.resume(mut d: Demo) -> () needs { WinSys } fails { CaptureError } {
+    let flags = watch_flags(d.options)
+    // The halo only needs the pointer's position when a frame is drawn.
+    if d.watch != 0u64 || flags == 0u32 { return }
+    let watch = 0u64
+    let code = WinSys.input_start(d.area.x, d.area.y, d.area.w, d.area.h, flags, mut watch)
+    if code != 0u32 { fail CaptureError.Effects { code } }
+    d.watch = watch
+}
+
+priv fn watch_flags(o: DemoOptions) -> u32 {
+    let clicks = if o.clicks || o.zoom { WATCH_CLICKS } else { 0u32 }
+    let wheel = if o.scroll { WATCH_WHEEL } else { 0u32 }
+    let shortcuts = if o.shortcuts { WATCH_SHORTCUTS } else { 0u32 }
+    clicks | wheel | shortcuts
+}
+
+/// Draws the effects over a fresh masked crop at `now_ms` of active recording.
+pub fn Demo.apply(mut d: Demo, mut frame: RgbaFrame, now_ms: u64) needs { WinSys } {
+    if d.watch != 0u64 {
+        let raw = [0i32; 4]
+        while WinSys.input_next(d.watch, mut raw) != 0i32 {
+            if demo_event(raw) is .Some(event) { d.effects.accept(event, d.options, now_ms) }
+        }
+    }
+    let pointer: Option<(i32, i32)> = if d.options.cursor_highlight { cursor_now() } else { .None }
+    let cursor: Option<(i32, i32)> = match pointer {
+        .Some(p) => if d.area.contains(p) { .Some((p.0 - d.area.x, p.1 - d.area.y)) } else { .None },
+        .None => .None,
+    }
+    d.effects.render(mut frame, cursor, now_ms)
+}
+
+/// An observed `[kind, x, y, value]`: the value is a signed wheel delta or a key.
+priv fn demo_event(raw: [i32]) -> Option<DemoEvent> {
+    let point = (raw[1u64], raw[2u64])
+    let value = raw[3u64]
+    match raw[0u64] {
+        1i32 => .Some(DemoEvent.Click { point, button: DemoButton.Left }),
+        2i32 => .Some(DemoEvent.Click { point, button: DemoButton.Right }),
+        3i32 => .Some(DemoEvent.Scroll { point, direction: if value > 0i32 { DemoDirection.Up } else { DemoDirection.Down } }),
+        4i32 => .Some(DemoEvent.Scroll { point, direction: if value > 0i32 { DemoDirection.Right } else { DemoDirection.Left } }),
+        5i32 => match value {
+            0x43i32 => .Some(DemoEvent.Shortcut { key: DemoShortcut.Copy }),
+            0x56i32 => .Some(DemoEvent.Shortcut { key: DemoShortcut.Paste }),
+            0x5ai32 => .Some(DemoEvent.Shortcut { key: DemoShortcut.Undo }),
+            _ => .None,
+        },
+        _ => .None,
+    }
+}
+
+test "observed input keeps its place, button and direction" {
+    assert demo_event([1i32, 4i32, 5i32, 0i32]) == .Some(DemoEvent.Click { point: (4i32, 5i32), button: DemoButton.Left })
+    assert demo_event([2i32, 299i32, 149i32, 0i32]) == .Some(DemoEvent.Click { point: (299i32, 149i32), button: DemoButton.Right })
+    for (kind, value, direction) in [
+        (3i32, 120i32, DemoDirection.Up),
+        (3i32, -120i32, DemoDirection.Down),
+        (4i32, 120i32, DemoDirection.Right),
+        (4i32, -120i32, DemoDirection.Left),
+    ] {
+        assert demo_event([kind, 0i32, 0i32, value]) == .Some(DemoEvent.Scroll { point: (0i32, 0i32), direction })
+    }
+    for (value, key) in [(0x43i32, DemoShortcut.Copy), (0x56i32, DemoShortcut.Paste), (0x5ai32, DemoShortcut.Undo)] {
+        assert demo_event([5i32, 0i32, 0i32, value]) == .Some(DemoEvent.Shortcut { key })
+    }
+    assert demo_event([5i32, 0i32, 0i32, 0x41i32]) is .None
+    assert demo_event([0i32, 0i32, 0i32, 0i32]) is .None
+}
+
+test "only the chosen effects are observed" {
+    assert watch_flags(DemoOptions { cursor_highlight: true }) == 0u32
+    assert watch_flags(DemoOptions { zoom: true }) == WATCH_CLICKS
+    assert watch_flags(DemoOptions { clicks: true, scroll: true }) == WATCH_CLICKS | WATCH_WHEEL
+    assert watch_flags(DemoOptions { shortcuts: true }) == WATCH_SHORTCUTS
+}

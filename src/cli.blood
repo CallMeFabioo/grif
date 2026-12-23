@@ -79,7 +79,7 @@ pub fn record_command(args: [str], area: str) -> str needs {
     let .Some(monitor) = monitor_geometry(hmonitor) else { fail CliError { message: "monitor unavailable" } }
     let rect = MonitorRect { x: (x - monitor.origin.0).to_u32(), y: (y - monitor.origin.1).to_u32(), w, h }
     if !rect.fits(monitor.size) { fail CliError { message: "the region must fit within a single monitor" } }
-    let opts = CaptureOptions { fps, cursor: !has_flag(args, "--no-cursor"), masks: [], replay_secs }
+    let opts = CaptureOptions { fps, cursor: !has_flag(args, "--no-cursor"), demo: DemoOptions {}, masks: [], replay_secs }
     let control = RecordControl.new(limit)
     let result: Result<Option<Captured>, CaptureError> = try {
         .Ok(record_screen(Target { hmonitor, monitor, rect }, opts, dir, 1u64, control.timing, control.discarded, control.started, control.written)?)

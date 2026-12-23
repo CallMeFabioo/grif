@@ -9,7 +9,7 @@ pub shareable extern service WinSys {
     fn enable_dpi_awareness() = "grif_win_enable_dpi_awareness"
     fn monitor_at(x: i32, y: i32) -> i64 = "grif_win_monitor_at"
     fn monitor_geometry(monitor: i64, mut out: [i32]) -> i32 = "grif_win_monitor_geometry"
-    fn cursor(mut out: [i32]) = "grif_win_cursor"
+    fn cursor(mut out: [i32]) -> i32 = "grif_win_cursor"
     fn local_time(mut out: [u16]) = "grif_win_local_time"
     fn ticks() -> i64 = "grif_win_ticks"
     fn capture_start(monitor: i64, x: u32, y: u32, w: u32, h: u32, cursor: u32, mut handle: u64) -> i32 =
@@ -55,6 +55,9 @@ pub shareable extern service WinSys {
     fn overlay_cursor(handle: u64, slot: u32, cursor: u32) = "grif_win_overlay_cursor"
     fn text_width(text: [u8], height: u32, weight: u32) -> i32 = "grif_win_text_width"
     fn window_at(x: i32, y: i32, mut out: [i32]) -> i32 = "grif_win_window_at"
+    fn input_start(x: i32, y: i32, w: i32, h: i32, flags: u32, mut handle: u64) -> u32 = "grif_win_input_start"
+    fn input_next(handle: u64, mut out: [i32]) -> i32 = "grif_win_input_next"
+    fn input_stop(handle: u64) = "grif_win_input_stop"
     fn drop_own_console() = "grif_win_drop_own_console"
 }
 
@@ -77,9 +80,14 @@ pub fn monitor_geometry(monitor: i64) -> Option<MonitorGeometry> needs { WinSys 
 
 /// Cursor position in global physical pixels.
 pub fn cursor_pos() -> (i32, i32) needs { WinSys } {
+    cursor_now() ?? (0i32, 0i32)
+}
+
+/// Like `cursor_pos`, but `None` when Windows does not tell, as on the lock screen.
+pub fn cursor_now() -> Option<(i32, i32)> needs { WinSys } {
     let out = [0i32; 2]
-    WinSys.cursor(mut out)
-    (out[0u64], out[1u64])
+    if WinSys.cursor(mut out) == 0i32 { return .None }
+    .Some((out[0u64], out[1u64]))
 }
 
 /// Local date and time for the file name.

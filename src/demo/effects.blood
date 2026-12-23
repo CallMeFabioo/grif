@@ -38,6 +38,7 @@ pub fn DemoEffects.clear(mut e: DemoEffects) {
     e.rings.clear()
     e.scroll = .None
     e.badge = .None
+    e.zoom = Zoom.new()
 }
 
 /// Records one event, keeping at most eight click rings.
@@ -169,4 +170,8 @@ test "pause drops queued and visible effects" {
     e.render(mut frame, .None, 0u64)
     assert frame == original
     assert e.badge is .None
+    e.accept(.Click { point: (20i32, 80i32), button: .Left }, DemoOptions { zoom: true }, 0u64)
+    e.clear()
+    e.render(mut frame, .None, 400u64)
+    assert frame == original
 }

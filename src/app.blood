@@ -623,6 +623,7 @@ priv fn App.capture_options(a: App, id: SessionId, target: Target) -> Result<Cap
     .Ok(CaptureOptions {
         fps: a.settings.fps,
         cursor: a.settings.cursor,
+        demo: a.settings.demo,
         masks: choice.masks.clone(),
         replay_secs: a.replay_for(id),
     })

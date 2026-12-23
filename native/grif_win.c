@@ -2,8 +2,8 @@
 //
 // Everything policy-related (timing, masks, queues, limits) lives in Blood. This file only
 // wraps what needs COM/WinRT or Win32 structs: monitors, Windows Graphics Capture, WinHTTP,
-// Shell file actions, the sign-in registry value, the tray icon, global shortcuts and
-// overlay windows. Slices arrive as `(pointer, size_t)`; handles cross the boundary as `uint64_t`.
+// Shell file actions, the sign-in registry value, the tray icon, global shortcuts,
+// overlay windows and the input shown by the demo effects. Slices arrive as `(pointer, size_t)`; handles cross the boundary as `uint64_t`.
 #include <initguid.h>
 #include <windows.h>
 #include <d3d11.h>
@@ -52,14 +52,13 @@ int32_t grif_win_monitor_geometry(int64_t monitor, int32_t *out, size_t len) {
     return 1;
 }
 
-// Fills `[x, y]` in global physical pixels.
-void grif_win_cursor(int32_t *out, size_t len) {
-    POINT p = {0, 0};
-    (void)GetCursorPos(&p);
-    if (len >= 2) {
-        out[0] = p.x;
-        out[1] = p.y;
-    }
+// Fills `[x, y]` in global physical pixels; 0 when Windows does not tell.
+int32_t grif_win_cursor(int32_t *out, size_t len) {
+    POINT p;
+    if (len < 2 || !GetCursorPos(&p)) return 0;
+    out[0] = p.x;
+    out[1] = p.y;
+    return 1;
 }
 
 // Fills `[year, month, day, hour, minute, second]`.
@@ -1655,4 +1654,167 @@ int32_t grif_win_window_at(int32_t x, int32_t y, int32_t *out, size_t len) {
 void grif_win_drop_own_console(void) {
     DWORD ids[2];
     if (GetConsoleProcessList(ids, 2) == 1) FreeConsole();
+}
+
+// ---- Input for the demo effects ----------------------------------------------------------
+
+// Observes a recording, never changes input. Only presses, wheel turns and Ctrl+C, V or Z with
+// the pointer inside the area are kept; everything else is dropped where Windows reports it.
+
+enum { WATCH_CLICKS = 1, WATCH_WHEEL = 2, WATCH_SHORTCUTS = 4 };
+enum { INPUT_LEFT = 1, INPUT_RIGHT = 2, INPUT_WHEEL_V = 3, INPUT_WHEEL_H = 4, INPUT_SHORTCUT = 5 };
+enum { INPUT_QUEUE = 16, INPUT_DATA = 4, SHORTCUT_POLL_MS = 15 };
+
+typedef struct {
+    HANDLE thread, ready, stop;
+    RECT area;
+    uint32_t flags;
+    DWORD error;
+    SRWLOCK lock;
+    // Kind, x and y in the area, then a wheel delta or a virtual key.
+    int32_t queue[INPUT_QUEUE][INPUT_DATA];
+    size_t head, queued;
+} InputWatch;
+
+// The hook callback has no parameter of its own; it runs on the thread that installed it.
+static _Thread_local InputWatch *watching;
+
+static void input_push(InputWatch *i, int32_t kind, POINT at, int32_t value) {
+    AcquireSRWLockExclusive(&i->lock);
+    if (i->queued < INPUT_QUEUE) {
+        int32_t *slot = i->queue[(i->head + i->queued++) % INPUT_QUEUE];
+        slot[0] = kind;
+        slot[1] = at.x - i->area.left;
+        slot[2] = at.y - i->area.top;
+        slot[3] = value;
+    }
+    ReleaseSRWLockExclusive(&i->lock);
+}
+
+static LRESULT CALLBACK input_mouse(int code, WPARAM w, LPARAM l) {
+    InputWatch *i = watching;
+    if (code == HC_ACTION && i != NULL) {
+        const MSLLHOOKSTRUCT *mouse = (const MSLLHOOKSTRUCT *)l;
+        bool click = w == WM_LBUTTONDOWN || w == WM_RBUTTONDOWN, wheel = w == WM_MOUSEWHEEL || w == WM_MOUSEHWHEEL;
+        bool wanted = (click && (i->flags & WATCH_CLICKS) != 0) || (wheel && (i->flags & WATCH_WHEEL) != 0);
+        if (wanted && PtInRect(&i->area, mouse->pt)) {
+            int32_t delta = wheel ? (int16_t)HIWORD(mouse->mouseData) : 0;
+            int32_t kind = w == WM_LBUTTONDOWN   ? INPUT_LEFT
+                           : w == WM_RBUTTONDOWN ? INPUT_RIGHT
+                           : w == WM_MOUSEWHEEL  ? INPUT_WHEEL_V
+                                                 : INPUT_WHEEL_H;
+            if (click || delta != 0) input_push(i, kind, mouse->pt, delta);
+        }
+    }
+    return CallNextHookEx(NULL, code, w, l);
+}
+
+static bool held(int key) {
+    // Only the high bit means held now.
+    return GetAsyncKeyState(key) < 0;
+}
+
+// The key of the shortcut being held, 0 for none, or -1 when the pointer is not over both the
+// area and the active window. Without Ctrl no letter is ever asked for.
+static int32_t input_shortcut(const InputWatch *i, POINT *at) {
+    RECT active;
+    HWND window = GetForegroundWindow();
+    // Not the window under the pointer: that can be the recording frame.
+    if (!GetCursorPos(at) || !PtInRect(&i->area, *at) || window == NULL || !GetWindowRect(window, &active) ||
+        !PtInRect(&active, *at)) {
+        return -1;
+    }
+    if (!held(VK_CONTROL) || held(VK_MENU) || held(VK_SHIFT) || held(VK_LWIN) || held(VK_RWIN)) return 0;
+    bool c = held('C'), v = held('V'), z = held('Z');
+    if (c + v + z != 1) return 0;
+    return c ? 'C' : v ? 'V' : 'Z';
+}
+
+static DWORD WINAPI input_thread(void *param) {
+    InputWatch *i = param;
+    HHOOK hook = NULL;
+    if ((i->flags & (WATCH_CLICKS | WATCH_WHEEL)) != 0) {
+        watching = i;
+        // All mouse input waits for this thread, so an encoder must not hold it up.
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        hook = SetWindowsHookExW(WH_MOUSE_LL, input_mouse, GetModuleHandleW(NULL), 0);
+        if (hook == NULL) {
+            i->error = GetLastError();
+            if (i->error == 0) i->error = ERROR_GEN_FAILURE;
+        }
+    }
+    bool ok = i->error == 0, shortcuts = (i->flags & WATCH_SHORTCUTS) != 0;
+    SetEvent(i->ready);
+    // Starts unknown, so a shortcut already held on entry is not shown.
+    int32_t previous = -1;
+    ULONGLONG next = 0;
+    while (ok) {
+        DWORD woke = MsgWaitForMultipleObjectsEx(1, &i->stop, shortcuts ? SHORTCUT_POLL_MS : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (woke == WAIT_OBJECT_0 || woke == WAIT_FAILED) break;
+        // Windows calls the hook from in here.
+        MSG message;
+        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {}
+        if (shortcuts && GetTickCount64() >= next) {
+            next = GetTickCount64() + SHORTCUT_POLL_MS;
+            POINT at;
+            int32_t key = input_shortcut(i, &at);
+            if (key > 0 && previous >= 0 && key != previous) input_push(i, INPUT_SHORTCUT, at, key);
+            previous = key;
+        }
+    }
+    if (hook != NULL) UnhookWindowsHookEx(hook);
+    return 0;
+}
+
+void grif_win_input_stop(uint64_t handle) {
+    InputWatch *i = (InputWatch *)(uintptr_t)handle;
+    if (i == NULL) return;
+    if (i->thread != NULL) {
+        SetEvent(i->stop);
+        WaitForSingleObject(i->thread, INFINITE);
+        CloseHandle(i->thread);
+    }
+    if (i->ready != NULL) CloseHandle(i->ready);
+    if (i->stop != NULL) CloseHandle(i->stop);
+    free(i);
+}
+
+// Observes the desktop area `x, y, w, h` for the WATCH_* flags. Returns 0 or a Win32 error.
+uint32_t grif_win_input_start(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t flags, uint64_t *out) {
+    *out = 0;
+    InputWatch *i = calloc(1, sizeof *i);
+    if (i == NULL) return ERROR_NOT_ENOUGH_MEMORY;
+    i->area = (RECT){x, y, x + w, y + h};
+    i->flags = flags;
+    i->ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    i->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (i->ready != NULL && i->stop != NULL) i->thread = CreateThread(NULL, 0, input_thread, i, 0, NULL);
+    DWORD error = i->thread == NULL ? GetLastError() : 0;
+    if (i->thread != NULL) {
+        WaitForSingleObject(i->ready, INFINITE);
+        error = i->error;
+    } else if (error == 0) {
+        error = ERROR_GEN_FAILURE;
+    }
+    if (error != 0) {
+        grif_win_input_stop((uint64_t)(uintptr_t)i);
+        return error;
+    }
+    *out = (uint64_t)(uintptr_t)i;
+    return 0;
+}
+
+// Takes the oldest event as `[kind, x, y, value]`; 0 when there is none. Never waits.
+int32_t grif_win_input_next(uint64_t handle, int32_t *out, size_t len) {
+    InputWatch *i = (InputWatch *)(uintptr_t)handle;
+    if (i == NULL || len < INPUT_DATA) return 0;
+    AcquireSRWLockExclusive(&i->lock);
+    bool any = i->queued > 0;
+    if (any) {
+        memcpy(out, i->queue[i->head], sizeof i->queue[0]);
+        i->head = (i->head + 1) % INPUT_QUEUE;
+        i->queued--;
+    }
+    ReleaseSRWLockExclusive(&i->lock);
+    return any;
 }
