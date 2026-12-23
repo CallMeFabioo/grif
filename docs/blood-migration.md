@@ -15,6 +15,7 @@ app replaces every module.
 | Phase | Scope | State |
 | --- | --- | --- |
 | 0 | Scaffold and pure session core: `geometry`, `timeline`, `session`, `controller` | Done (25 Blood tests) |
+| 0b | Application icon drawing (`icon.blood`) | Done (1 Blood test) |
 | 1 | Remaining pure logic: `settings`, `cli`, `demo`, `edit`, `optimize`, `replay`, `pipeline`, `output`, `encoder`, `palette`, update manifest | Next |
 | 2 | Windows platform via FFI: capture (Windows Graphics Capture), DPI, tray, hotkeys, selector/indicator windows, clipboard/OLE, file actions, WinHTTP | Pending |
 | 3 | UI in `pkg/ui` (native windows, text, controls) replacing Rune | Pending |

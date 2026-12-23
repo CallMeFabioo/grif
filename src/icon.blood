@@ -1,0 +1,95 @@
+//! The application icon: a red rounded square with white selection corners and a record dot.
+//!
+//! Drawn on a 32-unit grid with 4x4 samples per pixel. The same drawing serves the tray,
+//! the About window, and (as `assets/grif.ico`) the executable.
+namespace grif
+
+priv fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+priv fn fclamp(x: f32, lo: f32, hi: f32) -> f32 { fmin(fmax(x, lo), hi) }
+
+priv fn inside_square(u: f32, v: f32, stroke: f32) -> bool {
+    let cu = fmin(u, 32.0f32 - u)
+    let cv = fmin(v, 32.0f32 - v)
+    let radius = 5.0f32
+    let dcu = radius - cu
+    let dcv = radius - cv
+    !(cu < radius && cv < radius && dcu * dcu + dcv * dcv > radius * radius)
+}
+
+priv fn edge(w: f32, stroke: f32) -> bool {
+    (w >= 8.0f32 && w < 8.0f32 + stroke) || (w >= 24.0f32 - stroke && w < 24.0f32)
+}
+
+priv fn near(w: f32) -> bool {
+    (w >= 8.0f32 && w < 14.0f32) || (w >= 18.0f32 && w < 24.0f32)
+}
+
+priv fn inside_dot(u: f32, v: f32) -> bool {
+    let du = u - 16.0f32
+    let dv = v - 16.0f32
+    du * du + dv * dv <= 9.0f32
+}
+
+/// Draws the icon at `size` x `size`, straight RGBA.
+pub fn app_icon(size: u32) -> (u32, Vec<u8>) {
+    let samples: u32 = 4u32
+    let unit = 32.0f32 / size.to_f32()
+    // One unit, or one pixel when a pixel is larger than a unit.
+    let stroke = fmax(unit, 1.0f32)
+    let total = size.to_u64() * size.to_u64() * 4u64
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(total)
+    for i in 0..total {
+        pixels.push(0u8)
+    }
+    for y in 0..size {
+        for x in 0..size {
+            let filled = 0u32
+            let white = 0u32
+            for sy in 0..samples {
+                for sx in 0..samples {
+                    let u = (x.to_f32() + (sx.to_f32() + 0.5f32) / samples.to_f32()) * unit
+                    let v = (y.to_f32() + (sy.to_f32() + 0.5f32) / samples.to_f32()) * unit
+                    if !inside_square(u, v, stroke) {
+                        continue
+                    }
+                    filled += 1u32
+                    if (edge(u, stroke) && near(v)) || (edge(v, stroke) && near(u)) || inside_dot(u, v) {
+                        white += 1u32
+                    }
+                }
+            }
+            if filled == 0u32 {
+                continue
+            }
+            let wf = white.to_f32() / filled.to_f32()
+            let alpha = (filled * 255u32 / (samples * samples)).to_u8()
+            let i = (y.to_u64() * size.to_u64() + x.to_u64()) * 4u64
+            let r = (0xEBu8.to_f32() + (255.0f32 - 0xEBu8.to_f32()) * wf).round().to_u8()
+            let g = (0x32u8.to_f32() + (255.0f32 - 0x32u8.to_f32()) * wf).round().to_u8()
+            let b = (0x32u8.to_f32() + (255.0f32 - 0x32u8.to_f32()) * wf).round().to_u8()
+            pixels[i + 0u64] = r
+            pixels[i + 1u64] = g
+            pixels[i + 2u64] = b
+            pixels[i + 3u64] = alpha
+        }
+    }
+    (size, pixels)
+}
+
+priv fn at(pixels: [u8], size: u32, x: u32, y: u32) -> [u8; 4] {
+    let i = (y.to_u64() * size.to_u64() + x.to_u64()) * 4u64
+    [pixels[i], pixels[i + 1u64], pixels[i + 2u64], pixels[i + 3u64]]
+}
+
+test "the icon has round corners a record dot and selection corners" {
+    for size in [16u32, 24u32, 32u32] {
+        let (width, pixels) = app_icon(size)
+        assert width == size
+        assert at(pixels, size, 0u32, 0u32)[3] < 64u8
+        assert at(pixels, size, size / 2u32, size / 2u32) == [255, 255, 255, 255]
+        let mark = 8u32 * size / 32u32
+        assert at(pixels, size, mark, mark + 1u32) == [255, 255, 255, 255]
+        assert at(pixels, size, size / 2u32, size / 4u32) == [0xEB, 0x32, 0x32, 255]
+    }
+}
