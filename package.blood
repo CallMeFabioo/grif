@@ -14,6 +14,11 @@ Package {
     // grif.exe needs no Visual C++ runtime installed.
     ffi: Ffi {
         symbols: ["grif_*", "BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW"]
+        macos: Link {
+            c_sources: ["native/grif_mac.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-unused-parameter"]
+            frameworks: ["AppKit", "CoreGraphics", "CoreMedia", "CoreVideo", "ScreenCaptureKit"]
+        }
         windows: Link {
             c_sources: ["native/grif_win.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]

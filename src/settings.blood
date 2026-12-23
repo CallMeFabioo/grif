@@ -58,8 +58,9 @@ pub struct Loaded {
     pub created: bool
 }
 
-/// `%USERPROFILE%\Videos\Grif`.
+/// `%USERPROFILE%\Videos\Grif`, or `~/Movies/Grif` on macOS.
 pub fn default_output_dir() -> str needs { HostSys } {
+    if std.os.target() is .MacOs { return host_join(host_join(env_var("HOME") ?? temp_dir(), "Movies"), "Grif") }
     let home = env_var("USERPROFILE") ?? temp_dir()
     host_join(host_join(home, "Videos"), "Grif")
 }

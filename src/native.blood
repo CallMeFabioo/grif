@@ -1,8 +1,8 @@
 //! The operating system behind small ports, and the desktop queries over them.
 namespace grif
 
-// The ports: what Grif asks of the operating system, one service for each capability. `native/grif_win.c`
-// implements them on Windows.
+// The ports: what Grif asks of the operating system, one service for each capability. Each system
+// implements the same C functions, `native/grif_win.c` on Windows and `native/grif_mac.m` on macOS.
 // Handles are opaque non-zero words. The services are shareable because the functions keep no
 // unguarded global state.
 
