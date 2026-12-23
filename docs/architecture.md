@@ -80,7 +80,7 @@ all of them as `Native`.
 | `HostSys` | Local time, environment, log, error texts, single instance, launching a program | The first four |
 | `InputSys` | Presses and wheel turns, for the demo effects | No: refuses to start |
 | `OverlaySys` | The selector and the recording controls | No |
-| `ShellSys` | Tray icon, menu, notices and global shortcuts | No |
+| `ShellSys` | Tray icon, menu, notices and global shortcuts | Yes, in the menu bar |
 | `WindowSys` | Theme, icon, fonts, focus, folder dialog and key recorder for ordinary windows | No |
 | `HttpSys` | HTTPS for the update check | No |
 | `AutostartSys` | Starting with the user's session | No |
@@ -91,7 +91,13 @@ reaches, so on macOS `grif.record.main` builds and `grif.main` does not yet.
 ScreenCaptureKit takes the crop in points, and Grif keeps pixels: `native/grif_mac.m` divides by the
 display's scale. It keeps only the latest frame, stamped with the same clock as Blood's, and leaves
 Grif's own windows out of the capture. macOS lists Grif among the applications to leave out only once it
-has a window.
+has a window or its menu bar icon.
+
+On macOS the icon, its menu and the shortcuts belong to the main thread, where `ui_task` runs. While no
+window is open, `wait_letter` keeps taking system events instead of blocking on the mailbox. A click on the
+icon opens the menu; on Windows a left click starts a selection. Grif never gets a Dock icon:
+`GrifApplication` refuses the one `pkg/ui` asks for. Two programs may hold the same shortcut there, so a
+conflict is reported only when macOS refuses the shortcut.
 
 ## Session lifecycle
 
