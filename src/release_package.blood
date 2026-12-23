@@ -136,7 +136,7 @@ priv fn write_manifest(folder: str, name: str, version: str, notes: str, seed: [
         std.sys.Fs.rename(staged, "$folder/$UPDATE_MANIFEST")?
     } catch {
         ExportError { message } => {
-            std.sys.Fs.remove(staged) catch { std.sys.IoError { .. } => {} }
+            std.sys.Fs.remove(staged) catch { e => fail ExportError { message: "$message; $staged could not be removed either: $e" } }
             fail ExportError { message }
         }
         e => fail ExportError { message: "$folder: $e" }
@@ -330,5 +330,5 @@ test "a feed keeps its three newest installers" {
     let names: Vec<str> = ["latest.json", "Grif-notes.txt"]
     for v in ["0.9.0", "0.10.0", "0.2.0", "1.0.0", "0.1.9"] { names.push("Grif-$v-windows-x64-setup.exe") }
     let old = old_installers(names.view_of())
-    assert old == ["Grif-0.2.0-windows-x64-setup.exe".clone(), "Grif-0.1.9-windows-x64-setup.exe".clone()]
+    assert old == ["Grif-0.2.0-windows-x64-setup.exe", "Grif-0.1.9-windows-x64-setup.exe"]
 }
