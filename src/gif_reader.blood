@@ -490,8 +490,9 @@ test "damaged files are refused" {
         assert refused
     }
     let outside = gif_test_patch(2u16, [0u8, 0u8], 1u8, 1u16)
+    let data = gif_test_file([outside])?
     let refused = try {
-        let _ = gif_test_visible(gif_test_file([outside])?)?
+        let _ = gif_test_visible(data)?
         false
     } catch { e => e == GifReadError.OutsideCanvas }
     assert refused
