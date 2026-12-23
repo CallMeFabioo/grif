@@ -93,7 +93,7 @@ pub fn Feed.is_web(f: Feed) -> bool {
 pub fn Feed.read(f: Feed, name: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { UpdateError } {
     match f {
         .Folder { path } => {
-            let full = std.path.join(path, name)
+            let full = host_join(path, name)
             let bounded = std.sys.Fs.read_regular_bounded(full, limit + 1u64) catch {
                 std.sys.IoError { .. } => fail UpdateError.Io
             }
@@ -324,7 +324,7 @@ priv fn feed_with(dir: str, manifest: str) needs { std.sys.Fs } fails { UpdateEr
 priv fn write_feed_file(dir: str, name: str, text: str) needs { std.sys.Fs } fails { UpdateError } {
     let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
     bytes.push_str(text)
-    std.sys.Fs.write(std.path.join(dir, name), std.bytes.Bytes.into_vec(move bytes)) catch {
+    std.sys.Fs.write(host_join(dir, name), std.bytes.Bytes.into_vec(move bytes)) catch {
         std.sys.IoError { .. } => fail UpdateError.Io
     }
 }

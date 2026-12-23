@@ -1,0 +1,296 @@
+//! Streaming edits of a single GIF playthrough. Run these blocking operations on a worker.
+//! All times are in centiseconds. Like the preview, a zero delay is one tick and Background
+//! disposal restores transparent black.
+namespace grif
+
+/// Playback speed of the edited GIF.
+@derive(Copy, Eq, std.Show)
+pub enum Speed { Half, Normal, OneAndHalf, Double }
+
+impl std.Default for Speed {
+    fn default() -> Self { Speed.Normal }
+}
+
+/// Rounds boundaries, not individual delays, to avoid drift on short frames.
+pub fn Speed.scale(sp: Speed, cs: u64) -> u64 {
+    match sp {
+        .Half => cs * 2u64,
+        .Normal => cs,
+        .OneAndHalf => (cs * 2u64 + 1u64) / 3u64,
+        .Double => (cs + 1u64) / 2u64,
+    }
+}
+
+/// How many times the edited GIF plays.
+@derive(Copy, Eq, std.Show)
+pub enum LoopMode {
+    Original
+    Infinite
+    Once
+    /// Total plays including the initial play. Zero is invalid.
+    Plays { count: u16 }
+}
+
+impl std.Default for LoopMode {
+    fn default() -> Self { LoopMode.Original }
+}
+
+/// The NETSCAPE loop count (0 = forever) this mode asks for.
+pub fn LoopMode.repeat_count(m: LoopMode, original: u16) -> Option<u16> {
+    match m {
+        .Original => .Some(original),
+        .Infinite => .Some(0u16),
+        .Once => .Some(0u16),
+        .Plays { count } => if count == 0u16 { .None } else { .Some(count - 1u16) },
+    }
+}
+
+/// How long holds are shortened.
+@derive(Copy, Eq, std.Show)
+pub enum Inactivity {
+    Original
+    Limit1s
+    Limit500ms
+    /// Shorten each continuous hold longer than 500 ms to 100 ms.
+    RemoveLong
+}
+
+impl std.Default for Inactivity {
+    fn default() -> Self { Inactivity.Original }
+}
+
+/// The edited delay for a source delay.
+pub fn Inactivity.shorten(i: Inactivity, cs: u64) -> u64 {
+    match i {
+        .Limit1s => std.num.min<u64>(cs, 100u64),
+        .Limit500ms => std.num.min<u64>(cs, 50u64),
+        .RemoveLong => if cs > 50u64 { 10u64 } else { cs },
+        .Original => cs,
+    }
+}
+
+/// Defaults preserve the full playthrough, speed, holds and loop count.
+/// Trim first, then shorten identical visible images, then change speed and add the freeze.
+@derive(Copy, Eq, std.Show)
+pub struct EditOptions {
+    /// Inclusive source time.
+    pub start_cs: u64 = 0u64
+    /// Exclusive source time, clipped to the end of the GIF. None means through the end.
+    pub end_cs: Option<u64> = .None
+    pub speed: Speed = Speed.Normal
+    pub looping: LoopMode = LoopMode.Original
+    /// Extra output time on the last selected image, unaffected by speed or inactivity.
+    pub freeze_cs: u64 = 0u64
+    pub inactivity: Inactivity = Inactivity.Original
+}
+
+/// Why an edit or export could not finish.
+@derive(Copy, Eq, std.Show)
+pub enum EditError {
+    Cancelled
+    EmptyRange
+    BadCanvas
+    BadSource
+    BadPlayCount
+    Write
+}
+
+/// Bounds one catch over the whole image decode failure set.
+priv fn edit_cancel(cancel: () -> bool) -> () fails { EditError } {
+    if cancel() { fail EditError.Cancelled }
+}
+
+/// Decodes the GIF's frames (composed canvases) and their delays in centiseconds.
+pub fn decode_animation(data: [u8], caps: image.Caps) -> Vec<(RgbaFrame, u16)> fails { EditError } {
+    let reader = image.gif_open(data, caps) catch { _ => fail EditError.BadSource }
+    let frames: Vec<(RgbaFrame, u16)> = Vec.new()
+    loop {
+        let next: Result<Option<image.GifFrame>, image.Error> = try {
+            .Ok(image.gif_next(data, mut reader)?)
+        } catch { e => .Err(e) }
+        let .Ok(step) = next else { fail EditError.BadSource }
+        let .Some(info) = step else { break }
+        let delay = std.num.max<u32>(info.delay_ms / 10u32, 1u32)
+        frames.push((
+            RgbaFrame { width: reader.frame.w, height: reader.frame.h, data: reader.frame.pixels.clone() },
+            delay.to_u16(),
+        ))
+    }
+    frames
+}
+
+/// The composed image visible at `at_cs`, or `None` when the time is past the GIF.
+pub fn frame_at(frames: [(RgbaFrame, u16)], at_cs: u64) -> Option<RgbaFrame> {
+    let end = 0u64
+    for i in 0..frames.len() {
+        let (frame, delay) = frames[i]
+        end += delay.to_u64()
+        if at_cs < end {
+            return .Some(frame.clone())
+        }
+    }
+    .None
+}
+
+/// Applies trim, speed, inactivity, freeze and loop settings, returning the edited frames and
+/// their delays (centiseconds).
+pub fn plan_edit(frames: [(RgbaFrame, u16)], options: EditOptions) -> Vec<(RgbaFrame, u16)> {
+    let out: Vec<(RgbaFrame, u16)> = Vec.new()
+    let end = options.end_cs ?? std.u64.MAX
+    if options.start_cs >= end {
+        return out
+    }
+    let start = 0u64
+    for i in 0..frames.len() {
+        let (frame, delay) = frames[i]
+        let next = start + delay.to_u64()
+        let visible_from = std.num.max<u64>(start, options.start_cs)
+        let visible_to = std.num.min<u64>(next, end)
+        if visible_to > visible_from {
+            let source = visible_to - visible_from
+            let shortened = options.inactivity.shorten(source)
+            let scaled = options.speed.scale(shortened)
+            let clamped = if scaled > std.u16.MAX.to_u64() { std.u16.MAX } else { scaled.to_u16() }
+            out.push((frame.clone(), clamped))
+        }
+        if next >= end {
+            break
+        }
+        start = next
+    }
+    if options.freeze_cs > 0u64 {
+        let popped: Option<(RgbaFrame, u16)> = try {
+            .Some(out.pop()?)
+        } catch { std.NotFound { .. } => .None }
+        if popped is .Some(last) {
+            let (frame, delay) = last
+            let extra = std.num.min<u64>(options.freeze_cs, std.u16.MAX.to_u64()).to_u16()
+            out.push((frame, delay + extra))
+        }
+    }
+    out
+}
+
+/// Encodes edited frames into a complete GIF with the requested loop count.
+pub fn encode_edited(frames: [(RgbaFrame, u16)], width: u32, height: u32, loop_count: u16) -> Vec<u8> fails { EditError } {
+    let writer = GifWriter.new_looping(width.to_u16(), height.to_u16(), loop_count)
+    let previous: Option<Vec<u8>> = .None
+    for i in 0..frames.len() {
+        let (frame, delay) = frames[i]
+        let patch = delta_frame(width.to_u16(), height.to_u16(), frame.data.view_of(), previous, delay) catch {
+            _ => fail EditError.Write
+        }
+        writer.write_frame(patch) catch { _ => fail EditError.Write }
+        previous = .Some(frame.data.clone())
+    }
+    writer.finish()
+}
+
+/// Edits one GIF into a new file beside it (never replacing the source) and returns its path.
+pub fn edit(input: str, options: EditOptions) -> str needs { std.sys.Fs } fails { EditError } {
+    if options.start_cs >= (options.end_cs ?? std.u64.MAX) { fail EditError.EmptyRange }
+    let data = std.sys.Fs.read(input) catch { std.sys.IoError { .. } => fail EditError.BadSource }
+    let frames = decode_animation(data.view_of(), image.Caps.default())?
+    if frames.len() == 0u64 { fail EditError.BadSource }
+    let loop_count = (options.looping.repeat_count(0u16) ?? return fail EditError.BadPlayCount)
+    let first = frames[0u64].0
+    let planned = plan_edit(frames, options)
+    if planned.len() == 0u64 { fail EditError.EmptyRange }
+    let gif = encode_edited(planned, first.width, first.height, loop_count)?
+    let (temp, fd) = TempGif.export(input) catch { std.sys.IoError { .. } => fail EditError.Write }
+    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => fail EditError.Write }
+    std.sys.Fs.write(temp.path, gif) catch { std.sys.IoError { .. } => fail EditError.Write }
+    try {
+        move temp.publish_export(input, "edited", "gif", false)?
+    } catch {
+        std.sys.IoError { .. } => fail EditError.Write
+    }
+}
+
+/// Saves the composed image at `at_cs` as an original-resolution PNG beside the GIF.
+pub fn extract_png(input: str, at_cs: u64) -> str needs { std.sys.Fs } fails { EditError } {
+    let data = std.sys.Fs.read(input) catch { std.sys.IoError { .. } => fail EditError.BadSource }
+    let frames = decode_animation(data.view_of(), image.Caps.default())?
+    let .Some(frame) = frame_at(frames, at_cs) else { fail EditError.EmptyRange }
+    let png = image.png_encode(image.Image { w: frame.width, h: frame.height, pixels: frame.data }) catch {
+        _ => fail EditError.Write
+    }
+    let (temp, fd) = TempGif.export(input) catch { std.sys.IoError { .. } => fail EditError.Write }
+    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => fail EditError.Write }
+    std.sys.Fs.write(temp.path, png) catch { std.sys.IoError { .. } => fail EditError.Write }
+    try {
+        move temp.publish_export(input, "frame", "png", false)?
+    } catch {
+        std.sys.IoError { .. } => fail EditError.Write
+    }
+}
+
+test "speed inactivity and loop modes follow their rules" {
+    assert Speed.Half.scale(10u64) == 20u64
+    assert Speed.Double.scale(9u64) == 5u64
+    assert Speed.OneAndHalf.scale(10u64) == 7u64
+    assert Inactivity.Limit1s.shorten(250u64) == 100u64
+    assert Inactivity.Limit500ms.shorten(250u64) == 50u64
+    assert Inactivity.RemoveLong.shorten(51u64) == 10u64
+    assert Inactivity.RemoveLong.shorten(50u64) == 50u64
+    assert LoopMode.Infinite.repeat_count(3u16) == .Some(0u16)
+    assert LoopMode.Original.repeat_count(3u16) == .Some(3u16)
+    assert LoopMode.Once.repeat_count(3u16) == .Some(0u16)
+    assert LoopMode.Plays { count: 4u16 }.repeat_count(0u16) == .Some(3u16)
+    assert LoopMode.Plays { count: 0u16 }.repeat_count(0u16) is .None
+}
+
+priv fn edit_frame(w: u32, h: u32, color: u8) -> RgbaFrame {
+    let data: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4u64)
+    for _ in 0..(w.to_u64() * h.to_u64()) {
+        data.push(color)
+        data.push(color / 2u8)
+        data.push(30u8)
+        data.push(255u8)
+    }
+    RgbaFrame { width: w, height: h, data }
+}
+
+priv fn sample_frames() -> Vec<(RgbaFrame, u16)> {
+    let frames: Vec<(RgbaFrame, u16)> = []
+    frames.push((edit_frame(4u32, 3u32, 10u8), 10u16))
+    frames.push((edit_frame(4u32, 3u32, 60u8), 20u16))
+    frames.push((edit_frame(4u32, 3u32, 120u8), 30u16))
+    frames
+}
+
+test "plan applies trim speed freeze and keeps boundaries" {
+    let source = sample_frames()
+    assert frame_at(source, 5u64) is .Some(_)
+    assert frame_at(source, 59u64) is .Some(_)
+    assert frame_at(source, 60u64) is .None
+    let planned = plan_edit(source.clone(), EditOptions { start_cs: 10u64, end_cs: .Some(40u64), speed: Speed.Double, freeze_cs: 0u64 })
+    // Frames: second contributes 10..40 half speed? source 10..30 is frame 2 (20 cs), 30..40 is 10 cs of frame 3.
+    assert planned.len() == 2u64
+    assert planned[0u64].1 == 10u16
+    assert planned[1u64].1 == 5u16
+    let frozen = plan_edit(source, EditOptions { freeze_cs: 7u64 })
+    assert frozen.len() == 3u64
+    assert frozen[2u64].1 == 37u16
+}
+
+test "edited gif round-trips through the decoder with its new delays" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("grif-edit")?
+        defer d.close_quiet()
+        let source_frames = sample_frames()
+        let source_gif = encode_edited(source_frames.clone(), 4u32, 3u32, 0u16)?
+        let path = d.join("in.gif")?
+        std.sys.Fs.write(path, source_gif)?
+        let planning: Result<str, EditError> = try { .Ok(edit(path, EditOptions { start_cs: 10u64, end_cs: .Some(40u64), looping: LoopMode.Once })?) } catch { e => .Err(e) }
+        let .Ok(out_path) = planning else { assert false; return }
+        let data = std.sys.Fs.read(out_path)?
+        let decoded = decode_animation(data.view_of(), image.Caps.default())?
+        assert decoded.len() == 2u64
+        assert decoded[0u64].1 == 20u16
+        assert decoded[1u64].1 == 10u16
+        let png_path_result: Result<str, EditError> = try { .Ok(extract_png(out_path, 5u64)?) } catch { e => .Err(e) }
+        let .Ok(png_path) = png_path_result else { assert false; return }
+        assert std.path.extension_view_in(std.path.host_flavor(), png_path) == .Some("png")
+    }
+}

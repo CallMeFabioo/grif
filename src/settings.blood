@@ -61,7 +61,7 @@ pub struct Loaded {
 /// `%USERPROFILE%\Videos\Grif`.
 pub fn default_output_dir() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("USERPROFILE") ?? std.sys.temp_dir()
-    std.path.join(std.path.join(home, "Videos"), "Grif")
+    host_join(host_join(home, "Videos"), "Grif")
 }
 
 /// `%APPDATA%\Grif\config.json`, or `GRIF_CONFIG` (used by end-to-end tests).
@@ -69,7 +69,7 @@ pub fn config_path() -> str needs { std.sys.Env } {
     let override = std.sys.Env.var("GRIF_CONFIG") ?? ""
     if override.len() > 0u64 { return override }
     let base = std.sys.Env.var("APPDATA") ?? std.sys.temp_dir()
-    std.path.join(std.path.join(base, "Grif"), "config.json")
+    host_join(host_join(base, "Grif"), "config.json")
 }
 
 /// Default settings, with the real default output folder resolved from the environment.
@@ -231,7 +231,7 @@ pub fn Settings.load(path: str) -> Loaded needs { std.sys.Fs, std.sys.Env } {
 
 /// Encodes settings as JSON and atomically replaces `path`.
 pub fn Settings.save(s: Settings, path: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
-    let dir = std.path.parent(path) ?? ""
+    let dir = host_parent(path) ?? ""
     if dir.len() > 0u64 {
         std.sys.Fs.make_dir_all(dir)?
     }
@@ -254,7 +254,7 @@ test "creates defaults and reads them back" {
         changed.fps = 10u32
         changed.after_save = AfterSave.CopyOnly
         changed.shortcut = "ctrl+shift+f9"
-        changed.output_dir = std.path.join(dir.path(), "gifs")
+        changed.output_dir = host_join(dir.path(), "gifs")
         changed.max_duration_secs = 120u32
         changed.max_width = 1280u32
         changed.max_height = 720u32

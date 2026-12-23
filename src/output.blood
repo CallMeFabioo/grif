@@ -52,7 +52,7 @@ pub struct TempGif {
 pub fn TempGif.create(dir: str, unique: u64) -> (TempGif, std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(dir)?
     let pid = std.os.current_pid().to_u64()
-    let path = std.path.join(dir, "${TEMP_PREFIX}${pid}-${unique}${TEMP_SUFFIX}")
+    let path = host_join(dir, "${TEMP_PREFIX}${pid}-${unique}${TEMP_SUFFIX}")
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.CreateNew)?
     (TempGif { path, dir: dir.clone(), published: false }, fd)
 }
@@ -71,7 +71,7 @@ pub fn TempGif.publish(move t: TempGif, stamp: Stamp) -> str needs { std.sys.Fs 
 /// Reserves a distinct temporary id for edits and optimizations, even if a recording is still
 /// draining its encoder in the same folder.
 pub fn TempGif.export(input: str) -> (TempGif, std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let dir = std.path.parent(input) ?? "."
+    let dir = host_parent(input) ?? "."
     // A recording uses small ids; exports start above them so the two never collide.
     loop (attempt: u64 = 0u64) {
         let candidate = 0x8000_0000_0000_0000u64 + attempt
@@ -95,7 +95,7 @@ pub fn TempGif.publish_export(
     extension: str,
     cancelled: bool,
 ) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let stem = std.path.file_name(input) ?? ""
+    let stem = host_file_name(input) ?? ""
     if stem.len() == 0u64 {
         fail std.sys.io(std.sys.IoKind.Invalid, input)
     }
@@ -119,7 +119,7 @@ priv fn TempGif.publish_as(
         } else {
             "${base}.${extension}"
         }
-        let target = std.path.join(t.dir, name)
+        let target = host_join(t.dir, name)
         // Reserve the name exclusively so nothing concurrent can be overwritten, then
         // replace our own placeholder with the finished file.
         let reserved: Result<std.os.Fd, std.sys.IoError> = try {
@@ -179,7 +179,7 @@ pub fn clean_orphans(dir: str) -> u64 needs { std.sys.Fs } {
     for e in entries {
         let name = e.name
         if name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX) {
-            let path = std.path.join(dir, name)
+            let path = host_join(dir, name)
             let gone = try {
                 std.sys.Fs.remove(path)?;
                 true
@@ -195,15 +195,15 @@ test "publishes with unique name without overwriting" {
         let d = std.r#test.TempDir.with_prefix("grif-test-unique")?
         defer d.close_quiet()
         let dir = d.path()
-        std.sys.write_text(std.path.join(dir, "grif-20261110-090503.gif"), "old")?
+        std.sys.write_text(host_join(dir, "grif-20261110-090503.gif"), "old")?
         let (t, fd) = TempGif.create(dir, 1u64)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, "new")?
         let stamp = Stamp { year: 2026u16, month: 11u8, day: 10u8, hour: 9u8, minute: 5u8, second: 3u8 }
         let p = t.publish(stamp)?
-        assert (std.path.file_name(p) ?? "") == "grif-20261110-090503-2.gif"
+        assert (host_file_name(p) ?? "") == "grif-20261110-090503-2.gif"
         assert std.sys.Fs.read_text(p)? == "new"
-        assert std.sys.Fs.read_text(std.path.join(dir, "grif-20261110-090503.gif"))? == "old"
+        assert std.sys.Fs.read_text(host_join(dir, "grif-20261110-090503.gif"))? == "old"
         assert clean_orphans(dir) == 0u64
     }
 }
@@ -213,13 +213,13 @@ test "a directory with the gif name is skipped like a file" {
         let d = std.r#test.TempDir.with_prefix("grif-test-dirname")?
         defer d.close_quiet()
         let dir = d.path()
-        std.sys.Fs.create_dir(std.path.join(dir, "grif-20261110-090503.gif"))?
+        std.sys.Fs.create_dir(host_join(dir, "grif-20261110-090503.gif"))?
         let (t, fd) = TempGif.create(dir, 1u64)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, "new")?
         let stamp = Stamp { year: 2026u16, month: 11u8, day: 10u8, hour: 9u8, minute: 5u8, second: 3u8 }
         let p = t.publish(stamp)?
-        assert (std.path.file_name(p) ?? "") == "grif-20261110-090503-2.gif"
+        assert (host_file_name(p) ?? "") == "grif-20261110-090503-2.gif"
         assert std.sys.Fs.read_text(p)? == "new"
         assert clean_orphans(dir) == 0u64
     }
@@ -245,10 +245,10 @@ test "orphaned files are cleaned and other files are preserved" {
         let d = std.r#test.TempDir.with_prefix("grif-test-orphans")?
         defer d.close_quiet()
         let dir = d.path()
-        std.sys.write_text(std.path.join(dir, ".grif-1-2.gif.part"), "x")?
-        std.sys.write_text(std.path.join(dir, "user.gif"), "y")?
+        std.sys.write_text(host_join(dir, ".grif-1-2.gif.part"), "x")?
+        std.sys.write_text(host_join(dir, "user.gif"), "y")?
         assert clean_orphans(dir) == 1u64
-        assert std.sys.Fs.exists(std.path.join(dir, "user.gif"))?
+        assert std.sys.Fs.exists(host_join(dir, "user.gif"))?
     }
 }
 
@@ -256,7 +256,7 @@ test "creation failure in an invalid folder is reported" {
     provide { std.sys.Host } {
         let d = std.r#test.TempDir.with_prefix("grif-test-invalid")?
         defer d.close_quiet()
-        let file = std.path.join(d.path(), "not-a-directory")
+        let file = host_join(d.path(), "not-a-directory")
         std.sys.write_text(file, "")?
         let outcome: Result<(TempGif, std.os.Fd), std.sys.IoError> = try {
             .Ok(TempGif.create(file, 1u64)?)
@@ -267,6 +267,28 @@ test "creation failure in an invalid folder is reported" {
                 let _ = try std.sys.Fs.close(fd);
                 let _abandoned = t.abandon()
             }
+        }
+    }
+}
+
+test "export reserves a temp beside the input" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("grif-export")?
+        defer d.close_quiet()
+        let input = d.join("clip.gif")?
+        std.sys.Fs.write(input, [])?
+
+        let outcome: Result<(), std.sys.IoError> = try {
+            let (t, fd) = TempGif.export(input)?
+            std.sys.Fs.close(move fd)?
+            let p = t.path.clone()
+            assert (host_parent(p) ?? "") == (host_parent(input) ?? "")
+            let _ = t.abandon()
+            .Ok(())
+        } catch { e => .Err(e) }
+        match outcome {
+            .Ok(_) => {}
+            .Err(_) => assert false,
         }
     }
 }

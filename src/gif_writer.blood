@@ -50,6 +50,11 @@ priv fn gif_word(mut out: Vec<u8>, value: u32) {
 
 /// Starts a GIF89a stream with no global color table and an infinite loop extension.
 pub fn GifWriter.new(width: u16, height: u16) -> GifWriter {
+    GifWriter.new_looping(width, height, 0u16)
+}
+
+/// Starts a GIF89a stream with no global color table; `loop_count` 0 loops forever.
+pub fn GifWriter.new_looping(width: u16, height: u16, loop_count: u16) -> GifWriter {
     let out: Vec<u8> = Vec.with_capacity_u8(1u64 << 16u64)
     out.push_bytes(b"GIF89a")
     gif_word(mut out, width.to_u32())
@@ -65,7 +70,7 @@ pub fn GifWriter.new(width: u16, height: u16) -> GifWriter {
     out.push_bytes(b"NETSCAPE2.0")
     out.push(0x03u8)
     out.push(0x01u8)
-    gif_word(mut out, 0u32)
+    gif_word(mut out, loop_count.to_u32())
     out.push(0u8)
     GifWriter { out, width, height, done: false }
 }
