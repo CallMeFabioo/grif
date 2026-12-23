@@ -99,7 +99,7 @@ pub fn Replay.finish(
     dir: str,
     unique: u64,
     stamp: Stamp,
-) -> Finished needs { std.sys.Fs } fails { RecordError } {
+) -> Finished needs { std.sys.Fs, WinSys } fails { RecordError } {
     // A callback can arrive during capture shutdown, after the trigger timestamp.
     let cutoff = std.u64.saturating_sub(stop_us, r.window_us)
     history.trim(cutoff)
@@ -321,7 +321,7 @@ priv fn replay_saves(
     pushes: [(u8, u64)],
     stop_ms: u64,
     expected: [(u8, u32)],
-) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails {
+) -> bool needs { WinSys, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails {
     RecordError,
     std.sys.IoError,
     image.Error,
@@ -346,7 +346,7 @@ priv fn replay_saves(
 }
 
 test "saves only the window after hours armed including static overlap" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
         let pushes = [(1u8, 0u64), (2u8, 3_599_000u64), (3u8, 3_602_349u64), (3u8, 3_605_000u64)]
         // Round the transition 2195 ms after the cutoff, not two rounded session times.
         assert replay_saves(10u32, pushes, 3_610_154u64, [(2u8, 220u32), (3u8, 780u32)])?
@@ -354,20 +354,20 @@ test "saves only the window after hours armed including static overlap" {
 }
 
 test "exact cutoff and shutdown callbacks cannot leak into the gif" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
         let pushes = [(1u8, 0u64), (2u8, 8_000u64), (3u8, 10_000u64), (4u8, 28_000u64), (5u8, 29_000u64)]
         assert replay_saves(20u32, pushes, 28_000u64, [(2u8, 200u32), (3u8, 1800u32)])?
     }
 }
 
 test "a static screen needs no new frame even after a day" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
         assert replay_saves(30u32, [(42u8, 22u64)], 86_400_000u64, [(42u8, 3000u32)])?
     }
 }
 
 test "a short session and sub-centisecond tail preserve total and latest pixels" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
         assert replay_saves(10u32, [(1u8, 0u64), (2u8, 999u64)], 1000u64, [(1u8, 98u32), (2u8, 2u32)])?
     }
 }
@@ -420,7 +420,7 @@ test "invalid replays are refused and an empty one never creates the output dire
     cfg = PipelineConfig.new(0u32, 16u32, 15u32)
     assert replay_refusal(cfg, 10u32) == .Some(RecordError.InvalidSize)
 
-    provide { std.sys.Host } {
+    provide { std.sys.Host, WinSys } {
         let d = std.r#test.TempDir.with_prefix("grif-replay-empty")?
         defer d.close_quiet()
         let out = d.join("out")?

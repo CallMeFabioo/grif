@@ -16,7 +16,7 @@ pub fn main() -> u8 {
                 std.sys.IoError { .. } => 1u8
             }
         }
-        if args.len() > 1u64 {
+        if args.len() > 0u64 {
             std.sys.Stdio.eprintln(CLI_USAGE)
             return 2u8
         }

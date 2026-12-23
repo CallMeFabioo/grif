@@ -1,216 +1,415 @@
 //! Size-limited exports of existing GIFs. Every attempt starts from the original.
+//!
+//! Every input patch is composed, even when reducing the frame rate. On opaque recordings only
+//! the area changed since the last sample is resampled and encoded.
 namespace grif
 
 // Bound work even for tiny files containing very large, highly compressed frames.
-pub const OPTIMIZE_MAX_PIXELS: u64 = 4096u64 * 2160u64
-pub const OPTIMIZE_MAX_FRAMES: u64 = 30_001u64
-pub const OPTIMIZE_MAX_INPUT_BYTES: u64 = 4u64 << 30u64
+const OPTIMIZE_MAX_PIXELS: u64 = 4096u64 * 2160u64
+/// 600 seconds at Grif's highest frame rate.
+const OPTIMIZE_MAX_FRAMES: u64 = 30_001u64
+const OPTIMIZE_MAX_INPUT_BYTES: u64 = 4u64 << 30u64
+/// Palette training speed for the attempts that keep the full palette.
+const OPTIMIZE_SPEED: u64 = 15u64
 
-/// One attempt: scale percentage, minimum delay kept per frame, palette levels.
+/// One attempt: scale percentage, minimum delay kept per frame, palette levels per channel.
 @derive(Copy, Eq, std.Show)
-pub struct OptimizeProfile {
-    pub percent: u64
-    pub min_delay: u16
-    pub levels: u8
+priv struct OptimizeProfile {
+    percent: u64
+    min_delay: u16
+    levels: u64
 }
 
 // Keep text at native resolution first. Reduce motion before shrinking further.
 // Zero levels means the encoder's full adaptive palette.
-pub const OPTIMIZE_PROFILES: [OptimizeProfile; 8] = [
-    OptimizeProfile { percent: 100u64, min_delay: 0u16, levels: 0u8 },
-    OptimizeProfile { percent: 100u64, min_delay: 10u16, levels: 0u8 },
-    OptimizeProfile { percent: 85u64, min_delay: 12u16, levels: 6u8 },
-    OptimizeProfile { percent: 70u64, min_delay: 16u16, levels: 6u8 },
-    OptimizeProfile { percent: 55u64, min_delay: 20u16, levels: 5u8 },
-    OptimizeProfile { percent: 40u64, min_delay: 25u16, levels: 4u8 },
-    OptimizeProfile { percent: 25u64, min_delay: 40u16, levels: 4u8 },
-    OptimizeProfile { percent: 15u64, min_delay: 50u16, levels: 3u8 },
+const OPTIMIZE_PROFILES: [OptimizeProfile; 8] = [
+    OptimizeProfile { percent: 100u64, min_delay: 0u16, levels: 0u64 },
+    OptimizeProfile { percent: 100u64, min_delay: 10u16, levels: 0u64 },
+    OptimizeProfile { percent: 85u64, min_delay: 12u16, levels: 6u64 },
+    OptimizeProfile { percent: 70u64, min_delay: 16u16, levels: 6u64 },
+    OptimizeProfile { percent: 55u64, min_delay: 20u16, levels: 5u64 },
+    OptimizeProfile { percent: 40u64, min_delay: 25u16, levels: 4u64 },
+    OptimizeProfile { percent: 25u64, min_delay: 40u16, levels: 4u64 },
+    OptimizeProfile { percent: 15u64, min_delay: 50u16, levels: 3u64 },
 ]
 
-/// Why an optimization could not finish.
-@derive(Copy, Eq, std.Show)
-pub enum OptimizeError {
-    ZeroLimit
-    TooLarge
-    TooManyFrames
-    BadSource
-    NoFrames
-    DoesNotFit
-    Write
-    Cancelled
+/// Writes a separate adjacent GIF of at most `max_bytes`, returning its path only after
+/// finalization. Run on a worker. A target below the smallest usable attempt is an error.
+pub fn optimize(input: str, max_bytes: u64, stop: () -> bool) -> str needs { std.sys.Fs, WinSys } fails { ExportError } {
+    check_stop(stop)?
+    if max_bytes == 0u64 { fail ExportError { message: "Choose a positive GIF size limit." } }
+    let stat = std.sys.Fs.stat(input) catch { e => fail ExportError { message: "$e" } }
+    if stat.kind != std.sys.FileKind.File || stat.len > OPTIMIZE_MAX_INPUT_BYTES {
+        fail ExportError { message: "Choose a GIF file of at most 4 GiB." }
+    }
+    let data = std.sys.Fs.read(input) catch { e => fail ExportError { message: "$e" } }
+    if data.len() <= max_bytes {
+        // Validate exactly the bytes being published, including the last frame and trailer.
+        let source = optimize_source(data.clone())?
+        let count = 0u64
+        while optimize_next(mut source, mut count, stop)? is .Some(_) {}
+        return publish_bytes(input, "optimized", "gif", data.view_of(), stop)?
+    }
+    for profile in OPTIMIZE_PROFILES {
+        if optimize_attempt(data, profile, max_bytes, stop)? is .Some(gif) {
+            return publish_bytes(input, "optimized", "gif", gif.view_of(), stop)?
+        }
+    }
+    fail ExportError { message: "Could not fit the GIF. Try a larger size limit." }
 }
 
-priv fn opt_scale(n: u32, percent: u64) -> u32 {
-    let scaled = (n.to_u64() * percent + 50u64) / 100u64
-    std.num.max<u64>(scaled, 1u64).to_u32()
+priv fn optimize_source(move data: Vec<u8>) -> GifSource fails { ExportError } {
+    let source = GifSource.open(move data) catch { e => fail read_failure(e) }
+    if source.width.to_u64() * source.height.to_u64() > OPTIMIZE_MAX_PIXELS {
+        fail ExportError { message: "GIF dimensions exceed the optimization limit." }
+    }
+    source
 }
 
-/// Resamples every frame to `percent` of its size (nearest when unchanged).
-pub fn resample_frames(frames: [(RgbaFrame, u16)], percent: u64) -> Vec<(RgbaFrame, u16)> fails { OptimizeError } {
-    let out: Vec<(RgbaFrame, u16)> = Vec.new()
-    for i in 0..frames.len() {
-        let (frame, delay) = frames[i]
-        let w = opt_scale(frame.width, percent)
-        let h = opt_scale(frame.height, percent)
-        if w == frame.width && h == frame.height {
-            out.push((frame.clone(), delay))
+priv fn optimize_next(mut source: GifSource, mut count: u64, stop: () -> bool) -> Option<GifFrameData> fails { ExportError } {
+    check_stop(stop)?
+    let frame = source.next() catch { e => fail read_failure(e) }
+    if frame is .Some(_) {
+        count += 1u64
+        if count > OPTIMIZE_MAX_FRAMES { fail ExportError { message: "Unsupported GIF frame count or dimensions." } }
+    } else if count == 0u64 {
+        fail ExportError { message: "The GIF contains no frames." }
+    }
+    frame
+}
+
+/// Encodes `data` with `profile`, or `None` as soon as the result cannot fit.
+priv fn optimize_attempt(
+    data: Vec<u8>,
+    profile: OptimizeProfile,
+    max_bytes: u64,
+    stop: () -> bool,
+) -> Option<Vec<u8>> fails { ExportError } {
+    let source = optimize_source(data.clone())?
+    let w = std.num.max<u64>((source.width.to_u64() * profile.percent + 50u64) / 100u64, 1u64)
+    let h = std.num.max<u64>((source.height.to_u64() * profile.percent + 50u64) / 100u64, 1u64)
+    let writer = GifWriter.with_global(w.to_u16(), h.to_u16(), [], source.repeat)
+    let canvas = GifCanvas.new(source)
+    // A Keep patch cannot erase a previously opaque pixel. When the input needs erasure, output
+    // independent full frames cleared between samples.
+    let clear_between = false
+    let pending: Option<GifFrameData> = .None
+    let count = 0u64
+    let next = optimize_next(mut source, mut count, stop)?
+    loop {
+        let .Some(frame) = std.mem.take(mut next) else { break }
+        canvas.draw(frame) catch { e => fail read_failure(e) }
+        let erases = frame.is_transient()
+        if erases || (count == 1u64 && has_holes(canvas.pixels.view_of())) { clear_between = true }
+        next = optimize_next(mut source, mut count, stop)?
+        let first = true
+        if std.mem.take(mut pending) is .Some(held) {
+            let last = move held
+            first = false
+            // Never drop the final state or shift a long pause onto an earlier frame.
+            let skip = last.delay_cs < profile.min_delay && frame.delay_cs < profile.min_delay && next is .Some(_)
+            let merged = last.delay_cs.to_u32() + frame.delay_cs.to_u32()
+            if !erases && (skip || (!canvas.has_changes() && !clear_between)) && merged <= 0xffffu32 {
+                last.delay_cs = merged.to_u16()
+                pending = .Some(move last)
+                continue
+            }
+            writer.write_frame(last) catch { e => fail encode_failure(e) }
+            if writer.pending_bytes() > max_bytes { return .None }
+        }
+        let whole = DeltaRect { left: 0u64, top: 0u64, right: canvas.width, bottom: canvas.height }
+        let changed = canvas.take_dirty() ?? whole
+        let area = if first || clear_between { whole } else { changed }
+        let sample = render_sample(canvas, area, w, h, profile.levels, stop)?
+        sample.delay_cs = frame.delay_cs
+        sample.disposal = if clear_between { GIF_BACKGROUND } else { GIF_KEEP }
+        pending = .Some(move sample)
+    }
+    if pending is .Some(last) { writer.write_frame(last) catch { e => fail encode_failure(e) } }
+    let gif = writer.finish()
+    if gif.len() > max_bytes { return .None }
+    .Some(gif)
+}
+
+priv fn has_holes(rgba: [u8]) -> bool {
+    for i in 0..rgba.len() / 4u64 {
+        if rgba[i * 4u64 + 3u64] == 0u8 { return true }
+    }
+    false
+}
+
+/// Encodes `area` of the canvas for an output of `w` by `h`.
+priv fn render_sample(
+    canvas: GifCanvas,
+    area: DeltaRect,
+    w: u64,
+    h: u64,
+    levels: u64,
+    stop: () -> bool,
+) -> GifFrameData fails { ExportError } {
+    // Map dirty bounds outwards. A resampled edge pixel can depend on source pixels outside the
+    // changed rectangle.
+    let left = area.left * w / canvas.width
+    let right = (area.right * w + canvas.width - 1u64) / canvas.width
+    let top = area.top * h / canvas.height
+    let bottom = (area.bottom * h + canvas.height - 1u64) / canvas.height
+    let rgba = canvas.pixels.view_of()
+    let pixels: Vec<u8> = Vec.with_capacity_u8((right - left) * (bottom - top) * 4u64)
+    for y in top..bottom {
+        check_stop(stop)?
+        if w == canvas.width && h == canvas.height {
+            pixels.push_bytes(rgba[(y * w + left) * 4u64..(y * w + right) * 4u64])
             continue
         }
-        let source = image.Image { w: frame.width, h: frame.height, pixels: frame.data.clone() }
-        let resized = image.resize(source, w, h) catch { _ => fail OptimizeError.BadSource }
-        out.push((RgbaFrame { width: resized.w, height: resized.h, data: resized.pixels }, delay))
-    }
-    out
-}
-
-/// Drops short frames by extending the previous one, never dropping the final state.
-pub fn merge_short_frames(frames: [(RgbaFrame, u16)], min_delay: u16) -> Vec<(RgbaFrame, u16)> {
-    let out: Vec<(RgbaFrame, u16)> = Vec.new()
-    for i in 0..frames.len() {
-        let (frame, delay) = frames[i]
-        let is_last = i + 1u64 == frames.len()
-        if out.len() > 0u64 && delay < min_delay && !is_last {
-            let prev = out.pop() ?? return out
-            let (prev_frame, prev_delay) = prev
-            let merged = prev_delay.to_u64() + delay.to_u64()
-            let clamped = if merged > std.u16.MAX.to_u64() { std.u16.MAX } else { merged.to_u16() }
-            out.push((prev_frame, clamped))
-            continue
+        let (first_row, last_row) = (y * canvas.height / h, (y + 1u64) * canvas.height / h)
+        for x in left..right {
+            let mean = mean_color(rgba, canvas.width, DeltaRect {
+                left: x * canvas.width / w,
+                top: first_row,
+                right: (x + 1u64) * canvas.width / w,
+                bottom: last_row,
+            })
+            pixels.push_bytes(mean)
         }
-        out.push((frame.clone(), delay))
     }
-    out
-}
-
-/// Encodes frames with the Grif writer, returning the GIF bytes.
-pub fn encode_optimized(frames: [(RgbaFrame, u16)], width: u32, height: u32) -> Vec<u8> fails { OptimizeError } {
-    let encoder = GifEncoder.new(width, height) catch { _ => fail OptimizeError.BadSource }
-    for i in 0..frames.len() {
-        let (frame, delay) = frames[i]
-        encoder.push(frame.clone(), delay) catch { _ => fail OptimizeError.Write }
-    }
-    encoder.finish()
-}
-
-/// Write a separate adjacent GIF, returning its path only after finalization.
-/// A target below the smallest usable attempt is an error.
-pub fn optimize(input: str, max_bytes: u64) -> str needs { std.sys.Fs } fails { OptimizeError } {
-    if max_bytes == 0u64 { fail OptimizeError.ZeroLimit }
-    let data = std.sys.Fs.read(input) catch { std.sys.IoError { .. } => fail OptimizeError.BadSource }
-    if data.len() > OPTIMIZE_MAX_INPUT_BYTES { fail OptimizeError.TooLarge }
-    let frames = decode_animation(data.view_of(), image.Caps.default()) catch { _ => fail OptimizeError.BadSource }
-    if frames.len() == 0u64 { fail OptimizeError.NoFrames }
-    if frames.len() > OPTIMIZE_MAX_FRAMES { fail OptimizeError.TooManyFrames }
-    let first = frames[0u64].0
-    if first.width.to_u64() * first.height.to_u64() > OPTIMIZE_MAX_PIXELS {
-        fail OptimizeError.TooLarge
-    }
-    let chosen: Option<Vec<u8>> = if data.len() <= max_bytes {
-        .Some(data)
+    let (width, height) = ((right - left).to_u16(), (bottom - top).to_u16())
+    let indexed = if levels == 0u64 {
+        quantize_rgba_at(pixels.view_of(), width.to_u32(), height.to_u32(), OPTIMIZE_SPEED) catch { e => fail encode_failure(e) }
     } else {
-        let mut_choice: Option<Vec<u8>> = .None
-        for pi in 0..OPTIMIZE_PROFILES.len() {
-            let profile = OPTIMIZE_PROFILES[pi]
-            let scaled = resample_frames(frames, profile.percent)?
-            let merged = merge_short_frames(scaled, profile.min_delay)
-            if merged.len() == 0u64 { continue }
-            let w = merged[0u64].0.width
-            let h = merged[0u64].0.height
-            let gif = encode_optimized(merged, w, h)?
-            if gif.len() <= max_bytes {
-                mut_choice = .Some(gif)
-                break
+        reduce_palette(pixels.view_of(), levels)
+    }
+    GifFrameData {
+        width, height, left: left.to_u16(), top: top.to_u16(), delay_cs: 0u16,
+        transparent: indexed.transparent, disposal: GIF_KEEP, palette: move indexed.palette, indices: move indexed.indices,
+    }
+}
+
+/// The mean of the visible pixels in `area`; transparent black when there are none.
+pub fn mean_color(rgba: [u8], stride: u64, area: DeltaRect) -> [u8; 4] {
+    let (r, g, b, n) = (0u64, 0u64, 0u64, 0u64)
+    for y in area.top..area.bottom {
+        for at in y * stride + area.left..y * stride + area.right {
+            let i = at * 4u64
+            if rgba[i + 3u64] != 0u8 {
+                r += rgba[i].to_u64()
+                g += rgba[i + 1u64].to_u64()
+                b += rgba[i + 2u64].to_u64()
+                n += 1u64
             }
         }
-        mut_choice
     }
-    let .Some(bytes) = chosen else { fail OptimizeError.DoesNotFit }
-    if bytes.len() == 0u64 || bytes.len() > max_bytes { fail OptimizeError.DoesNotFit }
-    let (temp, fd) = TempGif.export(input) catch { std.sys.IoError { .. } => fail OptimizeError.Write }
-    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => fail OptimizeError.Write }
-    std.sys.Fs.write(temp.path, bytes) catch { std.sys.IoError { .. } => fail OptimizeError.Write }
-    try {
-        move temp.publish_export(input, "optimized", "gif", false)?
-    } catch {
-        std.sys.IoError { .. } => fail OptimizeError.Write
+    if n == 0u64 { return [0u8, 0u8, 0u8, 0u8] }
+    [(r / n).to_u8(), (g / n).to_u8(), (b / n).to_u8(), 255u8]
+}
+
+/// Uses at most 6³ color bins, 32 shades for near-neutral text, and transparency.
+/// Represents each occupied bin by its actual mean color to preserve flat UI fills.
+priv fn reduce_palette(pixels: [u8], levels: u64) -> IndexedImage {
+    // One plus the palette index of each bin.
+    let bins = [0u64; 256]
+    let sums: Vec<u64> = []
+    let transparent: Option<u8> = .None
+    let indices: Vec<u8> = Vec.with_capacity_u8(pixels.len() / 4u64)
+    for i in 0..pixels.len() / 4u64 {
+        let (r, g, b) = (pixels[i * 4u64].to_u64(), pixels[i * 4u64 + 1u64].to_u64(), pixels[i * 4u64 + 2u64].to_u64())
+        let hole = pixels[i * 4u64 + 3u64] == 0u8
+        let bin = if hole {
+            255u64
+        } else if std.num.max<u64>(apart(r, g), apart(g, b)) < 8u64 {
+            216u64 + g / 8u64
+        } else {
+            let (red, green, blue) = (color_level(r, levels), color_level(g, levels), color_level(b, levels))
+            (red * levels + green) * levels + blue
+        }
+        if bins[bin] == 0u64 {
+            for _ in 0..4u64 { sums.push(0u64) }
+            bins[bin] = sums.len() / 4u64
+        }
+        let index = bins[bin] - 1u64
+        if hole { transparent = .Some(index.to_u8()) }
+        indices.push(index.to_u8())
+        sums[index * 4u64] += r
+        sums[index * 4u64 + 1u64] += g
+        sums[index * 4u64 + 2u64] += b
+        sums[index * 4u64 + 3u64] += 1u64
+    }
+    let palette: Vec<u8> = []
+    for k in 0..sums.len() / 4u64 {
+        for c in 0..3u64 { palette.push((sums[k * 4u64 + c] / sums[k * 4u64 + 3u64]).to_u8()) }
+    }
+    IndexedImage { palette, indices, transparent }
+}
+
+priv fn apart(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { b - a }
+}
+
+/// The nearest of `levels` steps for one channel.
+priv fn color_level(v: u64, levels: u64) -> u64 {
+    (v * (levels - 1u64) + 127u64) / 255u64
+}
+
+const OPT_TEST_COLORS: [u8; 12] = [255, 255, 255, 255, 0, 0, 0, 0, 255, 0, 0, 0]
+
+priv fn opt_patch(x: u16, y: u16, w: u16, h: u16, color: u8, delay_cs: u16) -> GifFrameData {
+    GifFrameData {
+        width: w, height: h, left: x, top: y, delay_cs, transparent: .None, disposal: 1u8,
+        palette: [], indices: Vec.filled(w.to_u64() * h.to_u64(), color),
     }
 }
 
-priv fn opt_solid(w: u32, h: u32, c: u8) -> RgbaFrame {
-    let data: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4u64)
-    for _ in 0..(w.to_u64() * h.to_u64()) {
-        data.push(c)
-        data.push(c)
-        data.push(c)
-        data.push(255u8)
-    }
-    RgbaFrame { width: w, height: h, data }
+priv fn opt_file(frames: [GifFrameData]) -> Vec<u8> fails { GifError } {
+    let w = GifWriter.with_global(32u16, 20u16, OPT_TEST_COLORS, .Some(3u16))
+    for f in frames { w.write_frame(f)? }
+    w.finish()
 }
 
-test "merging short frames never drops the final state" {
-    let a = RgbaFrame { width: 1u32, height: 1u32, data: [1u8, 1u8, 1u8, 255u8] }
-    let b = RgbaFrame { width: 1u32, height: 1u32, data: [2u8, 2u8, 2u8, 255u8] }
-    let c = RgbaFrame { width: 1u32, height: 1u32, data: [3u8, 3u8, 3u8, 255u8] }
-    let merged = merge_short_frames([(a, 5u16), (b, 5u16), (c, 3u16)], 10u16)
-    assert merged.len() == 2u64
-    assert merged[0u64].0.data == [1u8, 1u8, 1u8, 255u8] && merged[0u64].1 == 10u16
-    assert merged[1u64].0.data == [3u8, 3u8, 3u8, 255u8] && merged[1u64].1 == 3u16
+/// Every composed image with its delay.
+priv fn opt_images(data: Vec<u8>) -> Vec<(Vec<u8>, u64)> fails { GifReadError } {
+    let source = GifSource.open(data.clone())?
+    let canvas = GifCanvas.new(source)
+    let out: Vec<(Vec<u8>, u64)> = []
+    loop {
+        let .Some(f) = source.next()? else { break }
+        canvas.draw(f)?
+        out.push((canvas.pixels.clone(), f.delay_cs.to_u64()))
+    }
+    out
+}
+
+priv fn opt_total(images: [(Vec<u8>, u64)]) -> u64 {
+    let total = 0u64
+    for (_, delay) in images { total += delay }
+    total
 }
 
 test "an exact limit preserves every byte and avoids name collisions" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, WinSys } {
         let d = std.r#test.TempDir.with_prefix("grif-opt-copy")?
         defer d.close_quiet()
         let input = d.join("recording.gif")?
-let source_gif = encode_optimized([(opt_solid(4u32, 3u32, 9u8), 9u16)], 4u32, 3u32)?
-        std.sys.Fs.write(input, source_gif)?
-        let original = std.sys.Fs.read(input)?
-        let junk: std.bytes.Bytes = std.bytes.Bytes.new()
-        junk.push_str("unrelated")
-        std.sys.Fs.write(d.join("recording-optimized.gif")?, std.bytes.Bytes.into_vec(move junk))?
-        std.sys.Fs.create_dir(d.join("recording-optimized-2.gif"))?
-        let copies: Vec<str> = Vec.new()
-        for cap in [original.len(), 2_000_000u64, 5_000_000u64] {
-            let path = optimize(input, cap)?
-            assert host_parent(path) == host_parent(input)
-            assert path != input
-            assert !copies.contains(path)
+        let original = opt_file([opt_patch(0u16, 0u16, 32u16, 20u16, 0u8, 9u16), opt_patch(3u16, 5u16, 4u16, 4u16, 1u8, 21u16)])?
+        std.sys.Fs.write(input, original)?
+        std.sys.write_text(d.join("recording-optimized.gif")?, "unrelated")?
+        std.sys.Fs.create_dir(d.join("recording-optimized-2.gif")?)?
+        let n = 3u64
+        for cap in [original.len(), 2_000_000u64, 5_000_000u64, 10_000_000u64] {
+            let path = optimize(input, cap, || false)?
+            assert path == d.join("recording-optimized-${n}.gif")?
             assert std.sys.Fs.read(path)? == original
-            copies.push(move path)
+            n += 1u64
         }
-        let edited: std.bytes.Bytes = std.bytes.Bytes.new()
-        edited.push_str("edited copy")
-        std.sys.Fs.write(copies[0u64], std.bytes.Bytes.into_vec(move edited))?
-        let again = optimize(input, 2_000_000u64)?
-        assert again != copies[0u64]
+        assert std.sys.Fs.read(input)? == original
+        assert std.sys.Fs.read_text(d.join("recording-optimized.gif")?)? == "unrelated"
+        assert std.sys.Fs.list(d.path())?.len() == 7u64
     }
 }
 
-test "a limit below the original re-encodes smaller and still decodes" {
-    provide { std.sys.Host } {
-        let d = std.r#test.TempDir.with_prefix("grif-opt-shrink")?
+test "dropped patches survive in later samples with the pause and loop count" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-opt-patches")?
         defer d.close_quiet()
-        let input = d.join("big.gif")?
-        let frames: Vec<RgbaFrame> = Vec.new()
-        for i in 0..4u64 {
-            let data: Vec<u8> = Vec.with_capacity_u8(64u64 * 64u64 * 4u64)
-            for n in 0..(64u64 * 64u64) {
-                data.push(((n + i * 17u64) % 200u64).to_u8())
-                data.push(((n / 3u64) % 200u64).to_u8())
-                data.push(((n / 7u64) % 200u64).to_u8())
-                data.push(255u8)
-            }
-            frames.push(RgbaFrame { width: 64u32, height: 64u32, data })
+        let input = d.join("recording.gif")?
+        let frames = [opt_patch(0u16, 0u16, 32u16, 20u16, 0u8, 2u16)].to_vec()
+        for x in 1u16..17u16 { frames.push(opt_patch(x, 5u16, 1u16, 4u16, 1u8, 2u16)) }
+        let last = opt_patch(2u16, 6u16, 23u16, 2u16, 2u8, 131u16)
+        last.transparent = .Some(3u8)
+        for i in 0..15u64 { last.indices[i] = 3u8 }
+        frames.push(last)
+        let original = opt_file(frames)?
+        std.sys.Fs.write(input, original)?
+        let cap = 250u64
+        assert original.len() > cap
+        let gif = std.sys.Fs.read(optimize(input, cap, || false)?)?
+        assert gif.len() <= cap
+        let opened = GifSource.open(gif.clone())?
+        assert opened.repeat == .Some(3u16)
+        assert opened.width == 32u16 && opened.height == 20u16
+        let result = opt_images(gif)?
+        let source = opt_images(original)?
+        assert result.len() >= 2u64 && result.len() < source.len()
+        assert opt_total(result) == 165u64
+        assert result[0u64].0 == source[0u64].0
+        assert result[result.len() - 1u64] == source[source.len() - 1u64]
+    }
+}
+
+test "long holds and disposals survive re-encoding" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-opt-disposals")?
+        defer d.close_quiet()
+        let input = d.join("recording.gif")?
+        let frames: Vec<GifFrameData> = []
+        for _ in 0..7u64 { frames.push(opt_patch(0u16, 0u16, 32u16, 20u16, 0u8, 10_000u16)) }
+        let red = opt_patch(4u16, 6u16, 8u16, 5u16, 1u8, 11u16)
+        red.disposal = 3u8
+        let blue = opt_patch(22u16, 3u16, 7u16, 13u16, 2u8, 14u16)
+        blue.disposal = 2u8
+        frames.push(red)
+        frames.push(blue)
+        frames.push(opt_patch(1u16, 1u16, 5u16, 5u16, 3u8, 17u16))
+        let original = opt_file(frames)?
+        std.sys.Fs.write(input, original)?
+        let gif = std.sys.Fs.read(optimize(input, original.len() - 1u64, || false)?)?
+        let result = opt_images(gif)?
+        let source = opt_images(original)?
+        assert opt_total(result) == 70_042u64
+        for back in 1u64..4u64 { assert result[result.len() - back] == source[source.len() - back] }
+    }
+}
+
+@overflow(wrap)
+priv fn opt_noise(mut seed: u32) -> u8 {
+    seed = seed * 1_664_525u32 + 1_013_904_223u32
+    (seed >> 24u32).to_u8()
+}
+
+test "noisy motion needs smaller frames and keeps its duration" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-opt-noise")?
+        defer d.close_quiet()
+        let input = d.join("recording.gif")?
+        let colors: Vec<u8> = []
+        for v in 0u32..256u32 {
+            colors.push(v.to_u8())
+            colors.push((((v << 3u32) | (v >> 5u32)) & 255u32).to_u8())
+            colors.push((((v >> 2u32) | (v << 6u32)) & 255u32).to_u8())
         }
-        let delays: [u16; 4] = [5u16, 5u16, 5u16, 5u16]
-        let source_gif = encode_frames(frames, delays, 64u32, 64u32)?
-        std.sys.Fs.write(input, source_gif)?
-        let original_len = std.sys.Fs.read(input)?.len()
-        let outcome: Result<str, OptimizeError> = try { .Ok(optimize(input, original_len - 1u64)?) } catch { e => .Err(e) }
-        let .Ok(path) = outcome else { assert false; return }
-        let out_data = std.sys.Fs.read(path)?
-        assert out_data.len() < original_len
-        let decoded = decode_animation(out_data.view_of(), image.Caps.default())?
-        assert decoded.len() > 0u64
+        let writer = GifWriter.with_global(160u16, 100u16, colors.view_of(), .Some(0u16))
+        let seed = 42u32
+        for delay in [6u16, 7u16, 6u16, 7u16, 7u16, 6u16, 7u16, 77u16] {
+            let frame = opt_patch(0u16, 0u16, 160u16, 100u16, 0u8, delay)
+            for i in 0..frame.indices.len() { frame.indices[i] = opt_noise(mut seed) }
+            writer.write_frame(frame)?
+        }
+        std.sys.Fs.write(input, writer.finish())?
+        let gif = std.sys.Fs.read(optimize(input, 8_123u64, || false)?)?
+        assert gif.len() <= 8_123u64
+        let opened = GifSource.open(gif.clone())?
+        assert opened.width < 160u16 && opened.height < 100u16
+        assert opened.width.to_u32() * 5u32 == opened.height.to_u32() * 8u32
+        assert opened.repeat == .Some(0u16)
+        let result = opt_images(gif)?
+        assert result.len() >= 2u64
+        assert opt_total(result) == 123u64
+    }
+}
+
+test "failed optimizations leave only the original" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-opt-errors")?
+        defer d.close_quiet()
+        let input = d.join("recording.gif")?
+        let original = opt_file([opt_patch(0u16, 0u16, 32u16, 20u16, 0u8, 9u16), opt_patch(3u16, 5u16, 4u16, 4u16, 1u8, 21u16)])?
+        for (cap, cancelled, cut) in [
+            (0u64, false, 0u64), (34u64, false, 0u64), (2_000_000u64, true, 0u64), (2_000_000u64, false, 1u64),
+        ] {
+            let data = original.slice(0u64, original.len() - cut)
+            std.sys.Fs.write(input, data)?
+            let refused = try { let _ = optimize(input, cap, || cancelled)?; false } catch { ExportError { .. } => true }
+            assert refused
+            assert std.sys.Fs.list(d.path())?.len() == 1u64
+            assert std.sys.Fs.read(input)? == data
+        }
     }
 }

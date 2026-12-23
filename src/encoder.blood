@@ -115,6 +115,32 @@ pub fn full_frame(width: u16, height: u16, rgba: [u8], delay_cs: u16) -> GifFram
     }
 }
 
+/// Replaces a reduced palette's colors by the rounded mean of the pixels that use them, which
+/// minimizes the squared error for the given indices. Exact palettes are left alone.
+priv fn average_palette(mut img: IndexedImage, rgba: [u8]) {
+    if img.palette.len() != GIF_MAX_COLORS * 3u64 { return }
+    let sums: Vec<u64> = Vec.filled(GIF_MAX_COLORS * 4u64, 0u64)
+    for i in 0..img.indices.len() {
+        let at = img.indices[i].to_u64() * 4u64
+        for c in 0..3u64 { sums[at + c] += rgba[i * 4u64 + c].to_u64() }
+        sums[at + 3u64] += 1u64
+    }
+    for k in 0..GIF_MAX_COLORS {
+        let count = sums[k * 4u64 + 3u64]
+        if count == 0u64 { continue }
+        for c in 0..3u64 { img.palette[k * 3u64 + c] = ((sums[k * 4u64 + c] + count / 2u64) / count).to_u8() }
+    }
+}
+
+/// Whether a visible pixel got the transparent index, which would show the old image through it.
+priv fn hides_pixels(img: IndexedImage, rgba: [u8]) -> bool {
+    let .Some(hole) = img.transparent else { return false }
+    for i in 0..img.indices.len() {
+        if img.indices[i] == hole && rgba[i * 4u64 + 3u64] != 0u8 { return true }
+    }
+    false
+}
+
 /// Encodes one frame against the previous one: a delta patch when it changed, else a delay-only
 /// patch; falls back to a full frame when the patch cannot be represented.
 pub fn delta_frame(
@@ -134,25 +160,30 @@ pub fn delta_frame(
                     let w = rect.right - rect.left
                     let h = rect.bottom - rect.top
                     let indexed = quantize_rgba(packed.view_of(), w.to_u32(), h.to_u32())?
-                    // A patch whose holes did not get a transparent index would repaint them.
-                    if indexed.transparent is .Some(index) {
+                    if !hides_pixels(indexed, packed.view_of()) {
+                        average_palette(mut indexed, packed.view_of())
                         return GifFrameData {
                             width: w.to_u16(),
                             height: h.to_u16(),
                             left: rect.left.to_u16(),
                             top: rect.top.to_u16(),
                             delay_cs,
-                            transparent: .Some(index),
+                            transparent: indexed.transparent,
                             disposal: 1u8,
-                            palette: indexed.palette,
-                            indices: indexed.indices,
+                            palette: move indexed.palette,
+                            indices: move indexed.indices,
                         }
                     }
                 }
             }
         }
     }
-    full_frame(width, height, current, delay_cs)?
+    let indexed = quantize_rgba(current, width.to_u32(), height.to_u32())?
+    average_palette(mut indexed, current)
+    GifFrameData {
+        width, height, left: 0u16, top: 0u16, delay_cs, transparent: indexed.transparent,
+        disposal: 1u8, palette: move indexed.palette, indices: move indexed.indices,
+    }
 }
 
 /// Sequential encoder: keeps the previous frame and appends frames to one GIF stream.

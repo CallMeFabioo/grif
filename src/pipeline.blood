@@ -204,7 +204,7 @@ pub fn record_frames(
     frames: [(RgbaFrame, u64)],
     stop_us: u64,
     stamp: Stamp,
-) -> Finished needs { std.sys.Fs, std.tasks.Tasks } fails { RecordError } {
+) -> Finished needs { std.sys.Fs, std.tasks.Tasks, WinSys } fails { RecordError } {
     if cfg.width == 0u32 || cfg.height == 0u32 || cfg.width > 65535u32 || cfg.height > 65535u32 {
         fail RecordError.InvalidSize
     }
@@ -287,7 +287,7 @@ test "queue capacity fits the budget between one and the frame cap" {
 }
 
 test "gif duration matches real duration including a static segment" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
         let d = std.r#test.TempDir.with_prefix("grif-pipe-dur")?
         defer d.close_quiet()
         let frames = [(pipe_frame(0u8), 10_000u64), (pipe_frame(100u8), 500_000u64), (pipe_frame(200u8), 1_000_000u64)]
@@ -306,7 +306,7 @@ test "gif duration matches real duration including a static segment" {
 }
 
 test "repeated frames do not create new frames but preserve time" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
         let d = std.r#test.TempDir.with_prefix("grif-pipe-dup")?
         defer d.close_quiet()
         let frames: Vec<(RgbaFrame, u64)> = Vec.new()
@@ -321,7 +321,7 @@ test "repeated frames do not create new frames but preserve time" {
 }
 
 test "a saturated queue never blocks the producer and preserves duration" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
         let d = std.r#test.TempDir.with_prefix("grif-pipe-sat")?
         defer d.close_quiet()
         let cfg = PipelineConfig.new(16u32, 8u32, 50u32)
