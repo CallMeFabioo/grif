@@ -1,14 +1,19 @@
 // Windows services for the Blood port, behind a small C ABI (`src/win.blood` declares it).
 //
 // Everything policy-related (timing, masks, queues, limits) lives in Blood. This file only
-// wraps what needs COM/WinRT or Win32 structs: monitors, Windows Graphics Capture and WinHTTP.
-// Slices arrive as `(pointer, size_t)`; handles cross the boundary as `uint64_t`.
+// wraps what needs COM/WinRT or Win32 structs: monitors, Windows Graphics Capture, WinHTTP,
+// Shell file actions and the sign-in registry value. Slices arrive as `(pointer, size_t)`; handles cross the boundary as `uint64_t`.
 #include <initguid.h>
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
+#include <ole2.h>
 #include <roapi.h>
+#include <shellapi.h>
 #include <shellscalingapi.h>
+#include <shlguid.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -438,7 +443,8 @@ void grif_win_http_close(uint64_t handle) {
 }
 
 static wchar_t *wide(const uint8_t *text, size_t len) {
-    if (len > INT_MAX) return NULL;
+    // An embedded NUL would silently shorten a path or a URL.
+    if (len > INT_MAX || (len != 0 && memchr(text, 0, len) != NULL)) return NULL;
     int n = len == 0 ? 0 : MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)text, (int)len, NULL, 0);
     if (len != 0 && n == 0) return NULL;
     wchar_t *out = calloc((size_t)n + 1, sizeof *out);
@@ -498,4 +504,245 @@ uint32_t grif_win_http_read(uint64_t handle, uint8_t *out, size_t len, uint32_t 
     if (!WinHttpReadData(http->request, out, len > MAXDWORD ? MAXDWORD : (DWORD)len, &n)) return GetLastError();
     *read = n;
     return 0;
+}
+// ---- Files -------------------------------------------------------------------------------
+
+// The system's text for a Win32 error or an HRESULT, as UTF-8 without the final line break.
+// Returns the number of bytes written.
+size_t grif_win_error_text(uint32_t code, uint8_t *out, size_t len) {
+    wchar_t text[512];
+    DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, code, 0, text, 512, NULL);
+    while (n > 0 && (text[n - 1] == L'\r' || text[n - 1] == L'\n' || text[n - 1] == L' ')) n--;
+    if (n == 0 || len > INT_MAX) return 0;
+    return (size_t)WideCharToMultiByte(CP_UTF8, 0, text, (int)n, (char *)out, (int)len, NULL, NULL);
+}
+
+// Renames within a volume and refuses to replace an existing entry, even one created
+// concurrently. Returns 0 or a Win32 error.
+uint32_t grif_win_move_new(const uint8_t *from, size_t from_len, const uint8_t *to, size_t to_len) {
+    wchar_t *source = wide(from, from_len), *target = wide(to, to_len);
+    DWORD error = ERROR_INVALID_NAME;
+    if (source != NULL && target != NULL) error = MoveFileExW(source, target, 0) ? 0 : GetLastError();
+    free(source);
+    free(target);
+    return error;
+}
+
+static wchar_t *full_path(const uint8_t *path, size_t len) {
+    wchar_t *relative = wide(path, len), *full = NULL;
+    DWORD n = relative == NULL ? 0 : GetFullPathNameW(relative, 0, NULL, NULL);
+    if (n != 0) full = calloc(n, sizeof *full);
+    if (full != NULL && GetFullPathNameW(relative, n, full, NULL) >= n) {
+        free(full);
+        full = NULL;
+    }
+    free(relative);
+    return full;
+}
+
+static uint32_t shell_open(const wchar_t *file, const wchar_t *arguments) {
+    // Values above 32 mean success.
+    INT_PTR code = (INT_PTR)ShellExecuteW(NULL, L"open", file, arguments, NULL, SW_SHOWNORMAL);
+    return code > 32 ? 0 : (code == 0 ? ERROR_OUTOFMEMORY : (uint32_t)code);
+}
+
+// Opens a file with its default application or a folder in Explorer.
+uint32_t grif_win_open(const uint8_t *path, size_t len) {
+    wchar_t *full = full_path(path, len);
+    if (full == NULL) return ERROR_INVALID_NAME;
+    uint32_t error = shell_open(full, NULL);
+    free(full);
+    return error;
+}
+
+// Opens the folder in Explorer with the file selected.
+uint32_t grif_win_reveal(const uint8_t *path, size_t len) {
+    wchar_t *full = full_path(path, len);
+    if (full == NULL) return ERROR_INVALID_NAME;
+    // A Windows file name cannot contain a quote, so quoting is enough.
+    size_t size = wcslen(full) + 12;
+    wchar_t *arguments = calloc(size, sizeof *arguments);
+    uint32_t error = ERROR_OUTOFMEMORY;
+    if (arguments != NULL) {
+        wcscpy_s(arguments, size, L"/select,\"");
+        wcscat_s(arguments, size, full);
+        wcscat_s(arguments, size, L"\"");
+        error = shell_open(L"explorer.exe", arguments);
+    }
+    free(arguments);
+    free(full);
+    return error;
+}
+
+// Runs `action` on the Shell item of `path` in the calling thread's single-threaded apartment.
+static HRESULT with_item(const uint8_t *path, size_t len, HRESULT (*action)(IShellItem *, void *), void *context) {
+    wchar_t *full = full_path(path, len);
+    if (full == NULL) return HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
+    HRESULT hr = OleInitialize(NULL);
+    if (SUCCEEDED(hr)) {
+        IShellItem *item = NULL;
+        hr = SHCreateItemFromParsingName(full, NULL, &IID_IShellItem, (void **)&item);
+        if (SUCCEEDED(hr)) hr = action(item, context);
+        RELEASE(item);
+        OleUninitialize();
+    }
+    free(full);
+    return hr;
+}
+
+static HRESULT recycle_item(IShellItem *item, void *context) {
+    (void)context;
+    IShellItem *parent = NULL, *bin = NULL, *moved = NULL;
+    ITransferSource *source = NULL;
+    HRESULT hr = item->lpVtbl->GetParent(item, &parent);
+    if (SUCCEEDED(hr)) hr = parent->lpVtbl->BindToHandler(parent, NULL, &BHID_Transfer, &IID_ITransferSource, (void **)&source);
+    if (SUCCEEDED(hr)) hr = SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, NULL, &IID_IShellItem, (void **)&bin);
+    if (SUCCEEDED(hr)) hr = source->lpVtbl->RecycleItem(source, item, bin, TSF_NORMAL, &moved);
+    RELEASE(moved);
+    RELEASE(source);
+    RELEASE(bin);
+    RELEASE(parent);
+    return hr;
+}
+
+// Moves a file to the Recycle Bin, never deleting it when recycling is unavailable.
+int32_t grif_win_recycle(const uint8_t *path, size_t len) {
+    return with_item(path, len, recycle_item, NULL);
+}
+
+static FORMATETC file_drop(void) {
+    return (FORMATETC){.cfFormat = CF_HDROP, .dwAspect = DVASPECT_CONTENT, .lindex = -1, .tymed = TYMED_HGLOBAL};
+}
+
+// The Shell's data object for the file. Requires a file list in global memory before a drag
+// starts or the clipboard changes.
+static HRESULT file_data(IShellItem *item, IDataObject **data) {
+    HRESULT hr = item->lpVtbl->BindToHandler(item, NULL, &BHID_DataObject, &IID_IDataObject, (void **)data);
+    if (FAILED(hr)) return hr;
+    FORMATETC format = file_drop();
+    hr = (*data)->lpVtbl->QueryGetData(*data, &format);
+    if (hr == S_OK) return S_OK;
+    RELEASE(*data);
+    return FAILED(hr) ? hr : DV_E_FORMATETC;
+}
+
+static HRESULT copy_item(IShellItem *item, void *context) {
+    (void)context;
+    IDataObject *data = NULL;
+    HRESULT hr = file_data(item, &data);
+    if (SUCCEEDED(hr)) hr = OleSetClipboard(data);
+    // Flush so paste works after the window or the process is gone.
+    if (SUCCEEDED(hr)) hr = OleFlushClipboard();
+    RELEASE(data);
+    return hr;
+}
+
+// Puts the file itself on the clipboard.
+int32_t grif_win_copy_file(const uint8_t *path, size_t len) {
+    return with_item(path, len, copy_item, NULL);
+}
+
+static HRESULT drag_item(IShellItem *item, void *context) {
+    (void)context;
+    IDataObject *data = NULL;
+    HRESULT hr = file_data(item, &data);
+    if (SUCCEEDED(hr) && GetKeyState(VK_LBUTTON) < 0) {
+        // Hand the window's pointer capture to OLE; Windows supplies the drop source and image.
+        (void)ReleaseCapture();
+        DWORD effect = DROPEFFECT_NONE;
+        hr = SHDoDragDrop(NULL, data, NULL, DROPEFFECT_COPY, &effect);
+    }
+    RELEASE(data);
+    return hr;
+}
+
+// Runs the modal drag loop. Call on the window's thread while the left button is down;
+// cancelling is a normal outcome.
+int32_t grif_win_drag_file(const uint8_t *path, size_t len) {
+    return with_item(path, len, drag_item, NULL);
+}
+
+typedef struct {
+    uint8_t *out;
+    size_t len;
+    uint32_t *count, *written;
+} Offer;
+
+static HRESULT offer_item(IShellItem *item, void *context) {
+    Offer *offer = context;
+    IDataObject *data = NULL;
+    HRESULT hr = file_data(item, &data);
+    if (FAILED(hr)) return hr;
+    FORMATETC format = file_drop();
+    STGMEDIUM medium = {0};
+    hr = data->lpVtbl->GetData(data, &format, &medium);
+    if (SUCCEEDED(hr)) {
+        HDROP drop = (HDROP)medium.hGlobal;
+        *offer->count = DragQueryFileW(drop, UINT32_MAX, NULL, 0);
+        UINT n = DragQueryFileW(drop, 0, NULL, 0);
+        wchar_t *text = calloc((size_t)n + 1, sizeof *text);
+        if (text != NULL && n > 0 && offer->len <= INT_MAX) {
+            DragQueryFileW(drop, 0, text, n + 1);
+            *offer->written = (uint32_t)WideCharToMultiByte(CP_UTF8, 0, text, (int)n, (char *)offer->out, (int)offer->len, NULL, NULL);
+        }
+        free(text);
+        ReleaseStgMedium(&medium);
+    }
+    RELEASE(data);
+    return hr;
+}
+
+// What a copy or drag would offer: the number of files and the first one's path. Lets tests
+// check the data object without touching the clipboard.
+int32_t grif_win_offered_file(const uint8_t *path, size_t path_len, uint8_t *out, size_t len, uint32_t *count, uint32_t *written) {
+    *count = 0;
+    *written = 0;
+    Offer offer = {out, len, count, written};
+    return with_item(path, path_len, offer_item, &offer);
+}
+
+// ---- Start with Windows ------------------------------------------------------------------
+
+// The per-user key Windows reads at sign-in.
+static const wchar_t RUN_KEY[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+// The running executable's path as UTF-8; returns the bytes written, 0 on failure.
+size_t grif_win_exe_path(uint8_t *out, size_t len) {
+    static const DWORD CAP = 32768;
+    wchar_t *path = calloc(CAP, sizeof *path);
+    if (path == NULL || len > INT_MAX) {
+        free(path);
+        return 0;
+    }
+    DWORD n = GetModuleFileNameW(NULL, path, CAP);
+    int written = n == 0 || n >= CAP ? 0 : WideCharToMultiByte(CP_UTF8, 0, path, (int)n, (char *)out, (int)len, NULL, NULL);
+    free(path);
+    return (size_t)written;
+}
+
+int32_t grif_win_run_exists(const uint8_t *name, size_t len) {
+    wchar_t *value = wide(name, len);
+    bool found = value != NULL && RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, value, RRF_RT_ANY, NULL, NULL, NULL) == ERROR_SUCCESS;
+    free(value);
+    return found;
+}
+
+// Sets the `name` value to `command`. Returns 0 or a Win32 error.
+uint32_t grif_win_run_set(const uint8_t *name, size_t name_len, const uint8_t *command, size_t command_len) {
+    wchar_t *value = wide(name, name_len), *text = wide(command, command_len);
+    LSTATUS status = ERROR_INVALID_PARAMETER;
+    if (value != NULL && text != NULL) {
+        status = RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, value, REG_SZ, text, (DWORD)((wcslen(text) + 1) * sizeof *text));
+    }
+    free(value);
+    free(text);
+    return (uint32_t)status;
+}
+
+// Deletes the `name` value; a missing value is fine. Returns 0 or a Win32 error.
+uint32_t grif_win_run_delete(const uint8_t *name, size_t len) {
+    wchar_t *value = wide(name, len);
+    LSTATUS status = value == NULL ? ERROR_INVALID_PARAMETER : RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, value);
+    free(value);
+    return status == ERROR_FILE_NOT_FOUND ? 0 : (uint32_t)status;
 }

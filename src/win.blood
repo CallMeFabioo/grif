@@ -24,6 +24,18 @@ pub extern service WinSys {
     ) -> u32 = "grif_win_http_get"
     fn http_read(handle: u64, mut out: [u8], mut read: u32) -> u32 = "grif_win_http_read"
     fn http_close(handle: u64) = "grif_win_http_close"
+    fn error_text(code: u32, mut out: [u8]) -> u64 = "grif_win_error_text"
+    fn move_new(from: [u8], to: [u8]) -> u32 = "grif_win_move_new"
+    fn open(path: [u8]) -> u32 = "grif_win_open"
+    fn reveal(path: [u8]) -> u32 = "grif_win_reveal"
+    fn recycle(path: [u8]) -> i32 = "grif_win_recycle"
+    fn copy_file(path: [u8]) -> i32 = "grif_win_copy_file"
+    fn drag_file(path: [u8]) -> i32 = "grif_win_drag_file"
+    fn offered_file(path: [u8], mut out: [u8], mut count: u32, mut written: u32) -> i32 = "grif_win_offered_file"
+    fn exe_path(mut out: [u8]) -> u64 = "grif_win_exe_path"
+    fn run_exists(name: [u8]) -> i32 = "grif_win_run_exists"
+    fn run_set(name: [u8], command: [u8]) -> u32 = "grif_win_run_set"
+    fn run_delete(name: [u8]) -> u32 = "grif_win_run_delete"
 }
 
 /// Monitor containing the point in global physical pixels.

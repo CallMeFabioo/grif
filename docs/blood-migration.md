@@ -19,7 +19,8 @@ app replaces every module.
 | 0c | `settings`, `favorites`, `recent`, `output`, `cli`, `frame`, `version`, `update` (feed/manifest/signature), `demo/paint`, `demo/zoom`, `demo/effects`, `gif_writer`, `encoder` (delta), `edit`, `optimize`, `paths` | Done (73 Blood tests) |
 | 1 | Runtime logic: `pipeline`, `replay`, `clock`, `neuquant` (same palettes and indices as the Rust encoder), `net` | Done, except parallel encoding: Blood uses one encoder task |
 | 2a | Windows base in `native/grif_win.c` and `win`: monitors, DPI, local time, Windows Graphics Capture (`capture`), WinHTTP (`WebGet`), and the `--record-region` command (`cli`, `main`) | Done, verified with live recordings and the signed release feed |
-| 2b | Demo input hooks and effects during capture, tray, hotkeys, selector/indicator windows, clipboard/OLE, file actions, start with Windows | Pending |
+| 2b | File actions (`file_actions`: rename, recycle, copy, drag, open, reveal) and start with Windows (`autostart`) | Done; drag, open and reveal still need a run from the UI |
+| 2c | Demo input hooks and effects during capture, tray, hotkeys, selector/indicator windows | Pending |
 | 3 | UI in `pkg/ui` (native windows, text, controls) replacing Rune | Pending |
 | 4 | Packaging, installer, CI and Windows release flow on Blood; then delete Rust | Pending |
 
