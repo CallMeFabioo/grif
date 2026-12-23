@@ -16,7 +16,7 @@ See [README.md](README.md) for the user workflow and [PLAN.md](PLAN.md) for scop
 | Task | Start with | Where to check the change |
 | --- | --- | --- |
 | Calls to the system | `src/native.blood`, `native/grif_win.c`, `native/grif_mac.m` | [Ports](docs/architecture.md#ports), and a build on each system |
-| Capture | `src/capture.blood`, `native/` | [Architecture](docs/architecture.md), `tests/desktop` |
+| Capture | `src/capture.blood`, `pkg/capture`, `native/` | [Architecture](docs/architecture.md), `tests/desktop` |
 | Selection, DPI and overlays | `src/geometry.blood`, `src/selector.blood`, `src/indicator.blood` | Module tests, `tests/desktop`, and a second monitor by hand |
 | Recording lifecycle | `src/session.blood`, `src/controller.blood`, `src/app.blood` | `src/controller_tests.blood` |
 | Timing, GIF output and cleanup | `src/pipeline.blood`, `src/timeline.blood`, `src/encoder.blood`, `src/output.blood` | `src/pipeline_tests.blood` and `tests/desktop` |

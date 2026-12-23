@@ -164,10 +164,11 @@ priv fn compile_release(root: str, feed: str) needs { std.sys.Fs, std.sys.Proces
     fresh_folder("dist/build")?
     // A copy, so that the checkout never holds a release build's settings.
     let sources = "dist/build/sources"
-    for file in ["package.blood", "package.lock"] { copy_to(file, "$sources/$file")? }
+    for file in ["workspace.blood", "package.blood", "package.lock"] { copy_to(file, "$sources/$file")? }
     copy_tree("native", "$sources/native", "")?
     copy_tree("assets/fonts", "$sources/assets/fonts", "")?
     copy_tree("src", "$sources/src", ".blood")?
+    copy_tree("pkg", "$sources/pkg", ".blood")?
     write_file("$sources/src/build_info.blood", packaged_info(read_file("src/build_info.blood")?, feed)?)?
     let build = "$root\\dist\\build"
     // A database of its own: an old one can produce a broken program without an error.

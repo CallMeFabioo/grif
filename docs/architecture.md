@@ -53,6 +53,7 @@ for publication.
 | [`src/recent.blood`](../src/recent.blood) | Recent GIF paths and history cleanup |
 | [`src/file_actions.blood`](../src/file_actions.blood) | Drag, clipboard, rename and recycling |
 | [`src/capture.blood`](../src/capture.blood) | Live recording: crop, masks, timestamps, and stop handling |
+| [`pkg/capture`](../pkg/capture/src/frames.blood) | A package of its own: what waiting for a frame promises, on every system |
 | [`src/demo.blood`](../src/demo.blood) | Effects from the mouse and keyboard on masked frames, with `src/demo/` |
 | [`src/replay.blood`](../src/replay.blood) | Bounded rolling history of self-contained compressed GIF frames |
 | [`src/pipeline.blood`](../src/pipeline.blood) | Timeline, backpressure, encoder ownership, finalization, and publication |
@@ -92,6 +93,11 @@ ScreenCaptureKit takes the crop in points, and Grif keeps pixels: `native/grif_m
 display's scale. It keeps only the latest frame, stamped with the same clock as Blood's, and leaves
 Grif's own windows out of the capture. macOS lists Grif among the applications to leave out only once it
 has a window.
+
+`grif_capture_next` may come back early without a frame, and may forget that the capture ended.
+`capture.Frames` waits again until the timeout has passed and keeps the ending, so
+`src/capture.blood` sees the same behavior on every system. Its tests run it against a copy of the
+Windows wait, in every short order of events. They do not test the C code itself.
 
 ## Session lifecycle
 
