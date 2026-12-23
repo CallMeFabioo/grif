@@ -142,39 +142,34 @@ priv fn hides_pixels(img: IndexedImage, rgba: [u8]) -> bool {
 }
 
 /// Encodes one frame against the previous one: a delta patch when it changed, else a delay-only
-/// patch; falls back to a full frame when the patch cannot be represented.
+/// patch; falls back to a full frame when the patch cannot be represented. An empty `previous`
+/// is none.
 pub fn delta_frame(
     width: u16,
     height: u16,
     current: [u8],
-    previous: Option<Vec<u8>>,
+    previous: [u8],
     delay_cs: u16,
 ) -> GifFrameData fails { GifError } {
-    if previous is .Some(prev) {
+    if previous.len() == current.len() {
         let stride = width.to_u64()
-        if prev.len() == current.len() {
-            match changed_rect(stride, prev, current) {
-                .None => return delay_only_frame(delay_cs),
-                .Some(rect) => {
-                    let packed = pack_patch(prev, current, stride, rect)
-                    let w = rect.right - rect.left
-                    let h = rect.bottom - rect.top
-                    let indexed = quantize_rgba(packed.view_of(), w.to_u32(), h.to_u32())?
-                    if !hides_pixels(indexed, packed.view_of()) {
-                        average_palette(mut indexed, packed.view_of())
-                        return GifFrameData {
-                            width: w.to_u16(),
-                            height: h.to_u16(),
-                            left: rect.left.to_u16(),
-                            top: rect.top.to_u16(),
-                            delay_cs,
-                            transparent: indexed.transparent,
-                            disposal: 1u8,
-                            palette: move indexed.palette,
-                            indices: move indexed.indices,
-                        }
-                    }
-                }
+        let .Some(rect) = changed_rect(stride, previous, current) else { return delay_only_frame(delay_cs) }
+        let packed = pack_patch(previous, current, stride, rect)
+        let w = rect.right - rect.left
+        let h = rect.bottom - rect.top
+        let indexed = quantize_rgba(packed.view_of(), w.to_u32(), h.to_u32())?
+        if !hides_pixels(indexed, packed.view_of()) {
+            average_palette(mut indexed, packed.view_of())
+            return GifFrameData {
+                width: w.to_u16(),
+                height: h.to_u16(),
+                left: rect.left.to_u16(),
+                top: rect.top.to_u16(),
+                delay_cs,
+                transparent: indexed.transparent,
+                disposal: 1u8,
+                palette: move indexed.palette,
+                indices: move indexed.indices,
             }
         }
     }
@@ -190,7 +185,8 @@ pub fn delta_frame(
 pub struct GifEncoder {
     priv width: u16
     priv height: u16
-    priv previous: Option<Vec<u8>>
+    /// Empty before the first frame.
+    priv previous: Vec<u8>
     priv writer: GifWriter
     pub stats: EncodeStats
 }
@@ -203,7 +199,7 @@ pub fn GifEncoder.new(width: u32, height: u32) -> GifEncoder fails { GifError } 
     GifEncoder {
         width: width.to_u16(),
         height: height.to_u16(),
-        previous: .None,
+        previous: [],
         writer: GifWriter.new(width.to_u16(), height.to_u16()),
         stats: EncodeStats { frames: 0u64, total_cs: 0u64 },
     }
@@ -221,9 +217,9 @@ pub fn GifEncoder.push(mut e: GifEncoder, move frame: RgbaFrame, delay_cs: u16) 
     for i in 0..(frame.data.len() / 4u64) {
         frame.data[i * 4u64 + 3u64] = 255u8
     }
-    let patch = delta_frame(e.width, e.height, frame.data.view_of(), e.previous, delay_cs)?
+    let patch = delta_frame(e.width, e.height, frame.data.view_of(), e.previous.view_of(), delay_cs)?
     e.writer.write_frame(patch)?
-    e.previous = .Some(frame.data)
+    e.previous = move frame.data
     e.stats.frames += 1u64
     e.stats.total_cs += delay_cs.to_u64()
 }
@@ -276,7 +272,7 @@ test "changed rect covers only the changed region" {
 
 test "identical frames produce a delay-only patch" {
     let a = test_frame(4u32, 3u32, [])
-    let patch = delta_frame(4u16, 3u16, a.data.view_of(), .Some(a.data.clone()), 7u16)?
+    let patch = delta_frame(4u16, 3u16, a.data.view_of(), a.data.view_of(), 7u16)?
     assert patch.width == 1u16 && patch.height == 1u16 && patch.delay_cs == 7u16
     assert patch.transparent == .Some(0u8)
 }

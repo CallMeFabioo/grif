@@ -355,10 +355,11 @@ priv fn record_gif(
         }
     }
     begin_recording(timing, started)
-    let queue: std.sync.Channel<Timed<RgbaFrame>> = std.sync.Channel.new<Timed<RgbaFrame>>(cfg.capacity())
+    let workers = cfg.workers(std.tasks.Tasks.width())
+    let queue: std.sync.Channel<Timed<RgbaFrame>> = std.sync.Channel.new<Timed<RgbaFrame>>(cfg.queued(workers))
     let (encoded, pumped) = scope {
         let worker: std.tasks.Task<EncodeStats, RecordError> = fork {
-            encode_queue(queue, fd, cfg.width, cfg.height, written)?
+            encode_queue(queue, fd, cfg.width, cfg.height, workers, written)?
         }
         let pumped: Result<(u64, u64), CaptureError> = try {
             .Ok(pump_gif(handle, target.rect, opts.masks, timing, mut painter, cfg, queue)?)

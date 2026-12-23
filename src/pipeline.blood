@@ -1,4 +1,4 @@
-//! Recording pipeline: timeline -> bounded queue -> encoder task -> temp file -> publish.
+//! Recording pipeline: timeline -> bounded queue -> encoder tasks -> temp file -> publish.
 //!
 //! Independent of the frame source: Windows capture feeds `Pipeline.push`, tests use synthetic
 //! frames. `push` never blocks: when the queue is full the frame is coalesced (reduces FPS,
@@ -22,6 +22,18 @@ pub struct PipelineConfig {
 /// Defaults: a 64 MiB queue of at most 8 frames.
 pub fn PipelineConfig.new(width: u32, height: u32, fps: u32) -> PipelineConfig {
     PipelineConfig { width, height, fps, queue_budget: 64u64 << 20u64, queue_max_frames: 8u64 }
+}
+
+/// Tasks that encode when `width` can run at once. Each one takes a frame of the queue's
+/// capacity, and can hold a scratch copy of the changed rectangle and its compressed patch on top,
+/// which is why there are at most four.
+pub fn PipelineConfig.workers(c: PipelineConfig, width: u64) -> u64 {
+    std.num.clamp<u64>(width / 2u64, 1u64, std.num.min<u64>(c.capacity(), 4u64))
+}
+
+/// Frames that wait in the queue: the capacity less what the other workers hold.
+pub fn PipelineConfig.queued(c: PipelineConfig, workers: u64) -> u64 {
+    std.num.max<u64>(c.capacity() + 1u64 - workers, 1u64)
 }
 
 /// Bytes of one RGBA frame.
@@ -153,46 +165,172 @@ pub fn Pipeline.finish(
     coalesced
 }
 
-/// The encoder task: takes frames until the queue closes and streams the synced GIF to `fd`,
-/// which the caller closes after joining. `written` follows the size of the file so far. On failure it closes the queue so the producer sees
-/// `EncoderStopped`.
+/// A frame on its way to a worker, with the one it is compared to.
+priv linear struct EncodeJob {
+    seq: u64
+    delay_cs: u16
+    current: std.sync.Shared<Vec<u8>>
+    previous: std.sync.Shared<Vec<u8>>
+}
+
+/// A frame's place in the file and its bytes.
+priv struct EncodedFrame {
+    seq: u64
+    delay_cs: u16
+    bytes: Result<Vec<u8>, RecordError>
+}
+
+/// The encoder: takes frames until the queue closes and streams the synced GIF to `fd`, which the
+/// caller closes after joining. `written` follows the size of the file so far. On failure it closes
+/// the queue so the producer sees `EncoderStopped`.
+///
+/// A frame's patch depends only on the frame before it, so `workers` tasks encode them side by
+/// side and this one writes them in order: the file is the same with any number of workers.
 pub fn encode_queue(
     queue: std.sync.Channel<Timed<RgbaFrame>>,
     fd: std.os.Fd,
     width: u32,
     height: u32,
+    workers: u64,
     written: std.sync.Atomic<u64>,
-) -> EncodeStats needs { std.sys.Fs } fails { RecordError } {
-    encode_into(queue, fd, width, height, written) catch {
-        e => {
-            queue.close()
-            fail e
+) -> EncodeStats needs { std.sys.Fs, std.tasks.Tasks } fails { RecordError } {
+    if width == 0u32 || height == 0u32 || width > 65535u32 || height > 65535u32 {
+        queue.close()
+        fail RecordError.InvalidSize
+    }
+    let (w, h) = (width.to_u16(), height.to_u16())
+    let jobs = std.sync.Channel.new<EncodeJob>(1u64)
+    let results = std.sync.Channel.unbounded<EncodedFrame>()
+    let out = FrameFile { writer: GifWriter.new(w, h), waiting: [], next: 0u64, stats: EncodeStats { frames: 0u64, total_cs: 0u64 } }
+    let failure: Option<RecordError> = scope {
+        let feeder = fork {
+            feed_workers(queue, jobs, results, w, h)
+            jobs.close()
         }
+        let pool = fork {
+            let seats: Vec<u64> = Vec.filled(workers, 0u64)
+            std.tasks.par_for(seats.view_of(), |_| encode_jobs(jobs, results, w, h))
+            results.close()
+        }
+        let failure = try {
+            loop {
+                let next: Option<EncodedFrame> = try { .Some(results.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+                let .Some(frame) = move next else { break }
+                out.take(move frame, fd, written)?
+            }
+            .None
+        } catch { e => {
+            // Nobody sends to a closed channel, so every task comes to its end.
+            queue.close()
+            jobs.close()
+            .Some(e)
+        } }
+        std.tasks.Task.join_ok(move feeder)
+        std.tasks.Task.join_ok(move pool)
+        failure
+    }
+    std.sync.Channel.close_drain(move jobs, |move job| job.release())
+    results.release()
+    if failure is .Some(e) { fail e }
+    let tail = out.writer.finish()
+    std.sys.Fs.write_all(fd, tail.view_of()) catch { std.sys.IoError { .. } => fail RecordError.Write }
+    std.sys.Fs.sync(fd, std.os.SyncMode.Stable) catch { std.sys.IoError { .. } => fail RecordError.Write }
+    out.stats
+}
+
+priv fn EncodeJob.release(move job: EncodeJob) {
+    let EncodeJob { current, previous, .. } = move job
+    std.sync.Shared.release(move current)
+    std.sync.Shared.release(move previous)
+}
+
+/// Numbers the frames and hands each one out with the one before it.
+priv fn feed_workers(
+    queue: std.sync.Channel<Timed<RgbaFrame>>,
+    jobs: std.sync.Channel<EncodeJob>,
+    results: std.sync.Channel<EncodedFrame>,
+    width: u16,
+    height: u16,
+) {
+    let seq = 0u64
+    let empty: Vec<u8> = []
+    let previous = std.sync.Shared.new(move empty)
+    loop {
+        let next: Option<Timed<RgbaFrame>> = try { .Some(queue.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+        let .Some(item) = move next else { break }
+        let Timed { frame, delay_cs, .. } = move item
+        if frame.width != width.to_u32() || frame.height != height.to_u32()
+            || frame.data.len() != width.to_u64() * height.to_u64() * 4u64 {
+            // It has a place too, so the frames before it are written first.
+            let _ = results.send(EncodedFrame { seq, delay_cs, bytes: .Err(RecordError.Encode) })
+            break
+        }
+        // The desktop is opaque: only the encoder may introduce transparency.
+        for i in 0..(frame.data.len() / 4u64) { frame.data[i * 4u64 + 3u64] = 255u8 }
+        let current = std.sync.Shared.new(move frame.data)
+        let job = EncodeJob { seq, delay_cs, current: current.share(), previous: move previous }
+        previous = move current
+        seq += 1u64
+        match jobs.send(move job) {
+            .Ok(_) => {}
+            // The writer failed and closed it.
+            .Err(.Closed { item } | .Full { item }) => {
+                item.release()
+                break
+            }
+        }
+    }
+    std.sync.Shared.release(move previous)
+}
+
+/// Quantizes and compresses frames until there are no more.
+priv fn encode_jobs(jobs: std.sync.Channel<EncodeJob>, results: std.sync.Channel<EncodedFrame>, width: u16, height: u16) {
+    loop {
+        let next: Option<EncodeJob> = try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+        let .Some(job) = move next else { return }
+        let bytes = job.current.with(|current| job.previous.with(|previous| encode_delta(width, height, current, previous, job.delay_cs)))
+        let (seq, delay_cs) = (job.seq, job.delay_cs)
+        job.release()
+        let _ = results.send(EncodedFrame { seq, delay_cs, bytes: move bytes })
     }
 }
 
-priv fn encode_into(
-    queue: std.sync.Channel<Timed<RgbaFrame>>,
-    fd: std.os.Fd,
-    width: u32,
-    height: u32,
-    written: std.sync.Atomic<u64>,
-) -> EncodeStats needs { std.sys.Fs } fails { RecordError } {
-    let enc = GifEncoder.new(width, height) catch { _ => fail RecordError.InvalidSize }
+/// One frame as it goes to the file; an empty `previous` is none.
+priv fn encode_delta(width: u16, height: u16, current: Vec<u8>, previous: Vec<u8>, delay_cs: u16) -> Result<Vec<u8>, RecordError> {
+    try {
+        let patch = delta_frame(width, height, current.view_of(), previous.view_of(), delay_cs)?
+        .Ok(encode_gif_frame(patch)?)
+    } catch { e => {
+        let _: GifError = e
+        .Err(RecordError.Encode)
+    } }
+}
+
+/// The file, and the frames that finished before their turn.
+priv struct FrameFile {
+    writer: GifWriter
+    waiting: Vec<EncodedFrame>
+    next: u64
+    stats: EncodeStats
+}
+
+/// Writes `frame` and those that waited for it, or keeps it until its turn.
+priv fn FrameFile.take(mut f: FrameFile, move frame: EncodedFrame, fd: std.os.Fd, written: std.sync.Atomic<u64>) -> () needs { std.sys.Fs } fails { RecordError } {
+    f.waiting.push(move frame)
     loop {
-        let next: Option<Timed<RgbaFrame>> = try { .Some(queue.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
-        let .Some(item) = next else { break }
-        let delay = item.delay_cs
-        enc.push(move item.frame, delay) catch { _ => fail RecordError.Encode }
-        let chunk = enc.take_written()
+        let at = 0u64
+        while at < f.waiting.len() && f.waiting[at].seq != f.next { at += 1u64 }
+        if at == f.waiting.len() { return }
+        let EncodedFrame { delay_cs, bytes, .. } = f.waiting.swap_remove(at) ?? return
+        let encoded = bytes?
+        f.writer.write_encoded(encoded.view_of(), delay_cs) catch { _ => fail RecordError.Encode }
+        let chunk = f.writer.take_written()
         std.sys.Fs.write_all(fd, chunk.view_of()) catch { std.sys.IoError { .. } => fail RecordError.Write }
         let _ = written.fetch_add(chunk.len(), std.sync.Ordering.Relaxed)
+        f.next += 1u64
+        f.stats.frames += 1u64
+        f.stats.total_cs += delay_cs.to_u64()
     }
-    let stats = enc.stats
-    let tail = enc.finish()
-    std.sys.Fs.write_all(fd, tail.view_of()) catch { std.sys.IoError { .. } => fail RecordError.Write }
-    std.sys.Fs.sync(fd, std.os.SyncMode.Stable) catch { std.sys.IoError { .. } => fail RecordError.Write }
-    stats
 }
 
 /// Records already-captured frames (`(frame, t_us)`) through the full pipeline and publishes
@@ -209,13 +347,14 @@ pub fn record_frames(
         fail RecordError.InvalidSize
     }
     let (temp, fd) = TempGif.create(dir, unique) catch { std.sys.IoError { .. } => fail RecordError.Create }
-    let queue: std.sync.Channel<Timed<RgbaFrame>> = std.sync.Channel.new<Timed<RgbaFrame>>(cfg.capacity())
+    let workers = cfg.workers(std.tasks.Tasks.width())
+    let queue: std.sync.Channel<Timed<RgbaFrame>> = std.sync.Channel.new<Timed<RgbaFrame>>(cfg.queued(workers))
     defer std.sync.Channel.release(move queue)
     let p = Pipeline.new(cfg)
     let written = std.sync.Atomic.new<u64>(0u64)
     let (encoded, produced): (Result<EncodeStats, RecordError>, Result<u64, RecordError>) = scope {
         let worker: std.tasks.Task<EncodeStats, RecordError> = fork {
-            encode_queue(queue, fd, cfg.width, cfg.height, written)?
+            encode_queue(queue, fd, cfg.width, cfg.height, workers, written)?
         }
         let produced: Result<u64, RecordError> = try {
             for i in 0..frames.len() {
@@ -340,7 +479,7 @@ test "a saturated queue never blocks the producer and preserves duration" {
         let written = std.sync.Atomic.new<u64>(0u64)
         let encoded: Result<EncodeStats, RecordError> = scope {
             let worker: std.tasks.Task<EncodeStats, RecordError> = fork {
-                encode_queue(queue, fd, cfg.width, cfg.height, written)?
+                encode_queue(queue, fd, cfg.width, cfg.height, 1u64, written)?
             }
             let finished: Result<u64, RecordError> = try { .Ok(p.finish(queue, 40_000_000u64)?) } catch { e => .Err(e) }
             let encoded = std.tasks.Task.join(move worker)
@@ -368,4 +507,84 @@ test "a stopped encoder surfaces on the next push" {
         false
     } catch { e => e == RecordError.EncoderStopped }
     assert stopped
+}
+
+/// Shapes of very different cost, with an exact repeat, so that workers finish out of order.
+priv fn mixed_frames() -> Vec<RgbaFrame> {
+    let frames: Vec<RgbaFrame> = []
+    for n in 0u64..12u64 {
+        let data: Vec<u8> = Vec.with_capacity_u8(96u64 * 64u64 * 4u64)
+        // Every third frame is noise all over; the others move a small square.
+        for i in 0u64..(96u64 * 64u64) {
+            let (x, y) = (i % 96u64, i / 96u64)
+            let v = if n % 3u64 == 0u64 { (i * 7919u64 + n * 104729u64) % 251u64 } else if x / 8u64 == n && y < 8u64 { 220u64 } else { 40u64 }
+            data.push(v.to_u8())
+            data.push((v * 3u64 % 256u64).to_u8())
+            data.push((255u64 - v).to_u8())
+            data.push(0u8)
+        }
+        frames.push(RgbaFrame { width: 96u32, height: 64u32, data })
+    }
+    frames[8u64] = frames[7u64].clone()
+    frames
+}
+
+/// Encodes `frames` with `workers`; the statistics and the file.
+priv fn encode_with(frames: [RgbaFrame], workers: u64) -> (Result<EncodeStats, RecordError>, Vec<u8>) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, WinSys } fails { std.sys.IoError } {
+    let d = std.r#test.TempDir.with_prefix("grif-workers")?
+    defer d.close_quiet()
+    let (temp, fd) = TempGif.create(d.path(), workers)?
+    let queue = std.sync.Channel.new<Timed<RgbaFrame>>(2u64)
+    let written = std.sync.Atomic.new<u64>(0u64)
+    let encoded = scope {
+        let task: std.tasks.Task<EncodeStats, RecordError> = fork { encode_queue(queue, fd, 96u32, 64u32, workers, written)? }
+        for i in 0..frames.len() {
+            if queue.send(Timed { frame: frames[i].clone(), delay_cs: (5u64 + i).to_u16(), start_cs: 0u64 }) is .Err(_) { break }
+        }
+        queue.close()
+        std.tasks.Task.join(move task)
+    }
+    queue.release()
+    std.sys.Fs.close(move fd)?
+    let data = std.sys.Fs.read(temp.path())?
+    temp.abandon()
+    (encoded, data)
+}
+
+test "several workers write the same bytes as one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+        let frames = mixed_frames()
+        let (stats, one) = encode_with(frames, 1u64)?
+        assert stats == Result<EncodeStats, RecordError>.Ok(EncodeStats { frames: 12u64, total_cs: 126u64 })
+        let delays: Vec<u16> = []
+        for i in 0u64..12u64 { delays.push((5u64 + i).to_u16()) }
+        assert one == encode_frames(frames, delays.view_of(), 96u32, 64u32)?
+        for workers in [2u64, 4u64] {
+            let (again, bytes) = encode_with(frames, workers)?
+            assert again == stats
+            assert bytes == one
+        }
+    }
+}
+
+test "a bad frame fails with several workers after the ones before it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+        let frames = mixed_frames()
+        let (_, whole) = encode_with(frames, 1u64)?
+        frames[6u64] = pipe_frame(1u8)
+        let (failed, bytes) = encode_with(frames, 4u64)?
+        assert failed == Result<EncodeStats, RecordError>.Err(RecordError.Encode)
+        // What was written is the start of the good file.
+        assert bytes.len() > 1000u64 && bytes.view_of() == whole.view_of()[0u64..bytes.len()]
+    }
+}
+
+test "workers take their frames from the queue" {
+    let cfg = PipelineConfig.new(1920u32, 1200u32, 15u32)
+    assert cfg.capacity() == 7u64
+    assert cfg.workers(24u64) == 4u64 && cfg.queued(4u64) == 4u64
+    assert cfg.workers(4u64) == 2u64 && cfg.queued(2u64) == 6u64
+    assert cfg.workers(1u64) == 1u64 && cfg.queued(1u64) == 7u64
+    let large = PipelineConfig.new(7680u32, 4320u32, 15u32)
+    assert large.workers(24u64) == 1u64 && large.queued(1u64) == 1u64
 }
