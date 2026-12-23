@@ -78,7 +78,7 @@ all of them as `Native`.
 | `CaptureSys` | Frames of one display's crop | Yes |
 | `FileSys` | Rename without replacing, open, reveal, recycle, copy and drag | Yes |
 | `HostSys` | Local time, environment, log, error texts, single instance, launching a program | Yes, but launching a program: refuses |
-| `InputSys` | Presses and wheel turns, for the demo effects | No: refuses to start |
+| `InputSys` | Presses and wheel turns, for the demo effects | Yes |
 | `OverlaySys` | The selector and the recording controls | Yes |
 | `ShellSys` | Tray icon, menu, notices and global shortcuts | Yes, in the menu bar |
 | `WindowSys` | Theme, icon, fonts, focus, folder dialog and key recorder for ordinary windows | Yes |

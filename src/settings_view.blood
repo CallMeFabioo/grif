@@ -342,6 +342,7 @@ priv fn demo_row(mut v: ui.View<UiMsg>, k: Skin, key: str, title: str, descripti
 
 priv fn demo_tab(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
     let d = f.settings.demo
+    let chords = if on_mac() { "Show only Command+C, Command+V and Command+Z" } else { "Show only Ctrl+C, Ctrl+V and Ctrl+Z in the active region" }
     section(mut v, k, "effects", "Demo effects") { mut v =>
         demo_row(mut v, k, "halo", "Cursor highlight", "Follow the pointer with a soft halo", d.cursor_highlight, .Halo)
         separator(mut v, k, "sep1")
@@ -349,7 +350,7 @@ priv fn demo_tab(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
         separator(mut v, k, "sep2")
         demo_row(mut v, k, "scroll", "Scroll direction", "Show an arrow when you scroll inside the region", d.scroll, .Scroll)
         separator(mut v, k, "sep3")
-        demo_row(mut v, k, "chords", "Shortcut badges", "Show only Ctrl+C, Ctrl+V and Ctrl+Z in the active region", d.shortcuts, .Chords)
+        demo_row(mut v, k, "chords", "Shortcut badges", chords, d.shortcuts, .Chords)
         separator(mut v, k, "sep4")
         demo_row(mut v, k, "zoom", "Zoom on click", "Zoom in briefly around the click, then return to full view", d.zoom, .Zoom)
     }

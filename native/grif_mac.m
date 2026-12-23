@@ -1,5 +1,5 @@
-// The macOS side of the ports in `src/native.blood`. Demo effects and updates are not there yet:
-// their functions refuse, with a reason.
+// The macOS side of the ports in `src/native.blood`. Updates are not there yet: their functions
+// refuse, with a reason.
 //
 // Desktop coordinates are pixels. macOS places displays in points, so with different scales their
 // pixels have no common plane: Grif spreads the origins by the largest scale, and then no two
@@ -76,24 +76,52 @@ int32_t grif_monitor_geometry(int64_t monitor, int32_t *out, size_t len) {
     return 1;
 }
 
-// Fills `[x, y]` in desktop pixels; 0 when macOS does not tell.
-int32_t grif_cursor(int32_t *out, size_t len) {
-    CGEventRef event = CGEventCreate(NULL);
-    if (event == NULL) return 0;
-    CGPoint p = CGEventGetLocation(event);
-    CFRelease(event);
+// A place in macOS's points as `[x, y]` in desktop pixels; false when no display has it.
+static bool desktop_place(CGPoint p, int32_t out[2]) {
     CGDirectDisplayID id;
     uint32_t n = 0;
     Geometry g;
-    if (len < 2 || CGGetDisplaysWithPoint(p, 1, &id, &n) != kCGErrorSuccess || n == 0 || !display_geometry(id, &g)) return 0;
+    if (CGGetDisplaysWithPoint(p, 1, &id, &n) != kCGErrorSuccess || n == 0 || !display_geometry(id, &g)) return false;
     CGPoint origin = CGDisplayBounds(id).origin;
     out[0] = g.x + (int32_t)floor((p.x - origin.x) * g.scale);
     out[1] = g.y + (int32_t)floor((p.y - origin.y) * g.scale);
-    return 1;
+    return true;
+}
+
+static bool pointer_place(CGPoint *out) {
+    CGEventRef event = CGEventCreate(NULL);
+    if (event == NULL) return false;
+    *out = CGEventGetLocation(event);
+    CFRelease(event);
+    return true;
+}
+
+// Fills `[x, y]` in desktop pixels; 0 when macOS does not tell.
+int32_t grif_cursor(int32_t *out, size_t len) {
+    CGPoint p;
+    return len >= 2 && pointer_place(&p) && desktop_place(p, out);
+}
+
+// The process with the topmost window at a place in points, and that window's frame; 0 when there
+// is none. Skips Grif, the desktop, the Dock and the menu bar.
+static pid_t window_under(CGPoint at, CGRect *frame) {
+    // Front to back.
+    NSArray<NSDictionary *> *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary *window in windows) {
+        NSInteger layer = [window[(__bridge NSString *)kCGWindowLayer] integerValue];
+        pid_t owner = [window[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+        if (owner != getpid() && layer >= 0 && layer < kCGDockWindowLevel && [window[(__bridge NSString *)kCGWindowAlpha] doubleValue] > 0 &&
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds], frame) &&
+            CGRectContainsPoint(*frame, at)) {
+            return owner;
+        }
+    }
+    return 0;
 }
 
 // Fills `[left, top, right, bottom]` of the topmost window at a desktop point, in the pixels of the
-// display under it; 0 when there is none. Skips Grif, the desktop, the Dock and the menu bar.
+// display under it; 0 when there is none.
 int32_t grif_window_at(int32_t x, int32_t y, int32_t *out, size_t len) {
     @autoreleasepool {
         CGDirectDisplayID id = (CGDirectDisplayID)grif_monitor_at(x, y);
@@ -101,25 +129,13 @@ int32_t grif_window_at(int32_t x, int32_t y, int32_t *out, size_t len) {
         if (len < 4 || id == 0 || !display_geometry(id, &g)) return 0;
         CGPoint origin = CGDisplayBounds(id).origin;
         CGPoint at = CGPointMake(origin.x + (x - g.x + 0.5) / g.scale, origin.y + (y - g.y + 0.5) / g.scale);
-        // Front to back.
-        NSArray<NSDictionary *> *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
-            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-        for (NSDictionary *window in windows) {
-            NSInteger layer = [window[(__bridge NSString *)kCGWindowLayer] integerValue];
-            CGRect frame;
-            if ([window[(__bridge NSString *)kCGWindowOwnerPID] intValue] == getpid() || layer < 0 || layer >= kCGDockWindowLevel ||
-                [window[(__bridge NSString *)kCGWindowAlpha] doubleValue] <= 0 ||
-                !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds], &frame) ||
-                !CGRectContainsPoint(frame, at)) {
-                continue;
-            }
-            out[0] = g.x + (int32_t)lround((frame.origin.x - origin.x) * g.scale);
-            out[1] = g.y + (int32_t)lround((frame.origin.y - origin.y) * g.scale);
-            out[2] = g.x + (int32_t)lround((CGRectGetMaxX(frame) - origin.x) * g.scale);
-            out[3] = g.y + (int32_t)lround((CGRectGetMaxY(frame) - origin.y) * g.scale);
-            return 1;
-        }
-        return 0;
+        CGRect frame;
+        if (window_under(at, &frame) == 0) return 0;
+        out[0] = g.x + (int32_t)lround((frame.origin.x - origin.x) * g.scale);
+        out[1] = g.y + (int32_t)lround((frame.origin.y - origin.y) * g.scale);
+        out[2] = g.x + (int32_t)lround((CGRectGetMaxX(frame) - origin.x) * g.scale);
+        out[3] = g.y + (int32_t)lround((CGRectGetMaxY(frame) - origin.y) * g.scale);
+        return 1;
     }
 }
 
@@ -385,18 +401,6 @@ int64_t grif_env(const uint8_t *name, size_t name_len, uint8_t *out, size_t len)
 void grif_log(const uint8_t *text, size_t len) {
     if (len < INT_MAX) fprintf(stderr, "%.*s\n", (int)len, (const char *)text);
 }
-
-// Demo effects have no macOS observer yet: refuse, so that they never start without observing.
-uint32_t grif_input_start(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t flags, uint64_t *out) {
-    (void)x, (void)y, (void)w, (void)h, (void)flags;
-    *out = 0;
-    return ENOTSUP;
-}
-int32_t grif_input_next(uint64_t handle, int32_t *out, size_t len) {
-    (void)handle, (void)out, (void)len;
-    return 0;
-}
-void grif_input_stop(uint64_t handle) { (void)handle; }
 
 // ---- Menu bar icon and shortcuts ---------------------------------------------------------
 
@@ -1670,6 +1674,166 @@ int32_t grif_offered_file(const uint8_t *path, size_t path_len, uint8_t *out, si
         if (found.count != 0) *written = (uint32_t)put_text(found[0].path.precomposedStringWithCanonicalMapping, out, len);
         [board releaseGlobally];
         return 0;
+    }
+}
+
+// ---- Input for the demo effects ----------------------------------------------------------
+
+// Observes a recording, never changes input. Only presses, wheel turns and Command+C, V or Z with
+// the pointer inside the area are kept. Presses and turns come from AppKit, which reports those
+// meant for other apps, so never the ones on Grif's own controls.
+
+enum { WATCH_CLICKS = 1, WATCH_WHEEL = 2, WATCH_SHORTCUTS = 4 };
+enum { INPUT_LEFT = 1, INPUT_RIGHT = 2, INPUT_WHEEL_V = 3, INPUT_WHEEL_H = 4, INPUT_SHORTCUT = 5 };
+enum { INPUT_QUEUE = 16, INPUT_DATA = 4, SHORTCUT_POLL_MS = 15, LETTERS = 3 };
+
+@interface GrifInput : NSObject {
+  @public
+    int32_t x, y, w, h;
+    id monitor;
+    dispatch_queue_t poll;
+    dispatch_source_t timer;
+    // The keys of "C", "V" and "Z" in the keyboard's layout.
+    CGKeyCode letters[LETTERS];
+    int32_t previous;
+    os_unfair_lock lock;
+    // Kind, x and y in the area, then a wheel delta or the letter.
+    int32_t queue[INPUT_QUEUE][INPUT_DATA];
+    size_t head, queued;
+}
+@end
+@implementation GrifInput
+@end
+
+static void input_push(GrifInput *i, int32_t kind, CGPoint point, int32_t value) {
+    int32_t at[2];
+    if (!desktop_place(point, at) || at[0] < i->x || at[1] < i->y || at[0] >= i->x + i->w || at[1] >= i->y + i->h) return;
+    os_unfair_lock_lock(&i->lock);
+    int32_t *last = i->queued == 0 ? NULL : i->queue[(i->head + i->queued - 1) % INPUT_QUEUE];
+    // A trackpad turns many times for each frame, and only the latest one is drawn.
+    bool again = last != NULL && last[0] == kind && (kind == INPUT_WHEEL_V || kind == INPUT_WHEEL_H);
+    int32_t *slot = again ? last : i->queued < INPUT_QUEUE ? i->queue[(i->head + i->queued++) % INPUT_QUEUE] : NULL;
+    if (slot != NULL) memcpy(slot, (int32_t[INPUT_DATA]){kind, at[0] - i->x, at[1] - i->y, value}, sizeof i->queue[0]);
+    os_unfair_lock_unlock(&i->lock);
+}
+
+static void input_mouse(GrifInput *i, NSEvent *event) {
+    CGEventRef raw = event.CGEvent;
+    if (i == nil || raw == NULL) return;
+    CGPoint at = CGEventGetLocation(raw);
+    if (event.type != NSEventTypeScrollWheel) {
+        bool right = event.type == NSEventTypeRightMouseDown || (event.modifierFlags & NSEventModifierFlagControl) != 0;
+        input_push(i, right ? INPUT_RIGHT : INPUT_LEFT, at, 0);
+        return;
+    }
+    // After the fingers left the trackpad nobody is scrolling, although the page still moves.
+    if (event.momentumPhase != NSEventPhaseNone) return;
+    double across = event.scrollingDeltaX, down = event.scrollingDeltaY;
+    if (across == 0 && down == 0) return;
+    // As on Windows: positive is up and right. macOS tells where the page goes, which is the opposite.
+    if (fabs(across) > fabs(down)) input_push(i, INPUT_WHEEL_H, at, across < 0 ? 1 : -1);
+    else input_push(i, INPUT_WHEEL_V, at, down > 0 ? 1 : -1);
+}
+
+// The letter of the shortcut being held, 0 for none, or -1 when the window under the pointer is not
+// the active app's. Without Command alone no letter is ever asked for.
+static int32_t input_shortcut(const GrifInput *i, CGPoint *at) {
+    const CGEventSourceStateID session = kCGEventSourceStateCombinedSessionState;
+    CGEventFlags keys = kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
+    if ((CGEventSourceFlagsState(session) & keys) != kCGEventFlagMaskCommand) return 0;
+    int32_t found = 0;
+    for (size_t k = 0; k < LETTERS; k++) {
+        if (!CGEventSourceKeyState(session, i->letters[k])) continue;
+        if (found != 0) return 0;
+        found = "CVZ"[k];
+    }
+    CGRect frame;
+    if (found == 0) return 0;
+    if (!pointer_place(at)) return -1;
+    pid_t under = window_under(*at, &frame);
+    return under != 0 && under == NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier ? found : -1;
+}
+
+// Finds the shortcut letters. Keyboard layouts belong to the main thread.
+static void find_letters(CGKeyCode *letters) {
+    static const CGKeyCode USUAL[LETTERS] = {kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_Z};
+    memcpy(letters, USUAL, sizeof USUAL);
+    for (CGKeyCode key = 0; key < 128; key++) {
+        CGEventRef raw = CGEventCreateKeyboardEvent(NULL, key, true);
+        if (raw == NULL) return;
+        NSEvent *press = [NSEvent eventWithCGEvent:raw];
+        // Modifier keys make another kind of event, which raises an exception when asked for text.
+        NSString *typed = press.type == NSEventTypeKeyDown ? [press charactersByApplyingModifiers:NSEventModifierFlagCommand] : nil;
+        CFRelease(raw);
+        for (size_t k = 0; k < LETTERS; k++) if (typed.length == 1 && [typed characterAtIndex:0] == "cvz"[k]) letters[k] = key;
+    }
+}
+
+// Observes the desktop area `x, y, w, h` for the WATCH_* flags. Returns 0 or an errno.
+uint32_t grif_input_start(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t flags, uint64_t *out) {
+    @autoreleasepool {
+        *out = 0;
+        GrifInput *i = [GrifInput new];
+        i->x = x;
+        i->y = y;
+        i->w = w;
+        i->h = h;
+        i->lock = OS_UNFAIR_LOCK_INIT;
+        NSEventMask mask = ((flags & WATCH_CLICKS) != 0 ? NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown : 0) |
+                           ((flags & WATCH_WHEEL) != 0 ? NSEventMaskScrollWheel : 0);
+        bool shortcuts = (flags & WATCH_SHORTCUTS) != 0;
+        __weak GrifInput *seen = i;
+        bool ran = on_main(^{
+            if (mask != 0) i->monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:mask handler:^(NSEvent *event) { input_mouse(seen, event); }];
+            if (shortcuts) find_letters(i->letters);
+        });
+        if (!ran) return ETIMEDOUT;
+        if (mask != 0 && i->monitor == nil) return EIO;
+        if (shortcuts) {
+            // Starts unknown, so a shortcut already held is not shown.
+            i->previous = -1;
+            i->poll = dispatch_queue_create("grif.shortcuts", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+            i->timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, i->poll);
+            dispatch_source_set_timer(i->timer, DISPATCH_TIME_NOW, SHORTCUT_POLL_MS * NSEC_PER_MSEC, 2 * NSEC_PER_MSEC);
+            dispatch_source_set_event_handler(i->timer, ^{
+                @autoreleasepool {
+                    GrifInput *now = seen;
+                    CGPoint at = CGPointZero;
+                    if (now == nil) return;
+                    int32_t key = input_shortcut(now, &at);
+                    if (key > 0 && now->previous >= 0 && key != now->previous) input_push(now, INPUT_SHORTCUT, at, key);
+                    now->previous = key;
+                }
+            });
+            dispatch_activate(i->timer);
+        }
+        *out = (uint64_t)(uintptr_t)CFBridgingRetain(i);
+        return 0;
+    }
+}
+
+// Takes the oldest event as `[kind, x, y, value]`; 0 when there is none. Never waits.
+int32_t grif_input_next(uint64_t handle, int32_t *out, size_t len) {
+    GrifInput *i = (__bridge GrifInput *)(void *)(uintptr_t)handle;
+    if (i == nil || len < INPUT_DATA) return 0;
+    os_unfair_lock_lock(&i->lock);
+    bool any = i->queued > 0;
+    if (any) {
+        memcpy(out, i->queue[i->head], sizeof i->queue[0]);
+        i->head = (i->head + 1) % INPUT_QUEUE;
+        i->queued--;
+    }
+    os_unfair_lock_unlock(&i->lock);
+    return any;
+}
+
+void grif_input_stop(uint64_t handle) {
+    if (handle == 0) return;
+    @autoreleasepool {
+        GrifInput *i = CFBridgingRelease((void *)(uintptr_t)handle);
+        if (i->timer != nil) dispatch_source_cancel(i->timer);
+        id monitor = i->monitor;
+        if (monitor != nil) later_on_main(^{ [NSEvent removeMonitor:monitor]; });
     }
 }
 

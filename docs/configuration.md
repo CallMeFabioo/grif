@@ -84,8 +84,8 @@ Esc cancels selection, countdown or recording, including during a pause. The tra
 offers **Discard recording** if Esc is unavailable.
 
 The **Demo** tab enables visual effects on the saved pixels. Mouse events are limited to
-the selected area. Shortcut badges sample only Ctrl+C, Ctrl+V and Ctrl+Z while the pointer lies
-inside both the selection and the foreground window. Very brief chords can be missed. The
+the selected area. Shortcut badges sample only Ctrl+C, Ctrl+V and Ctrl+Z (Command on macOS) while the
+pointer lies inside both the selection and the foreground window. Very brief chords can be missed. The
 observer shuts down while paused. No text or input history is saved separately.
 
 ### Replay
