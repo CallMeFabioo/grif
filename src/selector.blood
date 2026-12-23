@@ -489,6 +489,8 @@ priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { WinSys } 
                 for (button, label, active) in items {
                     let w = text_width(label, TextStyle.Title, scale) + points(20i32, scale)
                     let rect = PxRect.new(x, y, w, points(30i32, scale))
+                    // Record is the way on, not a switch.
+                    d.button(rect, label, active && button != SelectorButton.Record)
                     d.fill(rect, points(6i32, scale), if active { SELECTOR_ACCENT } else { faded(WHITE, 12u32) })
                     if s.hover == .Some(button) { d.fill(rect, points(6i32, scale), faded(WHITE, 16u32)) }
                     d.text(rect, label, TextStyle.Title, scale, WHITE, true)

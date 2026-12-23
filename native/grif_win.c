@@ -13,6 +13,7 @@
 #include <imm.h>
 #include <math.h>
 #include <ole2.h>
+#include <oleacc.h>
 #include <roapi.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
@@ -826,13 +827,14 @@ typedef struct {
 typedef struct TrayShell TrayShell;
 
 // One line of a drawing, in pixels of its window. Colors are straight 0xAARRGGBB.
-enum { SHAPE_FILL = 0, SHAPE_REPLACE = 1, SHAPE_BORDER = 2, SHAPE_TEXT = 3 };
+enum { SHAPE_FILL = 0, SHAPE_REPLACE = 1, SHAPE_BORDER = 2, SHAPE_TEXT = 3, SHAPE_BUTTON = 4 };
 typedef struct {
     int64_t kind, x, y, w, h;
     int64_t color;
     // Corner radius, border width or font height.
     int64_t size;
-    // Text only: weight, 1 to center it, and its place in the text block.
+    // Text only: weight, 1 to center it, and its place in the text block. A button is not painted:
+    // its text is its name for screen readers and its weight 1 while it is switched on.
     int64_t weight, centered, text, text_len;
 } Shape;
 enum { SHAPE_WORDS = 11, SHAPES_MAX = 256, OVERLAY_SIDE_MAX = 16384 };
@@ -1118,6 +1120,283 @@ static bool same_shape(const Shape *a, const uint8_t *a_text, const Shape *b, co
            (a->text_len == 0 || memcmp(a_text + a->text, b_text + b->text, (size_t)a->text_len) == 0);
 }
 
+// Overlays paint their own buttons, so screen readers get them from here: each line of text and
+// each button of the current drawing is a child, numbered from 1. Calls arrive on the shell's
+// thread, which owns the windows and their drawings.
+typedef struct {
+    IAccessible base;
+    volatile LONG refs;
+    HWND window;
+} OverlayAccess;
+
+static Overlay *access_overlay(IAccessible *self) {
+    HWND window = ((OverlayAccess *)self)->window;
+    Overlay *o = IsWindow(window) ? (Overlay *)GetWindowLongPtrW(window, GWLP_USERDATA) : NULL;
+    return o != NULL && o->window == window ? o : NULL;
+}
+
+static bool access_item(const Overlay *o, const Shape *s) {
+    if (s->kind == SHAPE_BUTTON) return true;
+    if (s->kind != SHAPE_TEXT) return false;
+    // The caption on a button is not a line of its own.
+    for (size_t i = 0; i < o->shape_count; i++) {
+        const Shape *b = &o->shapes[i];
+        if (b->kind == SHAPE_BUTTON && b->x == s->x && b->y == s->y && b->w == s->w && b->h == s->h) return false;
+    }
+    return true;
+}
+
+static LONG access_count(const Overlay *o) {
+    LONG n = 0;
+    for (size_t i = 0; i < o->shape_count; i++) n += access_item(o, &o->shapes[i]);
+    return n;
+}
+
+// The child `id` stands for; NULL with S_OK in `hr` is the window itself.
+static const Shape *access_child(IAccessible *self, VARIANT id, Overlay **overlay, HRESULT *hr) {
+    Overlay *o = *overlay = access_overlay(self);
+    *hr = o == NULL ? CO_E_OBJNOTCONNECTED : id.vt != VT_I4 || id.lVal < 0 ? E_INVALIDARG : S_OK;
+    if (FAILED(*hr) || id.lVal == CHILDID_SELF) return NULL;
+    LONG n = 0;
+    for (size_t i = 0; i < o->shape_count; i++) {
+        if (access_item(o, &o->shapes[i]) && ++n == id.lVal) return &o->shapes[i];
+    }
+    *hr = E_INVALIDARG;
+    return NULL;
+}
+
+static HRESULT STDMETHODCALLTYPE access_query(IAccessible *self, REFIID id, void **out) {
+    if (out == NULL) return E_POINTER;
+    *out = NULL;
+    if (!IsEqualIID(id, &IID_IUnknown) && !IsEqualIID(id, &IID_IDispatch) && !IsEqualIID(id, &IID_IAccessible)) return E_NOINTERFACE;
+    InterlockedIncrement(&((OverlayAccess *)self)->refs);
+    *out = self;
+    return S_OK;
+}
+static ULONG STDMETHODCALLTYPE access_retain(IAccessible *self) {
+    return (ULONG)InterlockedIncrement(&((OverlayAccess *)self)->refs);
+}
+static ULONG STDMETHODCALLTYPE access_release(IAccessible *self) {
+    LONG left = InterlockedDecrement(&((OverlayAccess *)self)->refs);
+    if (left == 0) free(self);
+    return (ULONG)left;
+}
+static HRESULT STDMETHODCALLTYPE access_type_count(IAccessible *self, UINT *n) {
+    (void)self;
+    *n = 0;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE access_type(IAccessible *self, UINT i, LCID locale, ITypeInfo **out) {
+    (void)self, (void)i, (void)locale;
+    *out = NULL;
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE access_ids(IAccessible *self, REFIID id, LPOLESTR *names, UINT n, LCID locale, DISPID *out) {
+    (void)self, (void)id, (void)names, (void)n, (void)locale, (void)out;
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE access_invoke(IAccessible *self, DISPID member, REFIID id, LCID locale, WORD flags, DISPPARAMS *in,
+                                               VARIANT *out, EXCEPINFO *fault, UINT *bad) {
+    (void)self, (void)member, (void)id, (void)locale, (void)flags, (void)in, (void)out, (void)fault, (void)bad;
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE access_parent(IAccessible *self, IDispatch **out) {
+    *out = NULL;
+    return AccessibleObjectFromWindow(((OverlayAccess *)self)->window, (DWORD)OBJID_WINDOW, &IID_IAccessible, (void **)out);
+}
+static HRESULT STDMETHODCALLTYPE access_children(IAccessible *self, LONG *n) {
+    Overlay *o = access_overlay(self);
+    *n = o == NULL ? 0 : access_count(o);
+    return o == NULL ? CO_E_OBJNOTCONNECTED : S_OK;
+}
+static HRESULT STDMETHODCALLTYPE access_get_child(IAccessible *self, VARIANT id, IDispatch **out) {
+    (void)self, (void)id;
+    // Children are plain elements, reached through this object.
+    *out = NULL;
+    return S_FALSE;
+}
+static HRESULT STDMETHODCALLTYPE access_name(IAccessible *self, VARIANT id, BSTR *out) {
+    Overlay *o;
+    HRESULT hr;
+    const Shape *s = access_child(self, id, &o, &hr);
+    *out = NULL;
+    if (FAILED(hr)) return hr;
+    wchar_t *name = s == NULL ? NULL : wide(o->text + s->text, (size_t)s->text_len);
+    *out = SysAllocString(s == NULL ? L"Grif" : name != NULL ? name : L"");
+    free(name);
+    return *out == NULL ? E_OUTOFMEMORY : S_OK;
+}
+// Value, description and keyboard shortcut: none.
+static HRESULT STDMETHODCALLTYPE access_no_text(IAccessible *self, VARIANT id, BSTR *out) {
+    (void)self, (void)id;
+    *out = NULL;
+    return DISP_E_MEMBERNOTFOUND;
+}
+static HRESULT STDMETHODCALLTYPE access_role(IAccessible *self, VARIANT id, VARIANT *out) {
+    Overlay *o;
+    HRESULT hr;
+    const Shape *s = access_child(self, id, &o, &hr);
+    VariantInit(out);
+    if (FAILED(hr)) return hr;
+    out->vt = VT_I4;
+    out->lVal = s == NULL ? ROLE_SYSTEM_PANE : s->kind == SHAPE_BUTTON ? ROLE_SYSTEM_PUSHBUTTON : ROLE_SYSTEM_STATICTEXT;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE access_state(IAccessible *self, VARIANT id, VARIANT *out) {
+    Overlay *o;
+    HRESULT hr;
+    const Shape *s = access_child(self, id, &o, &hr);
+    VariantInit(out);
+    if (FAILED(hr)) return hr;
+    out->vt = VT_I4;
+    if (s == NULL) out->lVal = (o->flags & OVERLAY_FOCUS) == 0 ? 0 : STATE_SYSTEM_FOCUSABLE | (GetFocus() == o->window ? STATE_SYSTEM_FOCUSED : 0);
+    else out->lVal = s->kind != SHAPE_BUTTON ? STATE_SYSTEM_READONLY : s->weight != 0 ? STATE_SYSTEM_PRESSED : 0;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE access_help(IAccessible *self, BSTR *file, VARIANT id, LONG *topic) {
+    (void)self, (void)id, (void)topic;
+    *file = NULL;
+    return DISP_E_MEMBERNOTFOUND;
+}
+static HRESULT STDMETHODCALLTYPE access_focus(IAccessible *self, VARIANT *out) {
+    Overlay *o = access_overlay(self);
+    VariantInit(out);
+    if (o == NULL) return CO_E_OBJNOTCONNECTED;
+    if (GetFocus() != o->window) return S_FALSE;
+    out->vt = VT_I4;
+    out->lVal = CHILDID_SELF;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE access_selection(IAccessible *self, VARIANT *out) {
+    (void)self;
+    VariantInit(out);
+    return S_FALSE;
+}
+static HRESULT STDMETHODCALLTYPE access_action(IAccessible *self, VARIANT id, BSTR *out) {
+    Overlay *o;
+    HRESULT hr;
+    const Shape *s = access_child(self, id, &o, &hr);
+    *out = NULL;
+    if (FAILED(hr)) return hr;
+    if (s == NULL || s->kind != SHAPE_BUTTON) return DISP_E_MEMBERNOTFOUND;
+    *out = SysAllocString(L"Press");
+    return *out == NULL ? E_OUTOFMEMORY : S_OK;
+}
+static HRESULT STDMETHODCALLTYPE access_select(IAccessible *self, LONG flags, VARIANT id) {
+    (void)self, (void)flags, (void)id;
+    return DISP_E_MEMBERNOTFOUND;
+}
+static HRESULT STDMETHODCALLTYPE access_location(IAccessible *self, LONG *x, LONG *y, LONG *w, LONG *h, VARIANT id) {
+    Overlay *o;
+    HRESULT hr;
+    const Shape *s = access_child(self, id, &o, &hr);
+    *x = *y = *w = *h = 0;
+    if (FAILED(hr)) return hr;
+    *x = o->rect.left + (s == NULL ? 0 : (LONG)s->x);
+    *y = o->rect.top + (s == NULL ? 0 : (LONG)s->y);
+    *w = s == NULL ? o->rect.right - o->rect.left : (LONG)s->w;
+    *h = s == NULL ? o->rect.bottom - o->rect.top : (LONG)s->h;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE access_navigate(IAccessible *self, LONG direction, VARIANT from, VARIANT *out) {
+    Overlay *o;
+    HRESULT hr;
+    (void)access_child(self, from, &o, &hr);
+    VariantInit(out);
+    if (FAILED(hr)) return hr;
+    LONG count = access_count(o), to = 0;
+    if (from.lVal == CHILDID_SELF) to = direction == NAVDIR_FIRSTCHILD ? 1 : direction == NAVDIR_LASTCHILD ? count : 0;
+    else to = direction == NAVDIR_NEXT ? from.lVal + 1 : direction == NAVDIR_PREVIOUS ? from.lVal - 1 : 0;
+    if (to < 1 || to > count) return S_FALSE;
+    out->vt = VT_I4;
+    out->lVal = to;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE access_hit(IAccessible *self, LONG x, LONG y, VARIANT *out) {
+    Overlay *o = access_overlay(self);
+    VariantInit(out);
+    if (o == NULL) return CO_E_OBJNOTCONNECTED;
+    POINT p = {x, y};
+    if (!PtInRect(&o->rect, p)) return S_FALSE;
+    out->vt = VT_I4;
+    out->lVal = CHILDID_SELF;
+    p.x -= o->rect.left;
+    p.y -= o->rect.top;
+    LONG n = 0;
+    for (size_t i = 0; i < o->shape_count; i++) {
+        if (!access_item(o, &o->shapes[i])) continue;
+        n++;
+        RECT box = shape_box(&o->shapes[i]);
+        if (PtInRect(&box, p)) out->lVal = n;
+    }
+    return S_OK;
+}
+// Pressing a button is a click in its middle, so it goes the same way.
+static HRESULT STDMETHODCALLTYPE access_press(IAccessible *self, VARIANT id) {
+    Overlay *o;
+    HRESULT hr;
+    const Shape *s = access_child(self, id, &o, &hr);
+    if (FAILED(hr)) return hr;
+    if (s == NULL || s->kind != SHAPE_BUTTON) return DISP_E_MEMBERNOTFOUND;
+    LPARAM at = MAKELPARAM(s->x + s->w / 2, s->y + s->h / 2);
+    return PostMessageW(o->window, WM_LBUTTONDOWN, MK_LBUTTON, at) && PostMessageW(o->window, WM_LBUTTONUP, 0, at) ? S_OK : E_FAIL;
+}
+static HRESULT STDMETHODCALLTYPE access_no_change(IAccessible *self, VARIANT id, BSTR text) {
+    (void)self, (void)id, (void)text;
+    return DISP_E_MEMBERNOTFOUND;
+}
+
+static IAccessibleVtbl overlay_access = {
+    .QueryInterface = access_query,
+    .AddRef = access_retain,
+    .Release = access_release,
+    .GetTypeInfoCount = access_type_count,
+    .GetTypeInfo = access_type,
+    .GetIDsOfNames = access_ids,
+    .Invoke = access_invoke,
+    .get_accParent = access_parent,
+    .get_accChildCount = access_children,
+    .get_accChild = access_get_child,
+    .get_accName = access_name,
+    .get_accValue = access_no_text,
+    .get_accDescription = access_no_text,
+    .get_accRole = access_role,
+    .get_accState = access_state,
+    .get_accHelp = access_no_text,
+    .get_accHelpTopic = access_help,
+    .get_accKeyboardShortcut = access_no_text,
+    .get_accFocus = access_focus,
+    .get_accSelection = access_selection,
+    .get_accDefaultAction = access_action,
+    .accSelect = access_select,
+    .accLocation = access_location,
+    .accNavigate = access_navigate,
+    .accHitTest = access_hit,
+    .accDoDefaultAction = access_press,
+    .put_accName = access_no_change,
+    .put_accValue = access_no_change,
+};
+
+static LRESULT overlay_describe(HWND window, WPARAM w) {
+    OverlayAccess *access = calloc(1, sizeof *access);
+    if (access == NULL) return 0;
+    *access = (OverlayAccess){.base = {.lpVtbl = &overlay_access}, .refs = 1, .window = window};
+    LRESULT answer = LresultFromObject(&IID_IAccessible, w, (IUnknown *)access);
+    access_release(&access->base);
+    return answer;
+}
+
+// Whether both drawings have the same buttons, by name and state.
+static bool same_buttons(const Shape *a, size_t a_count, const uint8_t *a_text, const Shape *b, size_t b_count, const uint8_t *b_text) {
+    size_t i = 0, j = 0;
+    for (;; i++, j++) {
+        while (i < a_count && a[i].kind != SHAPE_BUTTON) i++;
+        while (j < b_count && b[j].kind != SHAPE_BUTTON) j++;
+        if (i == a_count || j == b_count) return i == a_count && j == b_count;
+        if (!same_shape(&a[i], a_text, &b[j], b_text)) return false;
+    }
+}
+
 // Repaints and presents only what differs from the previous drawing. The first one shows the
 // window.
 static DWORD overlay_draw(const OverlayDrawing *d) {
@@ -1161,11 +1440,13 @@ static DWORD overlay_draw(const OverlayDrawing *d) {
         if (old && (box = shape_box(&o->shapes[i]), true)) UnionRect(&dirty, &dirty, &box);
         if (now && (box = shape_box(&shapes[i]), true)) UnionRect(&dirty, &dirty, &box);
     }
+    bool renamed = !same_buttons(o->shapes, o->shape_count, o->text, shapes, count, text);
     free(o->shapes);
     free(o->text);
     o->shapes = shapes;
     o->shape_count = count;
     o->text = text;
+    if (renamed && !first) NotifyWinEvent(EVENT_OBJECT_REORDER, o->window, OBJID_CLIENT, CHILDID_SELF);
     if (!IntersectRect(&dirty, &dirty, &all)) return 0;
     for (LONG y = dirty.top; y < dirty.bottom; y++) {
         memset(o->pixels + (size_t)y * (size_t)size.cx + dirty.left, 0, (size_t)(dirty.right - dirty.left) * 4);
@@ -1294,6 +1575,9 @@ static LRESULT CALLBACK overlay_procedure(HWND window, UINT message, WPARAM w, L
         // Alt+F4 means Esc; the owner closes the window.
         shell_push(o->shell, &(ShellEvent){.kind = SHELL_KEY, .data = {(int32_t)o->slot, VK_ESCAPE}});
         return 0;
+    case WM_GETOBJECT:
+        if ((LONG)l == OBJID_CLIENT) return overlay_describe(window, w);
+        break;
     case WM_MOUSEACTIVATE:
         if ((o->flags & OVERLAY_FOCUS) == 0) return MA_NOACTIVATE;
         break;
@@ -1388,6 +1672,8 @@ static LRESULT CALLBACK shell_procedure(HWND window, UINT message, WPARAM w, LPA
 
 static DWORD WINAPI shell_thread(void *param) {
     TrayShell *s = param;
+    // For the objects screen readers ask the overlays for.
+    HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSW class = {.lpfnWndProc = shell_procedure, .hInstance = instance, .lpszClassName = SHELL_CLASS};
     s->taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
@@ -1406,6 +1692,7 @@ static DWORD WINAPI shell_thread(void *param) {
         s->error = GetLastError();
         if (s->error == 0) s->error = ERROR_GEN_FAILURE;
         SetEvent(s->ready);
+        if (SUCCEEDED(com)) CoUninitialize();
         return 0;
     }
     // Without a taskbar yet, `TaskbarCreated` adds the icon later.
@@ -1416,6 +1703,7 @@ static DWORD WINAPI shell_thread(void *param) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    if (SUCCEEDED(com)) CoUninitialize();
     return 0;
 }
 

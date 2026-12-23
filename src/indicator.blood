@@ -133,12 +133,13 @@ pub fn bar_drawing(state: IndicatorState, scale: f64, hover: Option<IndicatorBut
     d.text(text_line(text_x, 22i32, 14i32, scale), hint, TextStyle.Label, scale, faded(WHITE, 72u32), false)
     let replay = state is .Recording { replay_secs: .Some(_), .. }
     for (rect, button) in indicator_buttons(state, scale) {
-        let (caption, color) = match button {
-            .Cancel => ("Cancel", RED),
-            .Pause => ("Pause", faded(WHITE, 18u32)),
-            .Resume => ("Resume", faded(WHITE, 18u32)),
-            .Stop => (if replay { "Save" } else { "■ Stop" }, RED),
+        let (name, caption, color) = match button {
+            .Cancel => ("Cancel recording", "Cancel", RED),
+            .Pause => ("Pause recording", "Pause", faded(WHITE, 18u32)),
+            .Resume => ("Resume recording", "Resume", faded(WHITE, 18u32)),
+            .Stop => if replay { ("Save replay", "Save", RED) } else { ("Stop recording", "■ Stop", RED) },
         }
+        d.button(rect, name, false)
         d.fill(rect, points(8i32, scale), color)
         if hover == .Some(button) { d.fill(rect, points(8i32, scale), faded(WHITE, 12u32)) }
         d.text(rect, caption, TextStyle.Title, scale, WHITE, true)

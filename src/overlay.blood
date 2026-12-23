@@ -70,6 +70,8 @@ pub enum Shape {
     Border { rect: PxRect, width: i32, color: u32 }
     /// One line, vertically centered in its rectangle.
     Text { rect: PxRect, text: str, height: i32, weight: u32, color: u32, centered: bool }
+    /// Not painted: tells screen readers that the rectangle is a button, and whether it is on.
+    Button { rect: PxRect, name: str, on: bool }
 }
 
 /// What an overlay shows, back to front.
@@ -95,6 +97,10 @@ pub fn Drawing.text(mut d: Drawing, rect: PxRect, text: str, style: TextStyle, s
     })
 }
 
+pub fn Drawing.button(mut d: Drawing, rect: PxRect, name: str, on: bool) {
+    d.shapes.push(Shape.Button { rect, name: name.clone(), on })
+}
+
 /// Whether some line of the drawing is exactly `text`.
 pub fn Drawing.shows(d: Drawing, wanted: str) -> bool {
     for shape in d.shapes {
@@ -115,6 +121,7 @@ priv fn Drawing.encode(d: Drawing) -> (Vec<i64>, str) {
             .Replace { rect, color } => (1i64, rect, color, 0i32),
             .Border { rect, width, color } => (2i64, rect, color, width),
             .Text { rect, height, color, .. } => (3i64, rect, color, height),
+            .Button { rect, .. } => (4i64, rect, 0u32, 0i32),
         }
         for n in [kind, r.x.to_i64(), r.y.to_i64(), r.w.to_i64(), r.h.to_i64(), color.to_i64(), size.to_i64()] {
             words.push(n)
@@ -125,6 +132,9 @@ priv fn Drawing.encode(d: Drawing) -> (Vec<i64>, str) {
             words.push(block.len().to_i64())
             words.push(text.len().to_i64())
             block.push(text)
+        } else if shape is .Button { name, on, .. } {
+            for n in [if on { 1i64 } else { 0i64 }, 0i64, block.len().to_i64(), name.len().to_i64()] { words.push(n) }
+            block.push(name)
         } else {
             for _ in 0..4 { words.push(0i64) }
         }
@@ -224,13 +234,15 @@ test "a drawing encodes eleven numbers per shape and shares one text block" {
     d.fill(PxRect.new(1i32, 2i32, 3i32, 4i32), 5i32, WHITE)
     d.text(PxRect.new(0i32, 0i32, 9i32, 9i32), "é", TextStyle.Title, 1.0, RED, true)
     d.text(PxRect.new(-1i32, 0i32, 9i32, 9i32), "ab", TextStyle.Label, 2.0, RED, false)
+    d.button(PxRect.new(5i32, 6i32, 7i32, 8i32), "Stop", true)
     let (words, block) = d.encode()
     let expected: Vec<i64> = [
         0i64, 1i64, 2i64, 3i64, 4i64, 0xffff_ffffi64, 5i64, 0i64, 0i64, 0i64, 0i64,
         3i64, 0i64, 0i64, 9i64, 9i64, 0xffeb_3333i64, 13i64, 600i64, 1i64, 0i64, 2i64,
         3i64, -1i64, 0i64, 9i64, 9i64, 0xffeb_3333i64, 24i64, 500i64, 0i64, 2i64, 2i64,
+        4i64, 5i64, 6i64, 7i64, 8i64, 0i64, 0i64, 1i64, 0i64, 4i64, 4i64,
     ]
     assert words == expected
-    assert block == "éab"
+    assert block == "éabStop"
     assert faded(WHITE, 100u32) == WHITE && faded(BLACK, 20u32) == 0x3300_0000u32
 }
