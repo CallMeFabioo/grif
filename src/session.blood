@@ -1,0 +1,393 @@
+/// Recording session state machine.
+///
+/// `step` does nothing itself: it returns effects for the controller to execute.
+/// Every async response carries a `SessionId`; responses from older sessions are ignored
+/// (or, if it is a capture that started late, cancelled).
+namespace grif
+
+/// Identifies one recording session; late responses from older ids are ignored.
+@derive(Copy, Eq, std.Show)
+pub struct SessionId {
+    pub value: u64
+}
+
+/// What will be recorded: monitor identified by `HMONITOR` and the crop in monitor pixels.
+@derive(Copy, Eq, std.Show)
+pub struct Target {
+    pub hmonitor: i64
+    pub monitor: MonitorGeometry
+    pub rect: MonitorRect
+}
+
+/// The lifecycle phase. Each variant carries only valid data.
+@derive(Eq, std.Show)
+pub enum Phase {
+    Idle
+    Selecting { id: SessionId }
+    Countdown { id: SessionId, target: Target }
+    Starting { id: SessionId, target: Target }
+    Recording { id: SessionId, target: Target }
+    Paused { id: SessionId, target: Target }
+    Finishing { id: SessionId }
+    Done { id: SessionId, path: str }
+    Error { message: str }
+}
+
+impl std.Default for Phase {
+    fn default() -> Self { Phase.Idle }
+}
+
+/// Inputs to the session state machine.
+@derive(Eq, std.Show)
+pub enum Event {
+    /// Global shortcut or "Record" tray item.
+    Hotkey
+    /// Record the last confirmed crop again, after checking its display.
+    RecordAgain { target: Target }
+    /// Explicitly open a recording, including one from the tray.
+    Preview { path: str }
+
+    SelectionConfirmed { id: SessionId, target: Target }
+    SelectionCancelled { id: SessionId }
+    CountdownElapsed { id: SessionId }
+    PauseRequested { id: SessionId }
+    ResumeRequested { id: SessionId }
+    CaptureStarted { id: SessionId }
+    CaptureFailed { id: SessionId, message: str }
+    /// Stop button on the indicator or duration limit.
+    StopRequested { id: SessionId }
+    /// Esc during recording: discard without generating a GIF.
+    CancelRequested { id: SessionId }
+    Finished { id: SessionId, path: str }
+    SavedSilently { id: SessionId }
+    FinishFailed { id: SessionId, message: str }
+    /// Close the result/error window.
+    Dismiss
+}
+
+/// Work the controller must perform for the outside world.
+@derive(Eq, std.Show)
+pub enum Effect {
+    OpenSelector { id: SessionId }
+    CloseSelector
+    ShowCountdown { id: SessionId, target: Target, seconds: u32 }
+    SetPaused { id: SessionId, paused: bool }
+    StartCapture { id: SessionId, target: Target }
+    /// Stops and finalizes the GIF (response: `Finished` or `FinishFailed`).
+    StopCapture { id: SessionId }
+    /// Interrupts and discards (no GIF).
+    CancelCapture { id: SessionId }
+    ShowIndicator { id: SessionId, target: Target }
+    HideIndicator
+    ShowResult { path: str }
+    ShowError { message: str }
+    HideResult
+}
+
+@derive(std.Show)
+pub struct Session {
+    pub phase: Phase
+    priv next_id: u64
+}
+
+/// Fresh session in `Idle`.
+pub fn Session.new() -> Session {
+    Session { phase: Phase.Idle, next_id: 1u64 }
+}
+
+impl std.Default for Session {
+    fn default() -> Self { Session.new() }
+}
+
+priv fn start_session(id: SessionId, target: Target, seconds: u32, close: Effect) -> (Phase, Vec<Effect>) {
+    if seconds == 3u32 || seconds == 5u32 {
+        (
+            Phase.Countdown { id, target },
+            [close.clone(), Effect.ShowCountdown { id, target, seconds }],
+        )
+    } else {
+        (
+            Phase.Starting { id, target },
+            [close.clone(), Effect.StartCapture { id, target }],
+        )
+    }
+}
+
+/// True when a new session can start (idle, result shown, or error shown).
+pub fn Session.available(s: Session) -> bool {
+    match s.phase {
+        .Idle | .Done { .. } | .Error { .. } => true,
+        _ => false,
+    }
+}
+
+/// The active session id, if any.
+pub fn Session.current_id(s: Session) -> Option<SessionId> {
+    match s.phase {
+        .Selecting { id }
+        | .Countdown { id, .. }
+        | .Starting { id, .. }
+        | .Recording { id, .. }
+        | .Paused { id, .. }
+        | .Finishing { id }
+        | .Done { id, .. } => .Some(id),
+        .Idle | .Error { .. } => .None,
+    }
+}
+
+/// Advances the machine one event, using the default countdown of 0 (no countdown).
+pub fn Session.step(mut s: Session, event: Event) -> Vec<Effect> {
+    s.step_with_countdown(event, 0u32)
+}
+
+/// Advances the machine one event; `seconds` of 3 or 5 starts with a cancellable countdown.
+pub fn Session.step_with_countdown(mut s: Session, event: Event, seconds: u32) -> Vec<Effect> {
+    let phase = std.mem.replace(mut s.phase, Phase.Idle)
+    let result: (Phase, Vec<Effect>) = match (phase, event) {
+        (.Idle | .Done { .. } | .Error { .. }, .RecordAgain { target }) => {
+            let id = SessionId { value: s.next_id }
+            s.next_id += 1u64
+            start_session(id, target, seconds, Effect.HideResult)
+        }
+        (.Idle | .Done { .. } | .Error { .. }, .Preview { path }) => {
+            let id = SessionId { value: s.next_id }
+            s.next_id += 1u64
+            (
+                Phase.Done { id, path: path.clone() },
+                [Effect.ShowResult { path: path.clone() }],
+            )
+        }
+        // Start a new session (from idle, result, or error).
+        (.Idle | .Done { .. } | .Error { .. }, .Hotkey) => {
+            let id = SessionId { value: s.next_id }
+            s.next_id += 1u64
+            (
+                Phase.Selecting { id },
+                [Effect.HideResult, Effect.OpenSelector { id }],
+            )
+        }
+        // The shortcut during selection cancels (equivalent to Esc).
+        (.Selecting { .. }, .Hotkey) => (Phase.Idle, [Effect.CloseSelector]),
+        (.Selecting { id }, .SelectionConfirmed { id: got, target }) if got == id => {
+            start_session(id, target, seconds, Effect.CloseSelector)
+        }
+        (.Selecting { id }, .SelectionCancelled { id: got }) if got == id => {
+            (Phase.Idle, [Effect.CloseSelector])
+        }
+        (.Countdown { id, target }, .CountdownElapsed { id: got }) if got == id => {
+            (
+                Phase.Starting { id, target },
+                [Effect.HideIndicator, Effect.StartCapture { id, target }],
+            )
+        }
+        (.Countdown { .. }, .Hotkey) => (Phase.Idle, [Effect.HideIndicator]),
+        (.Countdown { id, .. }, .CancelRequested { id: got }) if got == id => {
+            (Phase.Idle, [Effect.HideIndicator])
+        }
+        (.Starting { id, target }, .CaptureStarted { id: got }) if got == id => (
+            Phase.Recording { id, target },
+            [Effect.ShowIndicator { id, target }],
+        ),
+        (.Starting { id, .. }, .CaptureFailed { id: got, message }) if got == id => (
+            Phase.Error { message: message.clone() },
+            [Effect.HideIndicator, Effect.ShowError { message: message.clone() }],
+        ),
+        // Stop while still starting: discard, nothing recorded yet.
+        (.Starting { id, .. }, .Hotkey) => (
+            Phase.Idle,
+            [Effect.HideIndicator, Effect.CancelCapture { id }],
+        ),
+        (.Recording { id, target }, .PauseRequested { id: got }) if got == id => (
+            Phase.Paused { id, target },
+            [Effect.SetPaused { id, paused: true }],
+        ),
+        (.Paused { id, target }, .ResumeRequested { id: got }) if got == id => (
+            Phase.Recording { id, target },
+            [Effect.SetPaused { id, paused: false }],
+        ),
+        (.Recording { id, .. } | .Paused { id, .. }, .Hotkey) => (
+            Phase.Finishing { id },
+            [Effect.HideIndicator, Effect.StopCapture { id }],
+        ),
+        (
+            .Starting { id, .. } | .Recording { id, .. } | .Paused { id, .. },
+            .CancelRequested { id: got },
+        ) if got == id => (
+            Phase.Idle,
+            [Effect.HideIndicator, Effect.CancelCapture { id }],
+        ),
+        (
+            .Recording { id, .. } | .Paused { id, .. },
+            .StopRequested { id: got },
+        ) if got == id => (
+            Phase.Finishing { id },
+            [Effect.HideIndicator, Effect.StopCapture { id }],
+        ),
+        // Capture may fail during recording (monitor disconnected, for example).
+        (
+            .Recording { id, .. } | .Paused { id, .. },
+            .CaptureFailed { id: got, message },
+        ) if got == id => (
+            Phase.Error { message: message.clone() },
+            [
+                Effect.HideIndicator,
+                Effect.CancelCapture { id },
+                Effect.ShowError { message: message.clone() },
+            ],
+        ),
+        (.Finishing { id }, .SavedSilently { id: got }) if got == id => (Phase.Idle, []),
+        (.Finishing { id }, .Finished { id: got, path }) if got == id => (
+            Phase.Done { id, path: path.clone() },
+            [Effect.ShowResult { path: path.clone() }],
+        ),
+        (.Finishing { id }, .FinishFailed { id: got, message }) if got == id => (
+            Phase.Error { message: message.clone() },
+            [Effect.ShowError { message: message.clone() }],
+        ),
+        (.Done { .. } | .Error { .. }, .Dismiss) => (Phase.Idle, [Effect.HideResult]),
+        // A capture that started after the session was abandoned is cancelled.
+        (current, .CaptureStarted { id }) => {
+            let awaited = match current {
+                .Recording { id: cur, .. } | .Paused { id: cur, .. } => cur == id,
+                _ => false,
+            }
+            if awaited { (current, []) } else { (current, [Effect.CancelCapture { id }]) }
+        }
+        // Any other combination (late, duplicate, or other-session events) is ignored.
+        (current, _) => (current, []),
+    }
+    s.phase = result.0
+    result.1
+}
+
+priv fn test_target() -> Target {
+    Target {
+        hmonitor: 42i64,
+        monitor: MonitorGeometry { origin: (0, 0), size: (1920, 1080), scale: 1.0 },
+        rect: MonitorRect { x: 10, y: 10, w: 100, h: 100 },
+    }
+}
+
+priv fn started_session() -> (Session, SessionId) {
+    let s = Session.new()
+    let _ = s.step(Event.Hotkey)
+    let id = s.current_id() ?? SessionId { value: 0u64 }
+    let _ = s.step(Event.SelectionConfirmed { id, target: test_target() })
+    let _ = s.step(Event.CaptureStarted { id })
+    (s, id)
+}
+
+test "replay and history cannot interrupt a recording or reuse its callbacks" {
+    let (s, id) = started_session()
+    let path = "recent.gif"
+    assert s.step(Event.RecordAgain { target: test_target() }).is_empty()
+    assert s.step(Event.Preview { path: path.clone() }).is_empty()
+    let _ = s.step(Event.Hotkey)
+    let _ = s.step(Event.SavedSilently { id })
+    assert s.phase == Phase.Idle
+    let _ = s.step(Event.Preview { path: path.clone() })
+    assert match s.phase { .Done { path: p, .. } => p == path, _ => false }
+    let effects = s.step(Event.RecordAgain { target: test_target() })
+    let next = s.current_id() ?? SessionId { value: 0u64 }
+    assert next != id
+    assert effects == [
+        Effect.HideResult,
+        Effect.StartCapture { id: next, target: test_target() },
+    ]
+    assert s.step(Event.SavedSilently { id }).is_empty()
+    assert match s.phase { .Starting { id: cur, .. } => cur == next, _ => false }
+}
+
+test "esc during recording discards without a gif" {
+    let (s, id) = started_session()
+    let fx = s.step(Event.CancelRequested { id })
+    assert fx == [Effect.HideIndicator, Effect.CancelCapture { id }]
+    assert s.phase == Phase.Idle
+    // A late Stop from the same session does nothing.
+    assert s.step(Event.StopRequested { id }).is_empty()
+    // Cancellation from another session is ignored.
+    let (s2, id2) = started_session()
+    assert s2.step(Event.CancelRequested { id: SessionId { value: id2.value + 7u64 } }).is_empty()
+    assert match s2.phase { .Recording { .. } => true, _ => false }
+}
+
+test "full flow from shortcut to gif" {
+    let s = Session.new()
+    let fx = s.step(Event.Hotkey)
+    let id = SessionId { value: 1u64 }
+    assert fx == [Effect.HideResult, Effect.OpenSelector { id }]
+    let fx = s.step(Event.SelectionConfirmed { id, target: test_target() })
+    assert fx == [
+        Effect.CloseSelector,
+        Effect.StartCapture { id, target: test_target() },
+    ]
+    let fx = s.step(Event.CaptureStarted { id })
+    assert fx == [Effect.ShowIndicator { id, target: test_target() }]
+    let fx = s.step(Event.Hotkey)
+    assert fx == [Effect.HideIndicator, Effect.StopCapture { id }]
+    assert s.phase == Phase.Finishing { id }
+    let path = "a.gif"
+    let fx = s.step(Event.Finished { id, path: path.clone() })
+    assert fx == [Effect.ShowResult { path: path.clone() }]
+    assert s.phase == Phase.Done { id, path: path.clone() }
+    assert s.step(Event.Dismiss) == [Effect.HideResult]
+    assert s.phase == Phase.Idle
+}
+
+test "esc cancels selection" {
+    let s = Session.new()
+    let _ = s.step(Event.Hotkey)
+    let id = s.current_id() ?? SessionId { value: 0u64 }
+    assert s.step(Event.SelectionCancelled { id }) == [Effect.CloseSelector]
+    assert s.phase == Phase.Idle
+}
+
+test "simultaneous sessions are prevented" {
+    let (s, id) = started_session()
+    // Duplicate stop button: the second is ignored.
+    let _ = s.step(Event.StopRequested { id })
+    assert s.step(Event.StopRequested { id }) == []
+    assert s.phase == Phase.Finishing { id }
+    // Shortcut during finalization does not open another selection.
+    assert s.step(Event.Hotkey) == []
+}
+
+test "events from old sessions are ignored" {
+    let s = Session.new()
+    let _ = s.step(Event.Hotkey)
+    let old = s.current_id() ?? SessionId { value: 0u64 }
+    let _ = s.step(Event.SelectionCancelled { id: old })
+    let _ = s.step(Event.Hotkey)
+    let new = s.current_id() ?? SessionId { value: 0u64 }
+    assert old != new
+    assert s.step(Event.SelectionConfirmed { id: old, target: test_target() }) == []
+    assert s.phase == Phase.Selecting { id: new }
+    assert s.step(Event.Finished { id: old, path: "x" }) == []
+    assert s.step(Event.StopRequested { id: old }) == []
+}
+
+test "late starting capture is cancelled" {
+    let s = Session.new()
+    let _ = s.step(Event.Hotkey)
+    let id = s.current_id() ?? SessionId { value: 0u64 }
+    let _ = s.step(Event.SelectionConfirmed { id, target: test_target() })
+    // User pressed the shortcut before capture started.
+    assert s.step(Event.Hotkey) == [Effect.HideIndicator, Effect.CancelCapture { id }]
+    assert s.phase == Phase.Idle
+    assert s.step(Event.CaptureStarted { id }) == [Effect.CancelCapture { id }]
+    assert s.phase == Phase.Idle
+}
+
+test "failures enter error and allow a new session" {
+    let (s, id) = started_session()
+    let fx = s.step(Event.CaptureFailed { id, message: "monitor disconnected" })
+    assert fx.contains(Effect.CancelCapture { id })
+    assert match s.phase { .Error { .. } => true, _ => false }
+    let fx = s.step(Event.Hotkey)
+    assert match fx[1] { .OpenSelector { .. } => true, _ => false }
+
+    let (s2, id2) = started_session()
+    let _ = s2.step(Event.Hotkey)
+    let _ = s2.step(Event.FinishFailed { id: id2, message: "disk full" })
+    assert s2.phase == Phase.Error { message: "disk full" }
+}

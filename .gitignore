@@ -1,5 +1,6 @@
 /target
 /dist/
+/.blood/
 *.gif
 !/docs/**/*.gif
 /proof/

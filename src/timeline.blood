@@ -1,0 +1,212 @@
+/// Recording timeline: turns timestamped frames into GIF frames with duration.
+///
+/// - A frame stays pending until its duration is known (arrival of the next or stop).
+/// - Durations derive from absolute boundaries in centiseconds (`round(end) - round(start)`),
+///   so rounding does not accumulate error over the recording.
+/// - Frames arriving before the minimum interval replace the pending content
+///   without moving its start: the GIF always shows the most recent content and total time is preserved.
+/// - The first frame starts at zero and the last lasts until the stop instant,
+///   including on a static screen (no new frames).
+namespace grif
+
+/// Browsers treat 0-1 cs delays as 10 cs; 2 cs is the smallest delay respected.
+pub const MIN_DELAY_CS: u64 = 2u64
+
+/// A frame ready to encode, with its duration in centiseconds.
+@derive(Eq, std.Show)
+pub struct Timed<F: std.Storable> {
+    pub frame: F
+    pub delay_cs: u16
+    /// Start in centiseconds from the beginning of the recording (to return with `Timeline.reclaim`).
+    pub start_cs: u64
+}
+
+@derive(std.Show)
+pub struct Timeline<F: std.Storable> {
+    priv min_interval_cs: u64
+    priv pending_frame: Option<F>
+    priv pending_start: u64
+    /// Frames whose content was replaced by newer content (coalesced).
+    pub coalesced: u64
+}
+
+/// Rounds microseconds to the nearest centisecond.
+pub fn timeline_to_cs(t_us: u64) -> u64 {
+    (t_us + 5000u64) / 10000u64
+}
+
+/// `fps` defines the minimum interval between emitted frames.
+pub fn Timeline.new<F: std.Storable>(fps: u32) -> Timeline<F> {
+    let clamped = if fps < 1u32 { 1u32 } else if fps > 50u32 { 50u32 } else { fps }
+    let interval = 100u64 / clamped.to_u64()
+    let min_interval_cs = if interval < MIN_DELAY_CS { MIN_DELAY_CS } else { interval }
+    Timeline {
+        min_interval_cs,
+        pending_frame: .None,
+        pending_start: 0u64,
+        coalesced: 0u64,
+    }
+}
+
+/// Receives a frame at time `t_us` relative to the start of the recording.
+/// Returns the previous frame, already with duration, when it completes.
+pub fn Timeline.push<F: std.Storable>(mut tl: Timeline<F>, move frame: F, t_us: u64) -> Option<Timed<F>> {
+    let now = timeline_to_cs(t_us)
+    let old = std.mem.take(mut tl.pending_frame)
+    match old {
+        .None => {
+            tl.pending_frame = .Some(move frame)
+            tl.pending_start = 0u64
+            .None
+        }
+        .Some(prev) => {
+            let start = tl.pending_start
+            if now < start + tl.min_interval_cs {
+                tl.coalesced += 1u64
+                tl.pending_frame = .Some(move frame)
+                .None
+            } else {
+                tl.pending_frame = .Some(move frame)
+                tl.pending_start = now
+                .Some(timed(move prev, start, now))
+            }
+        }
+    }
+}
+
+/// True if `frame` is identical to the pending one: it can be ignored without losing time,
+/// since the pending one keeps holding until the next change.
+pub fn Timeline.same_as_pending<F: std.Storable + Eq>(tl: Timeline<F>, frame: F) -> bool {
+    if tl.pending_frame is .Some(pending) {
+        pending == frame
+    } else {
+        false
+    }
+}
+
+/// Returns an emitted frame that could not be delivered (full queue): the current pending
+/// starts where it started, preserving total duration.
+pub fn Timeline.reclaim<F: std.Storable>(mut tl: Timeline<F>, emitted: Timed<F>) {
+    tl.coalesced += 1u64
+    if tl.pending_frame is .Some(_) {
+        tl.pending_start = emitted.start_cs
+    }
+}
+
+/// Finishes at instant `stop_us`: the pending lasts until then (minimum of `MIN_DELAY_CS`).
+pub fn Timeline.finish<F: std.Storable>(move tl: Timeline<F>, stop_us: u64) -> Option<Timed<F>> {
+    let start = tl.pending_start
+    match tl.pending_frame {
+        .None => .None,
+        .Some(frame) => {
+            let stop = timeline_to_cs(stop_us)
+            let min_end = start + MIN_DELAY_CS
+            let end = if stop > min_end { stop } else { min_end }
+            .Some(timed(move frame, start, end))
+        }
+    }
+}
+
+priv fn timed<F: std.Storable>(move frame: F, start: u64, end: u64) -> Timed<F> {
+    let span = end - start
+    let delay = if span > std.u16.MAX.to_u64() { std.u16.MAX } else { span.to_u16() }
+    Timed { frame, delay_cs: delay, start_cs: start }
+}
+
+priv fn ms(v: u64) -> u64 { v * 1000u64 }
+
+priv fn run_timeline(fps: u32, frames: [u64], stop_ms: u64) -> Vec<(u32, u16)> {
+    let tl: Timeline<u32> = Timeline.new(fps)
+    let out: Vec<(u32, u16)> = Vec.new()
+    for i in 0..frames.len() {
+        if tl.push(i.to_u32(), ms(frames[i])) is .Some(d) {
+            out.push((d.frame, d.delay_cs))
+        }
+    }
+    if tl.finish(ms(stop_ms)) is .Some(d) {
+        out.push((d.frame, d.delay_cs))
+    }
+    out
+}
+
+priv fn total_cs(v: [(u32, u16)]) -> u64 {
+    let total = 0u64
+    for x in v {
+        total += x.1.to_u64()
+    }
+    total
+}
+
+test "static screen lasts until stop" {
+    // A single frame and 2.5 s without changes: the GIF lasts 2.5 s.
+    let out = run_timeline(15, [30], 2500)
+    assert out == [(0u32, 250u16)]
+}
+
+test "first frame starts at zero and last extends to stop" {
+    let out = run_timeline(15, [40, 500, 1000], 3000)
+    assert out == [(0u32, 50u16), (1u32, 50u16), (2u32, 200u16)]
+    assert total_cs(out) == 300u64
+}
+
+test "irregular timestamps do not accumulate rounding error" {
+    // 1000 frames every 66.6 ms.
+    let frames: Vec<u64> = Vec.new()
+    for i in 0..1000u64 {
+        frames.push(i * 666u64 / 10u64)
+    }
+    let stop = 1000u64 * 666u64 / 10u64
+    let out = run_timeline(15, frames, stop)
+    assert total_cs(out) == (stop * 1000u64 + 5000u64) / 10000u64
+    for f in out {
+        assert f.1 == 6u16 || f.1 == 7u16
+    }
+}
+
+test "fast frames are coalesced to show the latest content" {
+    // 60 Hz with a 15 fps limit: total duration is preserved
+    // and the final content (last frame) appears.
+    let frames: Vec<u64> = Vec.new()
+    for i in 0..60u64 {
+        frames.push(i * 1000u64 / 60u64)
+    }
+    let out = run_timeline(15, frames, 1000)
+    assert total_cs(out) == 100u64
+    let last = out.len() - 1u64
+    assert out[last].0 == 59u32
+    assert out.len() <= 16u64
+    for f in out {
+        assert f.1.to_u64() >= MIN_DELAY_CS
+    }
+}
+
+test "immediate stop still produces a valid frame" {
+    let out = run_timeline(15, [0], 0)
+    assert out == [(0u32, 2u16)]
+    assert run_timeline(15, [], 1000).len() == 0u64
+}
+
+test "frame returned from full queue extends the pending frame" {
+    let tl: Timeline<u32> = Timeline.new(15)
+    assert tl.push(1u32, ms(0)).is_none()
+    let a = tl.push(2u32, ms(100))
+   let a_val = a ?? Timed<u32> { frame: 0u32, delay_cs: 0u16, start_cs: 0u64 }
+    assert a_val.delay_cs == 10u16
+    tl.reclaim(a_val)
+    let b = tl.push(3u32, ms(300))
+   let b_val = b ?? Timed<u32> { frame: 0u32, delay_cs: 0u16, start_cs: 0u64 }
+    assert b_val.frame == 2u32 && b_val.start_cs == 0u64 && b_val.delay_cs == 30u16
+    let coalesced = tl.coalesced
+    let c = tl.finish(ms(400))
+    let c_val = c ?? Timed<u32> { frame: 0u32, delay_cs: 0u16, start_cs: 0u64 }
+    assert c_val.frame == 3u32 && c_val.delay_cs == 10u16
+    assert coalesced == 1u64
+}
+
+test "identical frame to pending frame is detected" {
+    let tl: Timeline<u32> = Timeline.new(15)
+    assert !tl.same_as_pending(1u32)
+    let _ = tl.push(1u32, ms(0))
+    assert tl.same_as_pending(1u32)
+    assert !tl.same_as_pending(2u32)
+}
