@@ -29,7 +29,7 @@ See [README.md](README.md) for the user workflow and [PLAN.md](PLAN.md) for scop
 ## Scope and stack
 
 - Released platform: Windows, validated on Windows 11 x64. Do not promise Windows 10 support before testing it.
-- In progress, decided with the user on 2026-12-23: macOS on Apple Silicon. Only `--record-region` works there; do not promise more. Linux comes later.
+- In progress, decided with the user on 2026-12-23: macOS on Apple Silicon. The whole app runs there except updates, tested on macOS 15 with one display at scale 1. There is no signed package or installer yet; do not promise a release. Linux comes later.
 - Language: Blood, with every system call behind the ports of `src/native.blood`: `native/grif_win.c` on Windows, `native/grif_mac.m` on macOS. Grif was written in Rust until the tag `v0.6.1`.
 - UI: Blood's `pkg/ui` for ordinary windows, and native layered windows for the selector and the recording controls.
 - The recording pipeline uses Windows Graphics Capture or ScreenCaptureKit, and Grif's own GIF encoder.
