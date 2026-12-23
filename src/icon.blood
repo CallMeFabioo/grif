@@ -82,6 +82,109 @@ priv fn at(pixels: [u8], size: u32, x: u32, y: u32) -> [u8; 4] {
     [pixels[i], pixels[i + 1u64], pixels[i + 2u64], pixels[i + 3u64]]
 }
 
+/// The sizes Windows asks an application icon for.
+priv const ICO_SIZES: [u32; 8] = [16u32, 20u32, 24u32, 32u32, 48u32, 64u32, 128u32, 256u32]
+
+priv fn put(mut out: Vec<u8>, value: u32, bytes: u32) {
+    for i in 0..bytes { out.push((value >> (8u32 * i) & 0xffu32).to_u8()) }
+}
+
+/// One image of the `.ico`: a 32-bit DIB up to 32 px, which old readers expect, and a PNG above.
+priv fn ico_image(size: u32) -> Vec<u8> fails { ExportError } {
+    let (_, rgba) = app_icon(size)
+    if size >= 48u32 {
+        return image.png_encode(image.Image { w: size, h: size, pixels: move rgba }) catch {
+            _ => fail ExportError { message: "could not encode the icon" }
+        }
+    }
+    let dib: Vec<u8> = []
+    // BITMAPINFOHEADER; the height counts the color rows and the mask rows.
+    for value in [40u32, size, size * 2u32] { put(mut dib, value, 4u32) }
+    put(mut dib, 1u32, 2u32)
+    put(mut dib, 32u32, 2u32)
+    for _ in 0..6u32 { put(mut dib, 0u32, 4u32) }
+    // BGRA rows, bottom-up.
+    for up in 0..size {
+        for x in 0..size {
+            let p = at(rgba, size, x, size - 1u32 - up)
+            for channel in [2u64, 1u64, 0u64, 3u64] { dib.push(p[channel]) }
+        }
+    }
+    // The AND mask, unused beside alpha: zero rows padded to 4 bytes.
+    for _ in 0..(size + 31u32) / 32u32 * 4u32 * size { dib.push(0u8) }
+    dib
+}
+
+/// The application's `.ico` file, `assets/grif.ico`, from the drawing.
+pub fn app_ico() -> Vec<u8> fails { ExportError } {
+    let images: Vec<Vec<u8>> = []
+    for size in ICO_SIZES { images.push(ico_image(size)?) }
+    let out: Vec<u8> = []
+    put(mut out, 0u32, 2u32)
+    put(mut out, 1u32, 2u32)
+    put(mut out, images.len().to_u32(), 2u32)
+    let offset = 6u32 + 16u32 * images.len().to_u32()
+    for i in 0..images.len() {
+        let side = if ICO_SIZES[i] >= 256u32 { 0u32 } else { ICO_SIZES[i] }
+        let length = images[i].len().to_u32()
+        put(mut out, side, 1u32)
+        put(mut out, side, 1u32)
+        put(mut out, 0u32, 2u32)
+        put(mut out, 1u32, 2u32)
+        put(mut out, 32u32, 2u32)
+        put(mut out, length, 4u32)
+        put(mut out, offset, 4u32)
+        offset += length
+    }
+    for data in images { out.push_bytes(data.view_of()) }
+    out
+}
+
+/// Where the image of the directory entry at `entry` starts and ends.
+priv fn ico_span(ico: [u8], entry: u64) -> (u64, u64) {
+    let length: u64 = 0u64
+    let from: u64 = 0u64
+    for i in 0..4u64 {
+        length |= ico[entry + 8u64 + i].to_u64() << (8u64 * i).to_u32()
+        from |= ico[entry + 12u64 + i].to_u64() << (8u64 * i).to_u32()
+    }
+    (from, from + length)
+}
+
+/// Whether two `.ico` files show the same images; PNG compression may differ.
+priv fn same_ico(a: [u8], b: [u8]) -> bool {
+    if a.len() < 6u64 || b.len() < 6u64 || !std.bytes.eq(a[0u64..6u64], b[0u64..6u64]) { return false }
+    for i in 0..a[4u64].to_u64() {
+        let entry = 6u64 + 16u64 * i
+        if !std.bytes.eq(a[entry..entry + 8u64], b[entry..entry + 8u64]) { return false }
+        let (a_from, a_end) = ico_span(a, entry)
+        let (b_from, b_end) = ico_span(b, entry)
+        if std.bytes.eq(a[a_from..a_end], b[b_from..b_end]) { continue }
+        let same = try {
+            let one = image.decode(a[a_from..a_end], image.Caps.default())?
+            let two = image.decode(b[b_from..b_end], image.Caps.default())?
+            one.w == two.w && one.h == two.h && std.bytes.eq(one.pixels.view_of(), two.pixels.view_of())
+        } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => false }
+        if !same { return false }
+    }
+    true
+}
+
+test "the committed icon file matches the drawing" {
+    provide { std.sys.Host } {
+        let committed = std.sys.Fs.read("assets/grif.ico")?
+        let drawn = app_ico()?
+        // On a mismatch: `release-tool icon assets/grif.ico`.
+        assert same_ico(committed.view_of(), drawn.view_of())
+        // 256 px is written as 0, and the first image follows the directory.
+        assert drawn[6u64 + 16u64 * 7u64] == 0u8
+        assert drawn[18u64] == 134u8
+        // A changed pixel is noticed.
+        drawn[200u64] = drawn[200u64] ^ 0xffu8
+        assert !same_ico(committed.view_of(), drawn.view_of())
+    }
+}
+
 test "the icon has round corners a record dot and selection corners" {
     for size in [16u32, 24u32, 32u32] {
         let (width, pixels) = app_icon(size)

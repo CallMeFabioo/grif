@@ -361,6 +361,41 @@ priv fn edit_row(mut v: ui.View<UiMsg>, k: Skin, key: str, title: str, body: (mu
     }
 }
 
+/// The editor's hints: what a control does, shown while the pointer rests on it.
+@derive(Copy, Eq, std.Show)
+pub enum EditHint { Png, Idle }
+
+pub fn EditHint.words(h: EditHint) -> str {
+    match h {
+        .Png => "Save the selected source frame as a PNG",
+        .Idle => "Shorten reduces pauses over 0.5 s to 0.1 s before playback speed is applied.",
+    }
+}
+
+/// The control with a hint that is under the pointer.
+pub fn edit_hint_at(mut v: ui.View<UiMsg>) -> Option<EditHint> {
+    let editor = ui.key("root").child("editor")
+    if v.is_hovered(editor.child("times").child("png")) { return .Some(.Png) }
+    if v.hover_within(editor.child("idle")) { return .Some(.Idle) }
+    .None
+}
+
+/// Draws `hint` under its control, over everything else and without taking the pointer. Goes in
+/// the preview, which is `stage` high and starts where the window does.
+pub fn edit_hint(mut v: ui.View<UiMsg>, k: Skin, hint: EditHint, stage: f32) {
+    // From the editor's top to just below the control.
+    let below: f32 = match hint { .Png => 79.0, .Idle => 190.0 }
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.row("hint", ui.Box { w: .Fill, h: pt(stage + EDITOR_H), justify: if hint == EditHint.Png { .End } else { .Start }, style: over, pad: ui.Insets { left: 20.0, top: stage + below, right: 20.0, bottom: 0.0 } }) { mut v =>
+        v.decorative()
+        let chip = v.style(ui.Style { bg: .Some(k.layer_03), radius: 4.0, border_w: 0.5, border: .Some(k.border_strong) })
+        v.row("chip", ui.Box { w: .Hug, h: pt(22.0), align: .Center, style: chip, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            let s = ink(mut v, 11.0, ui.FACE_REGULAR, k.text)
+            v.text("text", hint.words(), s)
+        }
+    }
+}
+
 /// The editor's controls, below the preview. `notice` is why the last export failed.
 pub fn editor_controls(mut v: ui.View<UiMsg>, k: Skin, e: EditForm, notice: Option<str>) {
     let usable = true
@@ -395,6 +430,7 @@ pub fn editor_controls(mut v: ui.View<UiMsg>, k: Skin, e: EditForm, notice: Opti
             time_field(mut v, k, "frame", "Frame", .Frame, e.frame, e.frame_time() is .Some(_))
             v.space()
             push_button(mut v, k, "png", "Save PNG", .Neutral, .Regular, e.frame_time() is .Some(_), edits(.Png))
+            if e.frame_time() is .Some(_) { v.describe(0u8, EditHint.Png.words()) }
         }
         edit_row(mut v, k, "speed", "Speed") { mut v =>
             choice(mut v, k, "choice", "Playback speed", 228.0, ["0.5×", "1×", "1.5×", "2×"], index_of(SPEEDS, e.speed), |i| edits(.PickSpeed { index: i }))

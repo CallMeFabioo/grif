@@ -72,6 +72,8 @@ pub struct ResultForm {
     pub preview: PreviewState
     /// Size of the preview image, once there is one.
     pub image: Option<(u32, u32)>
+    /// The editor's hint on screen.
+    pub hint: Option<EditHint>
     /// A file drag has begun with this press.
     dragging: bool
 }
@@ -89,6 +91,7 @@ pub fn ResultForm.new() -> ResultForm {
         copied_path: false,
         preview: PreviewState.Loading,
         image: .None,
+        hint: .None,
         dragging: false,
     }
 }
@@ -289,10 +292,11 @@ priv fn stage(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm) {
             let s = v.style(ui.Style { bg: .Some(k.border_muted) })
             v.rect("line", ui.Box { w: .Fill, h: pt(1.0), style: s })
         }
-        // On top of the image: the whole stage starts the drag.
-        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
-        v.rect("drag", ui.Box { w: .Fill, h: .Fill, style: clear })
+        // On top of the image: the whole stage starts the drag. A button, so that it has a name for
+        // screen readers; a plain press does nothing.
         if f.panel is .Main {
+            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+            v.button_box("drag", "Drag the GIF to another app", .Fill, .Fill, clear, does(.PressPreview))
             v.on_drag(|ev: ui.DragEvent| -> Option<UiMsg> {
                 match ev.kind {
                     .Start => .Some(does(.PressPreview)),
@@ -301,6 +305,7 @@ priv fn stage(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm) {
                 }
             })
         }
+        if f.panel is .Edit && f.hint is .Some(hint) { edit_hint(mut v, k, hint, height) }
     }
 }
 

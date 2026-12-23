@@ -67,6 +67,8 @@ const UI_REST_MS: i64 = 30
 const UI_REST_AFTER: u64 = 250u64
 /// Turns between looks at the system's light or dark setting.
 const DARK_EVERY: u64 = 64u64
+/// How long the pointer rests on a control before its hint shows.
+const HINT_DELAY_MS: u64 = 500u64
 /// Preview frames queued before `preview_task` starts dropping them.
 const PREVIEW_QUEUE: u64 = 8u64
 
@@ -127,6 +129,41 @@ priv struct Frame {
     rgba: Vec<u8>
 }
 
+/// When to show a hint: the pointer rested on its control and nothing was pressed since.
+struct HintWait {
+    over: Option<EditHint>
+    since_ms: u64
+    pressed: bool
+}
+
+fn HintWait.new() -> HintWait { HintWait { over: .None, since_ms: 0u64, pressed: false } }
+
+/// The hint to show at `now_ms`, with the pointer over `over`.
+fn HintWait.at(mut w: HintWait, over: Option<EditHint>, now_ms: u64) -> Option<EditHint> {
+    if w.over != over {
+        w.over = over
+        w.since_ms = now_ms
+        w.pressed = false
+    }
+    if w.pressed || now_ms - w.since_ms < HINT_DELAY_MS { .None } else { over }
+}
+
+test "a hint waits for the pointer to rest and goes away with a press" {
+    let w = HintWait.new()
+    let png: Option<EditHint> = .Some(.Png)
+    assert w.at(png, 1000u64) is .None
+    assert w.at(png, 1499u64) is .None
+    assert w.at(png, 1500u64) == png
+    // Another control starts over.
+    assert w.at(.Some(.Idle), 1600u64) is .None
+    assert w.at(.Some(.Idle), 2100u64) == Option<EditHint>.Some(.Idle)
+    w.pressed = true
+    assert w.at(.Some(.Idle), 9000u64) is .None
+    assert w.at(.None, 9100u64) is .None
+    assert w.at(.Some(.Idle), 9200u64) is .None
+    assert w.at(.Some(.Idle), 9700u64) == Option<EditHint>.Some(.Idle)
+}
+
 priv struct Windows {
     stages: [WindowStage; 4]
     /// Goes up with every GIF shown or hidden, so late answers about another are told apart.
@@ -174,6 +211,9 @@ pub fn ui_task(
     r.set_idle_wait_ms(1u64)
     let quiet = 0u64
     let turns = 0u64
+    // Drawing knows where the pointer is: 0 is nowhere special, else the hint's place plus one.
+    let pointed = std.sync.Atomic.new(0u64)
+    let hints = HintWait.new()
     while !w.quit {
         if !w.any_declared(s) {
             tell_app(app, shell, .Active { on: false })
@@ -195,12 +235,24 @@ pub fn ui_task(
         turns += 1u64
         if busy { r.invalidate_all() }
         let stages = w.stages
-        let _ = r.next(mut s, |s, mut sh| declare_windows(s, stages, mut sh), ui_draw, |mut s, move msg, mut cmds| {
+        let _ = r.next(mut s, |s, mut sh| declare_windows(s, stages, mut sh), |window, s, mut v| {
+            if window == GrifWindow.Result {
+                pointed.store(match edit_hint_at(mut v) { .None => 0u64, .Some(.Png) => 1u64, .Some(.Idle) => 2u64 }, std.sync.Ordering.Relaxed)
+            }
+            ui_draw(window, s, mut v)
+        }, |mut s, move msg, mut cmds| {
+            hints.pressed = true
             let naming = !(s.result.panel is .Rename)
             s.apply(move msg)
             // The field exists from the next drawing on; the command waits for it.
             if naming && s.result.panel is .Rename { cmds.focus(ui.key("root").child("panel").child("name").child("field")) }
         })
+        let over: Option<EditHint> = match pointed.load(std.sync.Ordering.Relaxed) { 1u64 => .Some(.Png), 2u64 => .Some(.Idle), _ => .None }
+        let hint = hints.at(over, std.sys.Clock.now() / 1_000_000u64)
+        if s.result.hint != hint {
+            s.result.hint = hint
+            r.invalidate(GrifWindow.Result)
+        }
         w.follow_up(mut r, mut s, app, shell)
         w.show_frame(mut r, mut s)
         if w.read_keys(mut s) {

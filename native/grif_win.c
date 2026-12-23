@@ -7,6 +7,7 @@
 // the demo effects. Slices arrive as `(pointer, size_t)`; handles cross the boundary as `uint64_t`.
 #include <initguid.h>
 #include <windows.h>
+#include <commctrl.h>
 #include <d3d11.h>
 #include <dwmapi.h>
 #include <dxgi.h>
@@ -2081,6 +2082,25 @@ static HWND own_window(const uint8_t *title, size_t len) {
     return search.window;
 }
 
+// pkg/ui ignores WM_MOUSELEAVE, so whatever the pointer left stays highlighted. A move to a point
+// outside says the same, except during a drag, which has moves of its own. That move asks for
+// another WM_MOUSELEAVE, which goes no further.
+static LRESULT CALLBACK leave_proc(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    static const wchar_t told[] = L"GrifPointerLeft";
+    LRESULT result = DefSubclassProc(window, message, w, l);
+    if (message == WM_MOUSELEAVE) {
+        if (GetPropW(window, told) != NULL) RemovePropW(window, told);
+        else if (GetKeyState(VK_LBUTTON) >= 0 && SetPropW(window, told, (HANDLE)1)) PostMessageW(window, WM_MOUSEMOVE, 0, MAKELPARAM(-1, -1));
+    } else if (message == WM_MOUSEMOVE && l != MAKELPARAM(-1, -1)) {
+        RemovePropW(window, told);
+    } else if (message == WM_NCDESTROY) {
+        RemovePropW(window, told);
+        RemoveWindowSubclass(window, leave_proc, id);
+    }
+    (void)data;
+    return result;
+}
+
 // Gives this thread's window `title` the icon (straight RGBA), a fixed `w` x `h` client area in
 // logical pixels and a place on the monitor under the pointer. `corner`: always on top at the
 // bottom right, instead of centered. Returns 0 when there is no such window.
@@ -2090,6 +2110,7 @@ int32_t grif_win_dress(const uint8_t *title, size_t title_len, int32_t w, int32_
     static _Thread_local HICON icon;
     HWND window = own_window(title, title_len);
     if (window == NULL) return 0;
+    SetWindowSubclass(window, leave_proc, 1, 0);
     if (icon == NULL && size != 0 && size <= 256 && rgba_len == (size_t)size * size * 4) icon = shell_icon(rgba, rgba_len, size);
     SendMessageW(window, WM_SETICON, ICON_SMALL, (LPARAM)icon);
     SendMessageW(window, WM_SETICON, ICON_BIG, (LPARAM)icon);

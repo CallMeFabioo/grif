@@ -171,6 +171,33 @@ test "edit seeks the source and exports only the selected frame" {
     assert b.state.outbox[last] == grif.UiRequest.Export { path: "input.gif", job: .Png { at: 200u64 } }
 }
 
+test "hints fit in the window, below their controls, and take no clicks" {
+    let s = saved("input.gif")
+    s.result.preview = info(240u32, 100u32, 400u64, 1400u64)
+    let b = bench(move s, grif.RESULT_SIZE)
+    b.press("$BAR/edit")
+    for (hint, control) in [(grif.EditHint.Png, "times/png"), (grif.EditHint.Idle, "idle/choice")] {
+        assert b.rect("root/stage/hint/chip") is .None
+        b.state.result.hint = .Some(hint)
+        b.scene.invalidate()
+        b.step()
+        let .Some(chip) = b.rect("root/stage/hint/chip") else { assert false; return }
+        let .Some(under) = b.rect("$EDITOR/$control") else { assert false; return }
+        assert inside(chip, grif.RESULT_SIZE)
+        assert chip.y >= under.y + under.h && chip.y <= under.y + under.h + 8.0
+        b.press("$EDITOR/bar/reset")
+        b.state.result.hint = .None
+        b.scene.invalidate()
+        b.step()
+    }
+    b.state.result.hint = .Some(.Idle)
+    b.scene.invalidate()
+    b.step()
+    b.press("$EDITOR/bar/back")
+    assert b.state.result.panel is .Main
+    assert b.rect("root/stage/hint/chip") is .None
+}
+
 test "the preview says it is loading, then shows the file facts" {
     let b = bench(saved("C:\\x\\grif.gif"), grif.RESULT_SIZE)
     assert b.rect("root/stage/caption") is .Some(_)
@@ -475,6 +502,16 @@ test "an offer shows its version and runs the actions; Esc closes" {
     b.input(.Key { key: .Escape })
     let expected: Vec<grif.UiRequest> = [.CheckUpdates, .InstallUpdate, .CloseAbout]
     assert b.state.outbox == expected
+}
+
+test "Enter closes About unless a button has the keyboard" {
+    let b = about_bench(.None)
+    b.input(.Key { key: .Enter })
+    let closes: Vec<grif.UiRequest> = [.CloseAbout]
+    assert b.state.outbox == closes
+    b.input(.Focus { id: id_of("root/actions/copy") })
+    b.input(.Key { key: .Enter })
+    assert b.state.outbox.len() == 2u64 && b.state.outbox[1u64] is .CopyText { .. }
 }
 
 test "the update status follows the install steps" {

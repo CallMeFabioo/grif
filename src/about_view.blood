@@ -155,8 +155,17 @@ priv fn about_line(mut v: ui.View<UiMsg>, k: Skin, key: str, label: str, value: 
     }
 }
 
+/// A button that keeps Enter for itself while it has the keyboard.
+priv fn about_button(mut v: ui.View<UiMsg>, k: Skin, key: str, label: str, kind: ButtonKind, enabled: bool, move msg: AboutMsg) {
+    let same = msg.clone()
+    push_button(mut v, k, key, label, kind, .Regular, enabled, tells(move msg))
+    if enabled { v.on_key(.Enter, ui.Mods {}, tells(move same)) }
+}
+
 pub fn about_view(mut v: ui.View<UiMsg>, k: Skin, f: AboutForm) {
     v.key(.Escape, ui.Mods {}, tells(.Close))
+    // Enter on a button presses that button instead; see `about_button`.
+    v.key(.Enter, ui.Mods {}, tells(.Close))
     let all = open_page(mut v, k, "About Grif")
     v.row("header", ui.Box { h: pt(56.0), gap: 16.0, align: .Center, pad: ui.Insets.xy(ROW_PX, 0.0) }) { mut v =>
         v.image("icon", ui.Size { w: 56.0, h: 56.0 }, ui.ImageId { raw: ABOUT_IMAGE })
@@ -182,9 +191,9 @@ pub fn about_view(mut v: ui.View<UiMsg>, k: Skin, f: AboutForm) {
         v.text_box("license", "Grif is MIT-licensed. It is written in Blood and uses its UI, image and semver packages (MIT).", .Fill, .Hug, quiet)
     }
     v.row("actions", ui.Box { h: pt(24.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(ROW_PX, 0.0) }) { mut v =>
-        push_button(mut v, k, "check", "Check now", .Neutral, .Regular, f.can_check(), tells(.Check))
-        if f.update is .Some(r) { push_button(mut v, k, "install", "Install ${r.label()}", .Contrast, .Regular, f.can_install(), tells(.Install)) }
-        push_button(mut v, k, "copy", if f.copied { "Copied" } else { "Copy version" }, .Neutral, .Regular, true, tells(.Copy))
+        about_button(mut v, k, "check", "Check now", .Neutral, f.can_check(), .Check)
+        if f.update is .Some(r) { about_button(mut v, k, "install", "Install ${r.label()}", .Contrast, f.can_install(), .Install) }
+        about_button(mut v, k, "copy", if f.copied { "Copied" } else { "Copy version" }, .Neutral, true, .Copy)
         v.space()
         push_button(mut v, k, "close", "Close", .Ghost, .Regular, true, tells(.Close))
     }

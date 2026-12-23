@@ -20,7 +20,7 @@ Package {
         windows: Link {
             c_sources: ["native/grif_win.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
-            libs: ["libvcruntime", "user32", "shcore", "d3d11", "dxgi", "dxguid", "runtimeobject", "ole32", "winhttp", "shell32", "advapi32", "gdi32", "dwmapi", "imm32", "oleacc", "oleaut32", "uuid"]
+            libs: ["libvcruntime", "user32", "shcore", "d3d11", "dxgi", "dxguid", "runtimeobject", "ole32", "winhttp", "shell32", "advapi32", "gdi32", "dwmapi", "imm32", "oleacc", "oleaut32", "comctl32", "uuid"]
         }
     }
 }

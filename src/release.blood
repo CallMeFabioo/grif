@@ -11,6 +11,7 @@
 //! .\release-tool.exe verify dist\github\latest.json
 //! .\release-tool.exe public                           # the public key, in hex
 //! .\release-tool.exe check [FEED]                     # what a feed offers; GitHub by default
+//! .\release-tool.exe icon assets\grif.ico              # after changing the drawing in `icon.blood`
 //! ```
 //!
 //! The secret is read from `GRIF_SIGNING_KEY` (a file path) or, by default,
@@ -18,7 +19,7 @@
 //! longer be updated.
 namespace grif
 
-priv const RELEASE_USAGE: str = "usage: release-tool keygen | public | sign <latest.json> | verify <latest.json> | check [feed]"
+priv const RELEASE_USAGE: str = "usage: release-tool keygen | public | sign <latest.json> | verify <latest.json> | check [feed] | icon <grif.ico>"
 
 priv fn release_key_path() -> str needs { WinSys } {
     let chosen = env_var("GRIF_SIGNING_KEY") ?? ""
@@ -89,6 +90,11 @@ pub fn release_command_run(args: [str]) -> str needs { WinSys, WebGet, std.sys.F
             let state = if release.is_newer_than(current_version()) { "update offered" } else { "up to date" }
             "feed: ${feed.describe()}\nlatest: ${release.label()} (${release.installer}, ${release.size} bytes, sha256 ${release.sha256}) signature: valid\nthis build: $GRIF_VERSION -> $state"
         } catch { e => fail ExportError { message: "$e" } }
+    }
+    if command == "icon" && args.len() == 2u64 {
+        let data = app_ico()?
+        std.sys.Fs.write(target, data) catch { e => fail ExportError { message: "$target: $e" } }
+        return "written: $target (${data.len()} bytes)"
     }
     fail ExportError { message: RELEASE_USAGE }
 }
