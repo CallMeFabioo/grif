@@ -8,5 +8,6 @@ Package {
     src: "src"
     deps: [
         Dep { name: "semver", source: .Blood }
+        Dep { name: "image", source: .Blood }
     ]
 }
