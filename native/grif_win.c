@@ -2,7 +2,8 @@
 //
 // Everything policy-related (timing, masks, queues, limits) lives in Blood. This file only
 // wraps what needs COM/WinRT or Win32 structs: monitors, Windows Graphics Capture, WinHTTP,
-// Shell file actions and the sign-in registry value. Slices arrive as `(pointer, size_t)`; handles cross the boundary as `uint64_t`.
+// Shell file actions, the sign-in registry value, the tray icon and global shortcuts. Slices
+// arrive as `(pointer, size_t)`; handles cross the boundary as `uint64_t`.
 #include <initguid.h>
 #include <windows.h>
 #include <d3d11.h>
@@ -745,4 +746,373 @@ uint32_t grif_win_run_delete(const uint8_t *name, size_t len) {
     LSTATUS status = value == NULL ? ERROR_INVALID_PARAMETER : RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, value);
     free(value);
     return status == ERROR_FILE_NOT_FOUND ? 0 : (uint32_t)status;
+}
+
+// ---- Tray icon and global shortcuts ------------------------------------------------------
+
+// One hidden window on its own thread owns the notification icon and the hotkeys, because both
+// are tied to the window's thread. What happens there is queued for `grif_win_shell_next`.
+// The window is top-level: message-only windows never get the `TaskbarCreated` broadcast.
+
+enum { SHELL_ACTIVATE = 1, SHELL_MENU = 2, SHELL_HOTKEY = 3 };
+enum { MENU_ACTION = 0, MENU_DISABLED = 1, MENU_SEPARATOR = 2 };
+enum { SHELL_ID_CAP = 64, SHELL_QUEUE = 64 };
+enum {
+    SHELL_CALLBACK = WM_APP + 1,
+    SHELL_TIP = WM_APP + 2,
+    SHELL_REGISTER = WM_APP + 3,
+    SHELL_UNREGISTER = WM_APP + 4,
+    SHELL_STOP = WM_APP + 5,
+};
+
+typedef struct {
+    uint32_t kind;
+    uint8_t id[SHELL_ID_CAP];
+    size_t id_len;
+    wchar_t *label;
+} MenuItem;
+
+// Counted, so the menu on screen stays valid when a new one replaces it.
+typedef struct {
+    volatile LONG refs;
+    size_t count, cap;
+    MenuItem *items;
+} Menu;
+
+typedef struct {
+    int32_t kind;
+    uint32_t hotkey;
+    uint8_t id[SHELL_ID_CAP];
+    size_t id_len;
+} ShellEvent;
+
+typedef struct {
+    HANDLE thread, ready;
+    HWND window;
+    HICON icon;
+    UINT taskbar_created;
+    DWORD error;
+    volatile LONG shown;
+    // Guards everything below.
+    SRWLOCK lock;
+    CONDITION_VARIABLE arrived;
+    wchar_t tip[128];
+    Menu *menu, *next;
+    ShellEvent queue[SHELL_QUEUE];
+    size_t head, queued;
+} TrayShell;
+
+static void menu_release(Menu *menu) {
+    if (menu == NULL || InterlockedDecrement(&menu->refs) != 0) return;
+    for (size_t i = 0; i < menu->count; i++) free(menu->items[i].label);
+    free(menu->items);
+    free(menu);
+}
+
+// Drops the event when nobody has read the last 64.
+static void shell_push(TrayShell *s, const ShellEvent *event) {
+    AcquireSRWLockExclusive(&s->lock);
+    if (s->queued < SHELL_QUEUE) s->queue[(s->head + s->queued++) % SHELL_QUEUE] = *event;
+    ReleaseSRWLockExclusive(&s->lock);
+    WakeConditionVariable(&s->arrived);
+}
+
+static void shell_notify(TrayShell *s, DWORD message) {
+    if (s->icon == NULL) return;
+    NOTIFYICONDATAW data = {.cbSize = sizeof data, .hWnd = s->window, .uID = 1};
+    data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    data.uCallbackMessage = SHELL_CALLBACK;
+    data.hIcon = s->icon;
+    AcquireSRWLockShared(&s->lock);
+    memcpy(data.szTip, s->tip, sizeof s->tip);
+    ReleaseSRWLockShared(&s->lock);
+    BOOL ok = Shell_NotifyIconW(message, &data);
+    // `TaskbarCreated` also comes when only the scale changed and the icon is still there.
+    if (!ok && message == NIM_ADD) ok = Shell_NotifyIconW(NIM_MODIFY, &data);
+    if (message == NIM_ADD) InterlockedExchange(&s->shown, ok != FALSE);
+}
+
+// Shows the menu at the cursor and queues the picked item.
+static void shell_popup(TrayShell *s) {
+    AcquireSRWLockExclusive(&s->lock);
+    Menu *menu = s->menu;
+    if (menu != NULL) InterlockedIncrement(&menu->refs);
+    ReleaseSRWLockExclusive(&s->lock);
+    if (menu == NULL) return;
+    HMENU popup = CreatePopupMenu();
+    if (popup != NULL) {
+        for (size_t i = 0; i < menu->count; i++) {
+            const MenuItem *item = &menu->items[i];
+            if (item->kind == MENU_SEPARATOR) AppendMenuW(popup, MF_SEPARATOR, 0, NULL);
+            else AppendMenuW(popup, MF_STRING | (item->kind == MENU_DISABLED ? MF_GRAYED : 0), i + 1, item->label);
+        }
+        POINT at = {0, 0};
+        (void)GetCursorPos(&at);
+        // Without the foreground, the menu doesn't close when the user clicks elsewhere.
+        SetForegroundWindow(s->window);
+        UINT flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
+        if (GetSystemMetrics(SM_MENUDROPALIGNMENT) != 0) flags |= TPM_RIGHTALIGN;
+        size_t picked = (size_t)TrackPopupMenu(popup, flags, at.x, at.y, 0, s->window, NULL);
+        PostMessageW(s->window, WM_NULL, 0, 0);
+        DestroyMenu(popup);
+        if (picked >= 1 && picked <= menu->count) {
+            ShellEvent event = {.kind = SHELL_MENU, .id_len = menu->items[picked - 1].id_len};
+            memcpy(event.id, menu->items[picked - 1].id, SHELL_ID_CAP);
+            shell_push(s, &event);
+        }
+    }
+    menu_release(menu);
+}
+
+// `w` is the hotkey id; `l` packs the MOD_* flags over the scan code.
+static DWORD shell_register(HWND window, WPARAM w, LPARAM l) {
+    // RegisterHotKey takes a virtual key: resolve the physical key in the current layout
+    // rather than assuming US letters.
+    UINT key = MapVirtualKeyW((UINT)(l & 0xffff), MAPVK_VSC_TO_VK_EX);
+    if (key == 0) return ERROR_NOT_FOUND;
+    return RegisterHotKey(window, (int)w, (UINT)(l >> 16) | MOD_NOREPEAT, key) ? 0 : GetLastError();
+}
+
+static LRESULT CALLBACK shell_procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
+    if (message == WM_NCCREATE) {
+        SetWindowLongPtrW(window, GWLP_USERDATA, (LONG_PTR)((const CREATESTRUCTW *)l)->lpCreateParams);
+    }
+    TrayShell *s = (TrayShell *)GetWindowLongPtrW(window, GWLP_USERDATA);
+    if (s == NULL) return DefWindowProcW(window, message, w, l);
+    if (message == s->taskbar_created) {
+        // Explorer restarted, or started after Grif at sign-in.
+        shell_notify(s, NIM_ADD);
+        return 0;
+    }
+    switch (message) {
+    case SHELL_CALLBACK:
+        if (l == WM_LBUTTONUP) shell_push(s, &(ShellEvent){.kind = SHELL_ACTIVATE});
+        if (l == WM_RBUTTONUP) shell_popup(s);
+        return 0;
+    case WM_HOTKEY:
+        // Negative ids are the system's own snapshot keys.
+        if ((int)w > 0) shell_push(s, &(ShellEvent){.kind = SHELL_HOTKEY, .hotkey = (uint32_t)w});
+        return 0;
+    case SHELL_TIP:
+        shell_notify(s, NIM_MODIFY);
+        return 0;
+    case SHELL_REGISTER:
+        return (LRESULT)shell_register(window, w, l);
+    case SHELL_UNREGISTER:
+        return UnregisterHotKey(window, (int)w) ? 0 : (LRESULT)GetLastError();
+    case SHELL_STOP:
+        EndMenu();
+        DestroyWindow(window);
+        return 0;
+    case WM_CLOSE:
+        // Only SHELL_STOP ends the window; its owner still holds the handle.
+        return 0;
+    case WM_DESTROY: {
+        NOTIFYICONDATAW data = {.cbSize = sizeof data, .hWnd = window, .uID = 1};
+        if (s->icon != NULL) Shell_NotifyIconW(NIM_DELETE, &data);
+        PostQuitMessage(0);
+        return 0;
+    }
+    default:
+        return DefWindowProcW(window, message, w, l);
+    }
+}
+
+static DWORD WINAPI shell_thread(void *param) {
+    TrayShell *s = param;
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    WNDCLASSW class = {.lpfnWndProc = shell_procedure, .hInstance = instance, .lpszClassName = L"GrifShell"};
+    s->taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+    if (RegisterClassW(&class) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+        s->window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.lpszClassName, L"Grif", WS_POPUP, 0, 0, 0, 0,
+                                    NULL, NULL, instance, s);
+    }
+    if (s->window == NULL) {
+        s->error = GetLastError();
+        if (s->error == 0) s->error = ERROR_GEN_FAILURE;
+        SetEvent(s->ready);
+        return 0;
+    }
+    // Without a taskbar yet, `TaskbarCreated` adds the icon later.
+    shell_notify(s, NIM_ADD);
+    SetEvent(s->ready);
+    MSG message;
+    while (GetMessageW(&message, NULL, 0, 0) > 0) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    return 0;
+}
+
+static HICON shell_icon(const uint8_t *rgba, size_t len, uint32_t size) {
+    // The AND mask has word-aligned rows; Windows ignores it beside an alpha channel.
+    uint8_t *bgra = malloc(len), *mask = calloc((size_t)size * ((size + 15) / 16), 2);
+    HICON icon = NULL;
+    if (bgra != NULL && mask != NULL) {
+        for (size_t i = 0; i + 3 < len; i += 4) {
+            bgra[i] = rgba[i + 2];
+            bgra[i + 1] = rgba[i + 1];
+            bgra[i + 2] = rgba[i];
+            bgra[i + 3] = rgba[i + 3];
+        }
+        icon = CreateIcon(NULL, (int)size, (int)size, 1, 32, mask, bgra);
+    }
+    free(bgra);
+    free(mask);
+    return icon;
+}
+
+// Copies the tooltip, cut to what the icon can hold without splitting a character.
+static bool shell_set_tip(TrayShell *s, const uint8_t *tip, size_t tip_len) {
+    wchar_t *text = wide(tip, tip_len);
+    if (text == NULL) return false;
+    size_t n = wcslen(text), max = ARRAYSIZE(s->tip) - 1;
+    if (n > max) n = IS_HIGH_SURROGATE(text[max - 1]) ? max - 1 : max;
+    AcquireSRWLockExclusive(&s->lock);
+    memset(s->tip, 0, sizeof s->tip);
+    memcpy(s->tip, text, n * sizeof *text);
+    ReleaseSRWLockExclusive(&s->lock);
+    free(text);
+    return true;
+}
+
+static void shell_free(TrayShell *s) {
+    if (s->thread != NULL) CloseHandle(s->thread);
+    if (s->ready != NULL) CloseHandle(s->ready);
+    if (s->icon != NULL) DestroyIcon(s->icon);
+    menu_release(s->menu);
+    menu_release(s->next);
+    free(s);
+}
+
+// Starts the window and shows the icon: `size` x `size` straight RGBA, or an empty slice for
+// shortcuts without an icon. Returns 0 or a Win32 error.
+uint32_t grif_win_shell_start(const uint8_t *rgba, size_t rgba_len, uint32_t size, const uint8_t *tip, size_t tip_len,
+                              uint64_t *handle) {
+    *handle = 0;
+    if (rgba_len != 0 && (size == 0 || size > 256 || rgba_len != (size_t)size * size * 4)) return ERROR_INVALID_PARAMETER;
+    TrayShell *s = calloc(1, sizeof *s);
+    if (s == NULL) return ERROR_NOT_ENOUGH_MEMORY;
+    InitializeSRWLock(&s->lock);
+    InitializeConditionVariable(&s->arrived);
+    DWORD error = 0;
+    if (!shell_set_tip(s, tip, tip_len)) error = ERROR_INVALID_PARAMETER;
+    if (error == 0 && rgba_len != 0 && (s->icon = shell_icon(rgba, rgba_len, size)) == NULL) error = ERROR_NOT_ENOUGH_MEMORY;
+    if (error == 0 && (s->ready = CreateEventW(NULL, TRUE, FALSE, NULL)) == NULL) error = GetLastError();
+    if (error == 0 && (s->thread = CreateThread(NULL, 0, shell_thread, s, 0, NULL)) == NULL) error = GetLastError();
+    if (error == 0) {
+        WaitForSingleObject(s->ready, INFINITE);
+        error = s->error;
+        if (error != 0) WaitForSingleObject(s->thread, INFINITE);
+    }
+    if (error != 0) {
+        shell_free(s);
+        return error;
+    }
+    *handle = (uint64_t)(uintptr_t)s;
+    return 0;
+}
+
+// Removes the icon, the menu and every hotkey. No other call may be using the handle.
+void grif_win_shell_stop(uint64_t handle) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    if (s == NULL) return;
+    PostMessageW(s->window, SHELL_STOP, 0, 0);
+    WaitForSingleObject(s->thread, INFINITE);
+    shell_free(s);
+}
+
+// Whether the taskbar accepted the icon.
+int32_t grif_win_shell_shown(uint64_t handle) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    return InterlockedCompareExchange(&s->shown, 0, 0) != 0;
+}
+
+uint32_t grif_win_shell_tooltip(uint64_t handle, const uint8_t *tip, size_t tip_len) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    if (!shell_set_tip(s, tip, tip_len)) return ERROR_INVALID_PARAMETER;
+    PostMessageW(s->window, SHELL_TIP, 0, 0);
+    return 0;
+}
+
+// Adds an item to the menu being built: 0 action, 1 disabled, 2 separator.
+uint32_t grif_win_shell_menu_add(uint64_t handle, uint32_t kind, const uint8_t *id, size_t id_len, const uint8_t *label,
+                                 size_t label_len) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    if (id_len > SHELL_ID_CAP || kind > MENU_SEPARATOR) return ERROR_INVALID_PARAMETER;
+    MenuItem item = {.kind = kind, .id_len = id_len, .label = wide(label, label_len)};
+    if (item.label == NULL) return ERROR_INVALID_PARAMETER;
+    if (id_len != 0) memcpy(item.id, id, id_len);
+    AcquireSRWLockExclusive(&s->lock);
+    if (s->next == NULL && (s->next = calloc(1, sizeof *s->next)) != NULL) s->next->refs = 1;
+    Menu *menu = s->next;
+    if (menu != NULL && menu->count == menu->cap) {
+        size_t cap = menu->cap == 0 ? 16 : menu->cap * 2;
+        MenuItem *items = realloc(menu->items, cap * sizeof *items);
+        if (items != NULL) {
+            menu->items = items;
+            menu->cap = cap;
+        }
+    }
+    bool ok = menu != NULL && menu->count < menu->cap;
+    if (ok) menu->items[menu->count++] = item;
+    ReleaseSRWLockExclusive(&s->lock);
+    if (ok) return 0;
+    free(item.label);
+    return ERROR_NOT_ENOUGH_MEMORY;
+}
+
+// Ends the menu being built. `keep` makes it the menu of the next right click; 0 drops it.
+void grif_win_shell_menu_end(uint64_t handle, uint32_t keep) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    AcquireSRWLockExclusive(&s->lock);
+    Menu *old = s->next;
+    if (keep != 0) {
+        old = s->menu;
+        s->menu = s->next;
+    }
+    s->next = NULL;
+    ReleaseSRWLockExclusive(&s->lock);
+    menu_release(old);
+}
+
+// Registers a hotkey under `id` (1 to 0xbfff): MOD_* flags and a set 1 scan code. Returns 0 or a
+// Win32 error, ERROR_NOT_FOUND when the keyboard layout has no such key.
+uint32_t grif_win_shell_register(uint64_t handle, uint32_t id, uint32_t mods, uint32_t scan) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    if (id == 0 || id > 0xbfff || mods > 0xf || scan > 0xffff) return ERROR_INVALID_PARAMETER;
+    return (uint32_t)SendMessageW(s->window, SHELL_REGISTER, id, (LPARAM)((mods << 16) | scan));
+}
+
+uint32_t grif_win_shell_unregister(uint64_t handle, uint32_t id) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    return (uint32_t)SendMessageW(s->window, SHELL_UNREGISTER, id, 0);
+}
+
+// Waits for the next event: 0 none, 1 icon clicked, 2 menu item (`out` gets its id and `*value`
+// the id's length), 3 hotkey (`*value` is its id).
+int32_t grif_win_shell_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, size_t len, uint32_t *value) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    *value = 0;
+    ShellEvent event = {0};
+    ULONGLONG deadline = GetTickCount64() + timeout_ms;
+    AcquireSRWLockExclusive(&s->lock);
+    while (s->queued == 0) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) break;
+        SleepConditionVariableSRW(&s->arrived, &s->lock, (DWORD)(deadline - now), 0);
+    }
+    if (s->queued != 0) {
+        event = s->queue[s->head];
+        s->head = (s->head + 1) % SHELL_QUEUE;
+        s->queued--;
+    }
+    ReleaseSRWLockExclusive(&s->lock);
+    if (event.kind == SHELL_HOTKEY) *value = event.hotkey;
+    if (event.kind == SHELL_MENU) {
+        if (event.id_len > len) return 0;
+        memcpy(out, event.id, event.id_len);
+        *value = (uint32_t)event.id_len;
+    }
+    return event.kind;
 }

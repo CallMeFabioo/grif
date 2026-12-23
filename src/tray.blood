@@ -1,0 +1,484 @@
+//! Tray icon, its menu, and the global shortcuts, which share one native window.
+//!
+//! The app polls `Tray.next`. Every action that ends a session names it, so a late click or key
+//! press never ends the next recording.
+namespace grif
+
+/// One line of the tray menu.
+@derive(Eq, std.Show)
+pub enum TrayItem {
+    Action { id: str, label: str, enabled: bool }
+    Separator
+}
+
+/// What the user asked for through the tray or a global shortcut.
+@derive(Eq, std.Show)
+pub enum TrayAction {
+    /// For the controller: the shortcut, a click on the icon, or the end of one session.
+    Send { event: Event }
+    RecordRegion
+    RecordAgain
+    StartReplay
+    Favorite { index: u64 }
+    ClearFavorites
+    OpenRecent { index: u64 }
+    ClearRecent
+    OpenFolder
+    OpenSettings
+    /// Also the update item: the About window installs updates.
+    OpenAbout
+    Quit
+}
+
+/// The icon could not be created or changed; carries the Win32 error.
+@derive(Copy, Eq, std.Show)
+pub struct TrayError {
+    pub code: u32
+}
+
+const RECENT_LABEL_MAX: u64 = 52u64
+
+/// Hotkey ids an application may use.
+const HOTKEY_ID_MAX: u32 = 0xbfffu32
+
+priv fn tray_item(id: str, label: str) -> TrayItem {
+    TrayItem.Action { id: id.clone(), label: label.clone(), enabled: true }
+}
+
+priv fn tray_label(id: str, label: str) -> TrayItem {
+    TrayItem.Action { id: id.clone(), label: label.clone(), enabled: false }
+}
+
+/// Keeps the end of the text (which identifies a file or folder) and marks the cut with "…".
+pub fn shorten(text: str, max: u64) -> str {
+    let count = 0u64
+    for _ in text.chars() { count += 1u64 }
+    if count <= max { return text.clone() }
+    let out = "…"
+    let i = 0u64
+    for c in text.chars() {
+        if i + max > count { out.push_char(c) }
+        i += 1u64
+    }
+    out
+}
+
+/// The menu while a session is active, `None` otherwise.
+priv fn session_items(shortcut: str, phase: Phase) -> Option<Vec<TrayItem>> {
+    let items: Vec<TrayItem> = match phase {
+        // Discard stays available here when another program holds Esc.
+        .Recording { id, .. } | .Paused { id, .. } => [
+            tray_item("save-${id.value}", "Stop and save ($shortcut)"),
+            tray_item("discard-${id.value}", "Discard recording"),
+        ],
+        .Countdown { id, .. } | .Starting { id, .. } => [tray_item("discard-${id.value}", "Cancel recording")],
+        .Selecting { id } => [tray_item("cancel-selection-${id.value}", "Cancel selection")],
+        .Finishing { .. } => [tray_label("finishing", "Saving GIF…")],
+        _ => return .None,
+    }
+    .Some(items)
+}
+
+/// The tray menu, with the update item when the feed offers one.
+pub fn tray_menu(
+    shortcut: str,
+    release: Option<Release>,
+    can_repeat: bool,
+    recent: [str],
+    favorites: [Favorite],
+    phase: Phase,
+) -> Vec<TrayItem> {
+    if session_items(shortcut, phase) is .Some(active) {
+        let items: Vec<TrayItem> = active.clone()
+        items.push(TrayItem.Separator)
+        items.push(tray_item("quit", "Quit"))
+        return items
+    }
+    let items: Vec<TrayItem> = [
+        tray_item("record", "Record region ($shortcut)"),
+        TrayItem.Action { id: "again", label: "Record last region", enabled: can_repeat },
+        tray_item("replay", "Start replay…"),
+    ]
+    if favorites.len() > 0u64 {
+        items.push(TrayItem.Separator)
+        items.push(tray_label("favorites", "Favorite regions"))
+        for i in 0..favorites.len() {
+            items.push(tray_item("favorite-$i", favorites[i].label()))
+        }
+        items.push(tray_item("clear-favorites", "Clear favorite regions"))
+    }
+    if recent.len() > 0u64 {
+        items.push(TrayItem.Separator)
+        items.push(tray_label("recent", "Recent GIFs"))
+        for i in 0..recent.len() {
+            // Shortened first, so the cut never splits an escaped "&&".
+            let name = shorten(host_file_name(recent[i]) ?? "", RECENT_LABEL_MAX)
+            items.push(tray_item("recent-$i", name.replace("&", "&&")))
+        }
+        items.push(tray_item("clear-recent", "Clear recent list"))
+        items.push(TrayItem.Separator)
+    }
+    if release is .Some(r) {
+        items.push(tray_item("update", "Update to ${r.label()}…"))
+    }
+    items.push(tray_item("output-folder", "Open GIF folder"))
+    items.push(tray_item("config", "Settings…"))
+    items.push(tray_item("about", "About Grif…"))
+    items.push(TrayItem.Separator)
+    items.push(tray_item("quit", "Quit"))
+    items
+}
+
+/// The text over the icon.
+pub fn tray_tooltip(shortcut: str, release: Option<Release>) -> str {
+    match release {
+        .Some(r) => "Grif — $shortcut · update ${r.label()} available",
+        .None => "Grif — $shortcut",
+    }
+}
+
+/// The number after `prefix`, if `id` is exactly that.
+priv fn number_after(id: str, prefix: str) -> Option<u64> {
+    if !id.starts_with(prefix) { return .None }
+    let digits = id[prefix.len()..id.len()].clone()
+    let n = std.num.parse_u64(digits) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    .Some(n)
+}
+
+/// What a menu item does; `None` for headings.
+pub fn tray_action(id: str) -> Option<TrayAction> {
+    if number_after(id, "save-") is .Some(value) {
+        return .Some(TrayAction.Send { event: Event.StopRequested { id: SessionId { value } } })
+    }
+    if number_after(id, "discard-") is .Some(value) {
+        return .Some(TrayAction.Send { event: Event.CancelRequested { id: SessionId { value } } })
+    }
+    if number_after(id, "cancel-selection-") is .Some(value) {
+        return .Some(TrayAction.Send { event: Event.SelectionCancelled { id: SessionId { value } } })
+    }
+    if number_after(id, "favorite-") is .Some(index) { return .Some(TrayAction.Favorite { index }) }
+    if number_after(id, "recent-") is .Some(index) { return .Some(TrayAction.OpenRecent { index }) }
+    match id {
+        "record" => .Some(TrayAction.RecordRegion),
+        "again" => .Some(TrayAction.RecordAgain),
+        "replay" => .Some(TrayAction.StartReplay),
+        "clear-favorites" => .Some(TrayAction.ClearFavorites),
+        "clear-recent" => .Some(TrayAction.ClearRecent),
+        "output-folder" => .Some(TrayAction.OpenFolder),
+        "config" => .Some(TrayAction.OpenSettings),
+        "update" | "about" => .Some(TrayAction.OpenAbout),
+        "quit" => .Some(TrayAction.Quit),
+        _ => .None,
+    }
+}
+
+/// The tray icon and the registered shortcuts. `close` removes both.
+pub linear struct Tray {
+    priv handle: u64
+    priv last_id: u32
+    /// The recording shortcut and its hotkey id.
+    priv shortcut: Option<(u32, Shortcut)>
+    /// Esc, held only while this session records.
+    priv escape: Option<(u32, SessionId)>
+}
+
+/// Shows the icon. If the taskbar is not there yet, Windows adds the icon once it is.
+pub fn Tray.open(tooltip: str) -> Tray needs { WinSys } fails { TrayError } {
+    let (size, pixels) = app_icon(32u32)
+    Tray.start(pixels, size, tooltip)?
+}
+
+priv fn Tray.start(pixels: [u8], size: u32, tooltip: str) -> Tray needs { WinSys } fails { TrayError } {
+    let handle = 0u64
+    let code = WinSys.shell_start(pixels, size, tooltip, mut handle)
+    if code != 0u32 { fail TrayError { code } }
+    Tray { handle, last_id: 0u32, shortcut: .None, escape: .None }
+}
+
+/// Removes the icon and releases every shortcut.
+pub fn Tray.close(move t: Tray) needs { WinSys } {
+    let Tray { handle, last_id: _, shortcut: _, escape: _ } = move t
+    WinSys.shell_stop(handle)
+}
+
+/// Whether the taskbar shows the icon.
+pub fn Tray.is_shown(t: Tray) -> bool needs { WinSys } {
+    WinSys.shell_shown(t.handle) != 0i32
+}
+
+pub fn Tray.set_tooltip(t: Tray, text: str) -> () needs { WinSys } fails { TrayError } {
+    let code = WinSys.shell_tooltip(t.handle, text)
+    if code != 0u32 { fail TrayError { code } }
+}
+
+/// Replaces the menu; one already on screen stays as it is. On failure the previous menu stays.
+pub fn Tray.set_menu(t: Tray, items: [TrayItem]) -> () needs { WinSys } fails { TrayError } {
+    for item in items {
+        let code = match item {
+            .Action { id, label, enabled } =>
+                WinSys.shell_menu_add(t.handle, if enabled { 0u32 } else { 1u32 }, id, label),
+            .Separator => WinSys.shell_menu_add(t.handle, 2u32, "", ""),
+        }
+        if code != 0u32 {
+            WinSys.shell_menu_end(t.handle, 0u32)
+            fail TrayError { code }
+        }
+    }
+    WinSys.shell_menu_end(t.handle, 1u32)
+}
+
+/// Registers `s` under an id no recent registration used: a key press still queued for a
+/// released shortcut then matches nothing.
+priv fn Tray.register(mut t: Tray, s: Shortcut) -> u32 needs { WinSys } fails { ShortcutError } {
+    let id = if t.last_id >= HOTKEY_ID_MAX { 1u32 } else { t.last_id + 1u32 }
+    if t.shortcut is .Some(held) {
+        if held.0 == id { id = if id == HOTKEY_ID_MAX { 1u32 } else { id + 1u32 } }
+    }
+    t.last_id = id
+    let code = WinSys.shell_register(t.handle, id, s.mods, s.scan)
+    // ERROR_HOTKEY_ALREADY_REGISTERED and ERROR_NOT_FOUND.
+    if code == 1409u32 { fail ShortcutError.Conflict }
+    if code == 1168u32 { fail ShortcutError.NoKey }
+    if code != 0u32 { fail ShortcutError.System { code } }
+    id
+}
+
+/// Changes the recording shortcut, or turns it off. The new one is registered before the
+/// previous is released: on a conflict, the previous stays in effect.
+pub fn Tray.set_shortcut(mut t: Tray, next: Option<Shortcut>) -> () needs { WinSys } fails { ShortcutError } {
+    let added: Option<(u32, Shortcut)> = .None
+    if next is .Some(s) {
+        s.require_modifier()?
+        if t.shortcut is .Some(held) {
+            if held.1 == s { return }
+        }
+        added = .Some((t.register(s)?, s))
+    }
+    if t.shortcut is .Some(old) {
+        let code = WinSys.shell_unregister(t.handle, old.0)
+        if code != 0u32 {
+            if added is .Some(new) { let _ = WinSys.shell_unregister(t.handle, new.0) }
+            fail ShortcutError.System { code }
+        }
+    }
+    t.shortcut = added
+}
+
+/// Makes Esc discard this session's recording. The indicator never has the keyboard focus, so
+/// Esc is a global shortcut, held only while recording. When this fails, Stop, the menu and the
+/// shortcut keep working.
+pub fn Tray.arm_escape(mut t: Tray, session: SessionId) -> () needs { WinSys } fails { ShortcutError } {
+    t.disarm_escape()
+    let id = t.register(Shortcut.parse("escape")?)?
+    t.escape = .Some((id, session))
+}
+
+/// Gives Esc back to the other programs.
+pub fn Tray.disarm_escape(mut t: Tray) needs { WinSys } {
+    if t.escape is .Some(held) { let _ = WinSys.shell_unregister(t.handle, held.0) }
+    t.escape = .None
+}
+
+/// What a hotkey id means now; `None` for one already released.
+priv fn Tray.hotkey_action(t: Tray, id: u32) -> Option<TrayAction> {
+    if t.shortcut is .Some(held) {
+        if held.0 == id { return .Some(TrayAction.Send { event: Event.Hotkey }) }
+    }
+    if t.escape is .Some(held) {
+        if held.0 == id { return .Some(TrayAction.Send { event: Event.CancelRequested { id: held.1 } }) }
+    }
+    .None
+}
+
+/// Waits up to `timeout_ms` for the next action. Blocks its task: keep the timeout short.
+pub fn Tray.next(t: Tray, timeout_ms: u32) -> Option<TrayAction> needs { WinSys } {
+    let out = [0u8; 64]
+    let value = 0u32
+    let kind = WinSys.shell_next(t.handle, timeout_ms, mut out, mut value)
+    if kind == 1i32 { return .Some(TrayAction.Send { event: Event.Hotkey }) }
+    if kind == 3i32 { return t.hotkey_action(value) }
+    if kind != 2i32 { return .None }
+    let id = std.text.from_utf8_slice(out[0u64..value.to_u64()]) catch { std.Malformed { .. } => return .None }
+    tray_action(id)
+}
+
+/// The message for a recording shortcut that could not be registered.
+pub fn shortcut_failure(shortcut: str, e: ShortcutError) -> str needs { WinSys } {
+    "could not register shortcut $shortcut (${e.message()}). Choose another in Settings (tray icon)."
+}
+
+priv fn tray_test_target() -> Target {
+    Target {
+        hmonitor: 1i64,
+        monitor: MonitorGeometry { origin: (0i32, 0i32), size: (1920u32, 1080u32), scale: 1.0 },
+        rect: MonitorRect { x: 10u32, y: 20u32, w: 640u32, h: 400u32 },
+    }
+}
+
+/// `id: label`, `(id): label` for a disabled item, `-` for a separator.
+priv fn menu_lines(items: [TrayItem]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(match item {
+            .Action { id, label, enabled } => if enabled { "$id: $label" } else { "($id): $label" },
+            .Separator => "-",
+        })
+    }
+    out
+}
+
+test "an idle menu offers recording and the app's windows" {
+    let items = tray_menu("ctrl+alt+g", .None, false, [], [], Phase.Idle)
+    let expected: Vec<str> = [
+        "record: Record region (ctrl+alt+g)",
+        "(again): Record last region",
+        "replay: Start replay…",
+        "output-folder: Open GIF folder",
+        "config: Settings…",
+        "about: About Grif…",
+        "-",
+        "quit: Quit",
+    ]
+    assert menu_lines(items) == expected
+}
+
+test "favorites and recent GIFs get their own sections" {
+    let t = tray_test_target()
+    let favorite = Favorite { monitor: t.monitor, rect: t.rect, masks: [] }
+    let recent: Vec<str> = [host_join("C:\\Videos", "a & b.gif")]
+    let items = tray_menu("f9", .None, true, recent, [favorite], Phase.Done { id: SessionId { value: 1u64 }, path: "x.gif" })
+    let expected: Vec<str> = [
+        "record: Record region (f9)",
+        "again: Record last region",
+        "replay: Start replay…",
+        "-",
+        "(favorites): Favorite regions",
+        "favorite-0: 640×400 at 10, 20",
+        "clear-favorites: Clear favorite regions",
+        "-",
+        "(recent): Recent GIFs",
+        "recent-0: a && b.gif",
+        "clear-recent: Clear recent list",
+        "-",
+        "output-folder: Open GIF folder",
+        "config: Settings…",
+        "about: About Grif…",
+        "-",
+        "quit: Quit",
+    ]
+    assert menu_lines(items) == expected
+}
+
+test "an active session only offers to end that session" {
+    let id = SessionId { value: 7u64 }
+    let target = tray_test_target()
+    let save: Vec<str> = ["save-7: Stop and save (f9)", "discard-7: Discard recording", "-", "quit: Quit"]
+    let cancel: Vec<str> = ["discard-7: Cancel recording", "-", "quit: Quit"]
+    let selection: Vec<str> = ["cancel-selection-7: Cancel selection", "-", "quit: Quit"]
+    let saving: Vec<str> = ["(finishing): Saving GIF…", "-", "quit: Quit"]
+    assert menu_lines(tray_menu("f9", .None, true, [], [], Phase.Recording { id, target })) == save
+    assert menu_lines(tray_menu("f9", .None, true, [], [], Phase.Paused { id, target })) == save
+    assert menu_lines(tray_menu("f9", .None, true, [], [], Phase.Countdown { id, target })) == cancel
+    assert menu_lines(tray_menu("f9", .None, true, [], [], Phase.Starting { id, target })) == cancel
+    assert menu_lines(tray_menu("f9", .None, true, [], [], Phase.Selecting { id })) == selection
+    assert menu_lines(tray_menu("f9", .None, true, [], [], Phase.Finishing { id })) == saving
+}
+
+test "menu items map to actions that name their session" {
+    let id = SessionId { value: 12u64 }
+    assert tray_action("save-12") == .Some(TrayAction.Send { event: Event.StopRequested { id } })
+    assert tray_action("discard-12") == .Some(TrayAction.Send { event: Event.CancelRequested { id } })
+    assert tray_action("cancel-selection-12") == .Some(TrayAction.Send { event: Event.SelectionCancelled { id } })
+    assert tray_action("favorite-3") == .Some(TrayAction.Favorite { index: 3u64 })
+    assert tray_action("recent-0") == .Some(TrayAction.OpenRecent { index: 0u64 })
+    assert tray_action("update") == .Some(TrayAction.OpenAbout)
+    for heading in ["favorites", "recent", "finishing", "save-", "save-x", ""] {
+        assert tray_action(heading) is .None
+    }
+    // Every enabled item does something.
+    let t = tray_test_target()
+    let favorite = Favorite { monitor: t.monitor, rect: t.rect, masks: [] }
+    let recent: Vec<str> = ["a.gif"]
+    for item in tray_menu("f9", .None, true, recent, [favorite], Phase.Idle) {
+        if item is .Action { id: item_id, label: _, enabled } {
+            assert (tray_action(item_id) is .Some(_)) == enabled
+        }
+    }
+}
+
+test "long names keep their end" {
+    assert shorten("abc.gif", 7u64) == "abc.gif"
+    assert shorten("ação🎞.gif", 6u64) == "…🎞.gif"
+}
+
+test "the tooltip names the shortcut" {
+    assert tray_tooltip("ctrl+alt+g", .None) == "Grif — ctrl+alt+g"
+}
+
+test "shortcuts register, conflict, change and release" {
+    provide { std.sys.Host, WinSys } {
+        // No icon, and keys that no keyboard here has.
+        let first = Tray.start([], 0u32, "test")?
+        let second = Tray.start([], 0u32, "test") catch { e => {
+            first.close()
+            fail e
+        } }
+        let verdict = shortcut_verdict(mut first, mut second)
+        first.close()
+        second.close()
+        assert verdict == ""
+    }
+}
+
+/// The first broken expectation, or an empty text: an `assert` here would skip `close`.
+priv fn shortcut_verdict(mut first: Tray, mut second: Tray) -> str needs { WinSys } {
+    try {
+        let a = Shortcut.parse("ctrl+alt+shift+super+f22")?
+        let b = Shortcut.parse("ctrl+alt+shift+super+f23")?
+        let plain = Shortcut.parse("g")?
+        if first.is_shown() { return "an icon without pixels" }
+        first.set_shortcut(.Some(a))?
+        // Again, and to the same one: nothing changes.
+        first.set_shortcut(.Some(a))?
+        if !refuses(mut second, a, ShortcutError.Conflict) { return "no conflict" }
+        if !refuses(mut second, plain, ShortcutError.NeedsModifier { text: "g" }) { return "a plain key" }
+        second.set_shortcut(.Some(b))?
+        // A refused change keeps the previous shortcut.
+        if !refuses(mut second, a, ShortcutError.Conflict) { return "no second conflict" }
+        if !refuses(mut first, b, ShortcutError.Conflict) { return "the previous shortcut was lost" }
+        let .Some(held) = first.shortcut else { return "no shortcut" }
+        if first.hotkey_action(held.0) != .Some(TrayAction.Send { event: Event.Hotkey }) { return "wrong action" }
+        first.set_shortcut(.None)?
+        if first.hotkey_action(held.0) is .Some(_) { return "a released shortcut still acts" }
+        second.set_shortcut(.Some(a))?
+        first.set_shortcut(.Some(b))?
+        if first.next(0u32) is .Some(_) { return "an event from nowhere" }
+        ""
+    } catch { e => e.message() }
+}
+
+priv fn refuses(mut t: Tray, s: Shortcut, expected: ShortcutError) -> bool needs { WinSys } {
+    let result: Result<bool, ShortcutError> = try {
+        t.set_shortcut(.Some(s))?
+        .Ok(true)
+    } catch { e => .Err(e) }
+    result == .Err(expected.clone())
+}
+
+test "the native menu takes any item and rejects bad text" {
+    provide { std.sys.Host, WinSys } {
+        let t = Tray.start([], 0u32, "test")?
+        let accepted = accepts_menu(t, tray_menu("f9", .None, true, [], [], Phase.Idle))
+        let nul = accepts_menu(t, [tray_item("a", "a\0b")])
+        t.close()
+        assert accepted
+        assert !nul
+    }
+}
+
+priv fn accepts_menu(t: Tray, items: [TrayItem]) -> bool needs { WinSys } {
+    try {
+        t.set_menu(items)?
+        true
+    } catch { TrayError { .. } => false }
+}

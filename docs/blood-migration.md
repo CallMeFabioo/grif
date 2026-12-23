@@ -20,7 +20,8 @@ app replaces every module.
 | 1 | Runtime logic: `pipeline`, `replay`, `clock`, `neuquant` (same palettes and indices as the Rust encoder), `net` | Done, except parallel encoding: Blood uses one encoder task |
 | 2a | Windows base in `native/grif_win.c` and `win`: monitors, DPI, local time, Windows Graphics Capture (`capture`), WinHTTP (`WebGet`), and the `--record-region` command (`cli`, `main`) | Done, verified with live recordings and the signed release feed |
 | 2b | File actions (`file_actions`: rename, recycle, copy, drag, open, reveal) and start with Windows (`autostart`) | Done; drag, open and reveal still need a run from the UI |
-| 2c | Demo input hooks and effects during capture, tray, hotkeys, selector/indicator windows | Pending |
+| 2c | Tray icon, menu and tooltip (`tray`) and global shortcuts (`shortcut`, Esc while recording) | Done; the app loop that polls `Tray.next` comes with the UI |
+| 2d | Demo input hooks and effects during capture, selector/indicator windows | Pending |
 | 3 | UI in `pkg/ui` (native windows, text, controls) replacing Rune | Pending |
 | 4 | Packaging, installer, CI and Windows release flow on Blood; then delete Rust | Pending |
 
@@ -34,6 +35,8 @@ app replaces every module.
   pending frame with `std.mem.take` does not borrow the timeline.
 
 - `native/grif_win.c` holds only COM/WinRT and Win32 calls; policy (timing, masks, limits) stays in Blood.
+- The tray and the hotkeys share one hidden top-level window on its own thread. Rune uses a message-only
+  window, which never gets `TaskbarCreated`, so its icon is lost when Explorer restarts.
 - Tasks are scoped, so `record_screen` blocks its own task and `RecordControl` pauses, stops or discards it.
 
 ## Try it

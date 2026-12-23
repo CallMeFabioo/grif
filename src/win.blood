@@ -36,6 +36,15 @@ pub extern service WinSys {
     fn run_exists(name: [u8]) -> i32 = "grif_win_run_exists"
     fn run_set(name: [u8], command: [u8]) -> u32 = "grif_win_run_set"
     fn run_delete(name: [u8]) -> u32 = "grif_win_run_delete"
+    fn shell_start(rgba: [u8], size: u32, tip: [u8], mut handle: u64) -> u32 = "grif_win_shell_start"
+    fn shell_stop(handle: u64) = "grif_win_shell_stop"
+    fn shell_shown(handle: u64) -> i32 = "grif_win_shell_shown"
+    fn shell_tooltip(handle: u64, tip: [u8]) -> u32 = "grif_win_shell_tooltip"
+    fn shell_menu_add(handle: u64, kind: u32, id: [u8], label: [u8]) -> u32 = "grif_win_shell_menu_add"
+    fn shell_menu_end(handle: u64, keep: u32) = "grif_win_shell_menu_end"
+    fn shell_register(handle: u64, id: u32, mods: u32, scan: u32) -> u32 = "grif_win_shell_register"
+    fn shell_unregister(handle: u64, id: u32) -> u32 = "grif_win_shell_unregister"
+    fn shell_next(handle: u64, timeout_ms: u32, mut out: [u8], mut value: u32) -> i32 = "grif_win_shell_next"
 }
 
 /// Monitor containing the point in global physical pixels.
