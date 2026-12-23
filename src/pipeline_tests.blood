@@ -19,7 +19,7 @@ fn shade_of(red: u8) -> u64 {
 }
 
 /// One recording: what is wrong with it, or "".
-fn random_recording(mut t: std.Tape, dir: str, unique: u64) -> str needs { std.sys.Fs, std.tasks.Tasks, WinSys } fails { std.sys.IoError, image.Error } {
+fn random_recording(mut t: std.Tape, dir: str, unique: u64) -> str needs { std.sys.Fs, std.tasks.Tasks, FileSys } fails { std.sys.IoError, image.Error } {
     let cfg = PipelineConfig.new(16u32, 8u32, [5u32, 15u32, 30u32, 50u32][t.pick(4u64)])
     cfg.queue_max_frames = 1u64 + t.pick(3u64)
     let frames: Vec<(RgbaFrame, u64)> = []
@@ -69,7 +69,7 @@ fn random_recording(mut t: std.Tape, dir: str, unique: u64) -> str needs { std.s
 }
 
 test "random recordings keep their time, order and files" {
-    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
         verify.property(seed: 11, trials: 300) { mut t =>
             let wrong = try {
                 let d = std.r#test.TempDir.with_prefix("grif-any")?
@@ -102,7 +102,7 @@ test "random recordings keep their time, order and files" {
 }
 
 test "a file that cannot be written fails the recording" {
-    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-read-only")?
         defer d.close_quiet()
         let path = host_join(d.path(), "x")
@@ -120,7 +120,7 @@ test "a file that cannot be written fails the recording" {
 }
 
 test "a folder that cannot be made fails the recording" {
-    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-no-folder")?
         defer d.close_quiet()
         std.sys.write_text(host_join(d.path(), "file"), "")?

@@ -342,7 +342,7 @@ pub fn record_frames(
     frames: [(RgbaFrame, u64)],
     stop_us: u64,
     stamp: Stamp,
-) -> Finished needs { std.sys.Fs, std.tasks.Tasks, WinSys } fails { RecordError } {
+) -> Finished needs { std.sys.Fs, std.tasks.Tasks, FileSys } fails { RecordError } {
     if cfg.width == 0u32 || cfg.height == 0u32 || cfg.width > 65535u32 || cfg.height > 65535u32 {
         fail RecordError.InvalidSize
     }
@@ -430,7 +430,7 @@ test "queue capacity fits the budget between one and the frame cap" {
 }
 
 test "gif duration matches real duration including a static segment" {
-    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-pipe-dur")?
         defer d.close_quiet()
         let frames = [(pipe_frame(0u8), 10_000u64), (pipe_frame(100u8), 500_000u64), (pipe_frame(200u8), 1_000_000u64)]
@@ -449,7 +449,7 @@ test "gif duration matches real duration including a static segment" {
 }
 
 test "repeated frames do not create new frames but preserve time" {
-    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-pipe-dup")?
         defer d.close_quiet()
         let frames: Vec<(RgbaFrame, u64)> = Vec.new()
@@ -464,7 +464,7 @@ test "repeated frames do not create new frames but preserve time" {
 }
 
 test "a saturated queue never blocks the producer and preserves duration" {
-    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-pipe-sat")?
         defer d.close_quiet()
         let cfg = PipelineConfig.new(16u32, 8u32, 50u32)
@@ -534,7 +534,7 @@ priv fn mixed_frames() -> Vec<RgbaFrame> {
 }
 
 /// Encodes `frames` with `workers`; the statistics and the file.
-priv fn encode_with(frames: [RgbaFrame], workers: u64) -> (Result<EncodeStats, RecordError>, Vec<u8>) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, WinSys } fails { std.sys.IoError } {
+priv fn encode_with(frames: [RgbaFrame], workers: u64) -> (Result<EncodeStats, RecordError>, Vec<u8>) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError } {
     let d = std.r#test.TempDir.with_prefix("grif-workers")?
     defer d.close_quiet()
     let (temp, fd) = TempGif.create(d.path(), workers)?
@@ -556,7 +556,7 @@ priv fn encode_with(frames: [RgbaFrame], workers: u64) -> (Result<EncodeStats, R
 }
 
 test "several workers write the same bytes as one" {
-    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
         let frames = mixed_frames()
         let (stats, one) = encode_with(frames, 1u64)?
         assert stats == Result<EncodeStats, RecordError>.Ok(EncodeStats { frames: 12u64, total_cs: 126u64 })
@@ -572,7 +572,7 @@ test "several workers write the same bytes as one" {
 }
 
 test "a bad frame fails with several workers after the ones before it" {
-    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
         let frames = mixed_frames()
         let (_, whole) = encode_with(frames, 1u64)?
         frames[6u64] = pipe_frame(1u8)

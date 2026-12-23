@@ -188,7 +188,7 @@ priv fn check_exe(exe: [u8], version: semver.Version, private: [str]) fails { Ex
     }
 }
 
-priv fn inno_setup() -> str needs { WinSys, std.sys.Fs } fails { ExportError } {
+priv fn inno_setup() -> str needs { HostSys, std.sys.Fs } fails { ExportError } {
     for folder in [
         "${env_var("LOCALAPPDATA") ?? ""}\\Programs",
         env_var("ProgramFiles(x86)") ?? "",
@@ -200,7 +200,7 @@ priv fn inno_setup() -> str needs { WinSys, std.sys.Fs } fails { ExportError } {
     fail ExportError { message: "Inno Setup 6 not found. Install it with: winget install JRSoftware.InnoSetup" }
 }
 
-pub fn package_release(args: [str]) -> str needs { WinSys, ExeResources, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ExportError } {
+pub fn package_release(args: [str]) -> str needs { HostSys, ExeResources, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ExportError } {
     let o = package_options(args)?
     let version = project_version()?
     let label = version.to_str()

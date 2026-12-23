@@ -174,7 +174,7 @@ priv fn capture_step(
     timing: std.sync.Mutex<Timing>,
     wait_ms: u32,
     mut buf: Vec<u8>,
-) -> CaptureStep needs { WinSys, std.sys.Clock } fails { CaptureError } {
+) -> CaptureStep needs { CaptureSys, std.sys.Clock } fails { CaptureError } {
     let now = clock_ticks()
     let running = timing.with { mut t =>
         if t.elapsed(now) >= t.limit_us { let _ = t.stop(now) }
@@ -184,7 +184,7 @@ priv fn capture_step(
     let size = rect.w.to_u64() * rect.h.to_u64() * 4u64
     if buf.len() != size { buf = Vec.filled(size, 0u8) }
     let ticks = 0i64
-    let result = WinSys.capture_next(handle, wait_ms, mut buf, mut ticks)
+    let result = CaptureSys.next(handle, wait_ms, mut buf, mut ticks)
     if result == 0i32 { return .Idle }
     if result == -1i32 { fail CaptureError.Closed }
     if result == -2i32 { fail CaptureError.ResolutionChanged }
@@ -225,7 +225,7 @@ priv fn Painter.new(target: Target, opts: CaptureOptions) -> Painter {
 }
 
 /// Ends the observation. Call when the recording is over, however it ended.
-priv fn Painter.close(mut p: Painter) needs { WinSys } { p.demo.pause() }
+priv fn Painter.close(mut p: Painter) needs { InputSys } { p.demo.pause() }
 
 priv fn Painter.step(
     mut p: Painter,
@@ -234,7 +234,7 @@ priv fn Painter.step(
     masks: [MonitorRect],
     timing: std.sync.Mutex<Timing>,
     mut buf: Vec<u8>,
-) -> CaptureStep needs { WinSys, std.sys.Clock } fails { CaptureError } {
+) -> CaptureStep needs { DisplaySys, CaptureSys, InputSys, std.sys.Clock } fails { CaptureError } {
     if !p.enabled { return capture_step(handle, rect, masks, timing, CAPTURE_POLL_MS, mut buf)? }
     let before = timing.with { mut t => t.interval }
     if before == Interval.Paused {
@@ -272,7 +272,7 @@ priv fn Painter.paint(
     mut p: Painter,
     masks: [MonitorRect],
     timing: std.sync.Mutex<Timing>,
-) -> CaptureStep needs { WinSys, std.sys.Clock } fails { CaptureError } {
+) -> CaptureStep needs { DisplaySys, InputSys, std.sys.Clock } fails { CaptureError } {
     let now = clock_ticks()
     if now < p.next { return .Idle }
     let (interval, time) = timing.with { mut t => (t.interval, t.frame_time(.Some(now), now)) }
@@ -300,14 +300,14 @@ priv fn Painter.paint(
 }
 
 /// Checks the target again and starts the native capture.
-priv fn capture_open(target: Target, opts: CaptureOptions) -> u64 needs { WinSys } fails { CaptureError } {
+priv fn capture_open(target: Target, opts: CaptureOptions) -> u64 needs { DisplaySys, CaptureSys } fails { CaptureError } {
     let .Some(current) = monitor_geometry(target.hmonitor) else { fail CaptureError.MonitorGone }
     if current != target.monitor { fail CaptureError.MonitorChanged }
     let r = target.rect
     if !r.fits(current.size) { fail CaptureError.OutsideMonitor }
     if !validate_masks(r, opts.masks) { fail CaptureError.InvalidMasks }
     let handle = 0u64
-    let code = WinSys.capture_start(target.hmonitor, r.x, r.y, r.w, r.h, if opts.cursor { 1u32 } else { 0u32 }, mut handle)
+    let code = CaptureSys.start(target.hmonitor, r.x, r.y, r.w, r.h, if opts.cursor { 1u32 } else { 0u32 }, mut handle)
     if code < 0i32 || handle == 0u64 { fail CaptureError.Start { code } }
     handle
 }
@@ -324,7 +324,7 @@ pub fn record_screen(
     discarded: std.sync.Atomic<bool>,
     started: std.sync.Atomic<bool>,
     written: std.sync.Atomic<u64>,
-) -> Option<Captured> needs { WinSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { CaptureError } {
+) -> Option<Captured> needs { DisplaySys, CaptureSys, InputSys, FileSys, HostSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { CaptureError } {
     let cfg = PipelineConfig.new(target.rect.w, target.rect.h, opts.fps)
     if cfg.frame_bytes() > cfg.queue_budget { fail CaptureError.Record { error: RecordError.OverBudget } }
     if opts.replay_secs is .Some(seconds) {
@@ -343,14 +343,14 @@ priv fn record_gif(
     discarded: std.sync.Atomic<bool>,
     started: std.sync.Atomic<bool>,
     written: std.sync.Atomic<u64>,
-) -> Option<Captured> needs { WinSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { CaptureError } {
+) -> Option<Captured> needs { DisplaySys, CaptureSys, InputSys, FileSys, HostSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { CaptureError } {
     let painter = Painter.new(target, opts)
     let handle = capture_open(target, opts)?
     let created: Result<(TempGif, std.os.Fd), std.sys.IoError> = try { .Ok(TempGif.create(dir, unique)?) } catch { e => .Err(e) }
     let (temp, fd) = match move created {
         .Ok((temp, fd)) => (move temp, move fd),
         .Err(_) => {
-            WinSys.capture_stop(handle)
+            CaptureSys.stop(handle)
             fail CaptureError.Record { error: RecordError.Create }
         }
     }
@@ -366,7 +366,7 @@ priv fn record_gif(
         } catch { e => .Err(e) }
         painter.close()
         queue.close()
-        WinSys.capture_stop(handle)
+        CaptureSys.stop(handle)
         (std.tasks.Task.join(move worker), pumped)
     }
     std.sync.Channel.release(move queue)
@@ -409,7 +409,7 @@ priv fn pump_gif(
     mut painter: Painter,
     cfg: PipelineConfig,
     queue: std.sync.Channel<Timed<RgbaFrame>>,
-) -> (u64, u64) needs { WinSys, std.sys.Clock } fails { CaptureError } {
+) -> (u64, u64) needs { DisplaySys, CaptureSys, InputSys, std.sys.Clock } fails { CaptureError } {
     let p = Pipeline.new(cfg)
     let buf: Vec<u8> = Vec.new()
     let seen = 0u64
@@ -437,7 +437,7 @@ priv fn record_replay(
     timing: std.sync.Mutex<Timing>,
     discarded: std.sync.Atomic<bool>,
     started: std.sync.Atomic<bool>,
-) -> Option<Captured> needs { WinSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { CaptureError } {
+) -> Option<Captured> needs { DisplaySys, CaptureSys, InputSys, FileSys, HostSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { CaptureError } {
     let r = Replay.new(cfg, seconds) catch { e => fail CaptureError.Record { error: e } }
     let window = r.window_us
     let painter = Painter.new(target, opts)
@@ -453,7 +453,7 @@ priv fn record_replay(
         } catch { e => .Err(e) }
         painter.close()
         queue.close()
-        WinSys.capture_stop(handle)
+        CaptureSys.stop(handle)
         (std.tasks.Task.join(move worker), pumped)
     }
     std.sync.Channel.release(move queue)
@@ -478,7 +478,7 @@ priv fn pump_replay(
     mut painter: Painter,
     mut r: Replay,
     queue: std.sync.Channel<ReplaySegment>,
-) -> u64 needs { WinSys, std.sys.Clock } fails { CaptureError } {
+) -> u64 needs { DisplaySys, CaptureSys, InputSys, std.sys.Clock } fails { CaptureError } {
     let buf: Vec<u8> = Vec.new()
     let seen = 0u64
     loop {

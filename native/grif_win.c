@@ -1,4 +1,4 @@
-// Windows services for the Blood port, behind a small C ABI (`src/win.blood` declares it).
+// The Windows side of the ports in `src/native.blood`.
 //
 // Everything policy-related (timing, masks, queues, limits) lives in Blood. This file only
 // wraps what needs COM/WinRT or Win32 structs: monitors, Windows Graphics Capture, WinHTTP,
@@ -31,18 +31,18 @@
 
 // ---- Desktop -----------------------------------------------------------------------------
 
-void grif_win_enable_dpi_awareness(void) {
+void grif_enable_dpi_awareness(void) {
     // Fails when already set, which is fine.
     (void)SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 }
 
-int64_t grif_win_monitor_at(int32_t x, int32_t y) {
+int64_t grif_monitor_at(int32_t x, int32_t y) {
     POINT p = {x, y};
     return (int64_t)(intptr_t)MonitorFromPoint(p, MONITOR_DEFAULTTONULL);
 }
 
 // Fills `[left, top, width, height, dpi]`; 0 when the monitor no longer exists.
-int32_t grif_win_monitor_geometry(int64_t monitor, int32_t *out, size_t len) {
+int32_t grif_monitor_geometry(int64_t monitor, int32_t *out, size_t len) {
     MONITORINFO info = {.cbSize = sizeof info};
     HMONITOR h = (HMONITOR)(intptr_t)monitor;
     if (len < 5 || !GetMonitorInfoW(h, &info)) return 0;
@@ -57,7 +57,7 @@ int32_t grif_win_monitor_geometry(int64_t monitor, int32_t *out, size_t len) {
 }
 
 // Fills `[x, y]` in global physical pixels; 0 when Windows does not tell.
-int32_t grif_win_cursor(int32_t *out, size_t len) {
+int32_t grif_cursor(int32_t *out, size_t len) {
     POINT p;
     if (len < 2 || !GetCursorPos(&p)) return 0;
     out[0] = p.x;
@@ -66,7 +66,7 @@ int32_t grif_win_cursor(int32_t *out, size_t len) {
 }
 
 // Fills `[year, month, day, hour, minute, second]`.
-void grif_win_local_time(uint16_t *out, size_t len) {
+void grif_local_time(uint16_t *out, size_t len) {
     SYSTEMTIME t;
     GetLocalTime(&t);
     if (len < 6) return;
@@ -79,7 +79,7 @@ void grif_win_local_time(uint16_t *out, size_t len) {
 }
 
 // The performance counter in 100 ns units, the base of the frames' SystemRelativeTime.
-int64_t grif_win_ticks(void) {
+int64_t grif_ticks(void) {
     LARGE_INTEGER c, f;
     QueryPerformanceCounter(&c);
     QueryPerformanceFrequency(&f);
@@ -237,7 +237,7 @@ static void close_object(IUnknown *object) {
     }
 }
 
-void grif_win_capture_stop(uint64_t handle) {
+void grif_capture_stop(uint64_t handle) {
     Capture *c = (Capture *)(uintptr_t)handle;
     if (c == NULL) return;
     if (c->pool != NULL && c->arrived_token.value != 0) c->pool->lpVtbl->remove_FrameArrived(c->pool, c->arrived_token);
@@ -400,7 +400,7 @@ static void CALLBACK open_spare(PTP_CALLBACK_INSTANCE instance, void *param) {
 
 // Gets ready for a capture that will probably start soon, or drops what that prepared. Returns
 // at once; any thread.
-void grif_win_capture_warm(uint32_t on) {
+void grif_capture_warm(uint32_t on) {
     ID3D11Device *device = NULL;
     ID3D11DeviceContext *context = NULL;
     AcquireSRWLockExclusive(&spare_lock);
@@ -419,8 +419,8 @@ void grif_win_capture_warm(uint32_t on) {
 }
 
 // Starts capturing the `w` x `h` crop at `x, y` of a monitor. Returns an HRESULT; on success
-// `*out` is a handle for `grif_win_capture_next` and `grif_win_capture_stop`.
-int32_t grif_win_capture_start(int64_t monitor, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t cursor, uint64_t *out) {
+// `*out` is a handle for `grif_capture_next` and `grif_capture_stop`.
+int32_t grif_capture_start(int64_t monitor, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t cursor, uint64_t *out) {
     *out = 0;
     if (w == 0 || h == 0) return E_INVALIDARG;
     if (!InitOnceExecuteOnce(&mta, keep_mta, NULL, NULL)) return E_FAIL;
@@ -434,7 +434,7 @@ int32_t grif_win_capture_start(int64_t monitor, uint32_t x, uint32_t y, uint32_t
     HRESULT hr = c->event == NULL ? HRESULT_FROM_WIN32(GetLastError()) : create_device(c);
     if (SUCCEEDED(hr)) hr = start_session(c, (HMONITOR)(intptr_t)monitor, cursor != 0);
     if (FAILED(hr)) {
-        grif_win_capture_stop((uint64_t)(uintptr_t)c);
+        grif_capture_stop((uint64_t)(uintptr_t)c);
         return hr;
     }
     *out = (uint64_t)(uintptr_t)c;
@@ -483,7 +483,7 @@ static int32_t read_frame(Capture *c, CaptureFrame *frame, uint8_t *out, int64_t
 
 // Waits up to `timeout_ms` for the next frame and writes it to `out` (exactly w * h * 4 bytes).
 // One thread at a time.
-int32_t grif_win_capture_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, size_t len, int64_t *ticks) {
+int32_t grif_capture_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, size_t len, int64_t *ticks) {
     Capture *c = (Capture *)(uintptr_t)handle;
     *ticks = 0;
     if (c == NULL || len != (size_t)c->w * c->h * 4) return NEXT_FAILED;
@@ -511,7 +511,7 @@ typedef struct {
     HINTERNET session, connection, request;
 } Http;
 
-void grif_win_http_close(uint64_t handle) {
+void grif_http_close(uint64_t handle) {
     Http *http = (Http *)(uintptr_t)handle;
     if (http == NULL) return;
     if (http->request != NULL) WinHttpCloseHandle(http->request);
@@ -539,7 +539,7 @@ static bool http_number(HINTERNET request, DWORD query, DWORD *value) {
 // Sends `GET https://host:port/path`. Returns 0 or a Win32 error. On success `*out` is a handle,
 // `*status` the HTTP status and `*length` the declared body length or -1. WinHTTP's default
 // policy refuses redirects from https to http.
-uint32_t grif_win_http_get(const uint8_t *host, size_t host_len, uint16_t port, const uint8_t *path, size_t path_len,
+uint32_t grif_http_get(const uint8_t *host, size_t host_len, uint16_t port, const uint8_t *path, size_t path_len,
                            const uint8_t *agent, size_t agent_len, uint64_t *out, uint32_t *status, int64_t *length) {
     *out = 0;
     *status = 0;
@@ -563,7 +563,7 @@ uint32_t grif_win_http_get(const uint8_t *host, size_t host_len, uint16_t port, 
     free(path_w);
     free(agent_w);
     if (error != 0) {
-        grif_win_http_close((uint64_t)(uintptr_t)http);
+        grif_http_close((uint64_t)(uintptr_t)http);
         return error;
     }
     DWORD value = 0;
@@ -574,7 +574,7 @@ uint32_t grif_win_http_get(const uint8_t *host, size_t host_len, uint16_t port, 
 }
 
 // Reads body bytes; `*read` is 0 at the end. Returns 0 or a Win32 error.
-uint32_t grif_win_http_read(uint64_t handle, uint8_t *out, size_t len, uint32_t *read) {
+uint32_t grif_http_read(uint64_t handle, uint8_t *out, size_t len, uint32_t *read) {
     Http *http = (Http *)(uintptr_t)handle;
     DWORD n = 0;
     *read = 0;
@@ -587,7 +587,7 @@ uint32_t grif_win_http_read(uint64_t handle, uint8_t *out, size_t len, uint32_t 
 
 // The system's text for a Win32 error or an HRESULT, as UTF-8 without the final line break.
 // Returns the number of bytes written.
-size_t grif_win_error_text(uint32_t code, uint8_t *out, size_t len) {
+size_t grif_error_text(uint32_t code, uint8_t *out, size_t len) {
     wchar_t text[512];
     DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, code, 0, text, 512, NULL);
     while (n > 0 && (text[n - 1] == L'\r' || text[n - 1] == L'\n' || text[n - 1] == L' ')) n--;
@@ -597,7 +597,7 @@ size_t grif_win_error_text(uint32_t code, uint8_t *out, size_t len) {
 
 // Renames within a volume and refuses to replace an existing entry, even one created
 // concurrently. Returns 0 or a Win32 error.
-uint32_t grif_win_move_new(const uint8_t *from, size_t from_len, const uint8_t *to, size_t to_len) {
+uint32_t grif_move_new(const uint8_t *from, size_t from_len, const uint8_t *to, size_t to_len) {
     wchar_t *source = wide(from, from_len), *target = wide(to, to_len);
     DWORD error = ERROR_INVALID_NAME;
     if (source != NULL && target != NULL) error = MoveFileExW(source, target, 0) ? 0 : GetLastError();
@@ -625,7 +625,7 @@ static uint32_t shell_open(const wchar_t *file, const wchar_t *arguments) {
 }
 
 // Opens a file with its default application or a folder in Explorer.
-uint32_t grif_win_open(const uint8_t *path, size_t len) {
+uint32_t grif_open(const uint8_t *path, size_t len) {
     wchar_t *full = full_path(path, len);
     if (full == NULL) return ERROR_INVALID_NAME;
     uint32_t error = shell_open(full, NULL);
@@ -634,7 +634,7 @@ uint32_t grif_win_open(const uint8_t *path, size_t len) {
 }
 
 // Opens the folder in Explorer with the file selected.
-uint32_t grif_win_reveal(const uint8_t *path, size_t len) {
+uint32_t grif_reveal(const uint8_t *path, size_t len) {
     wchar_t *full = full_path(path, len);
     if (full == NULL) return ERROR_INVALID_NAME;
     // A Windows file name cannot contain a quote, so quoting is enough.
@@ -684,7 +684,7 @@ static HRESULT recycle_item(IShellItem *item, void *context) {
 }
 
 // Moves a file to the Recycle Bin, never deleting it when recycling is unavailable.
-int32_t grif_win_recycle(const uint8_t *path, size_t len) {
+int32_t grif_recycle(const uint8_t *path, size_t len) {
     return with_item(path, len, recycle_item, NULL);
 }
 
@@ -716,7 +716,7 @@ static HRESULT copy_item(IShellItem *item, void *context) {
 }
 
 // Puts the file itself on the clipboard.
-int32_t grif_win_copy_file(const uint8_t *path, size_t len) {
+int32_t grif_copy_file(const uint8_t *path, size_t len) {
     return with_item(path, len, copy_item, NULL);
 }
 
@@ -742,7 +742,7 @@ static HRESULT drag_item(IShellItem *item, void *context) {
 
 // Runs the modal drag loop. Call on the window's thread while the left button is down;
 // cancelling is a normal outcome.
-int32_t grif_win_drag_file(const uint8_t *path, size_t len) {
+int32_t grif_drag_file(const uint8_t *path, size_t len) {
     return with_item(path, len, drag_item, NULL);
 }
 
@@ -778,7 +778,7 @@ static HRESULT offer_item(IShellItem *item, void *context) {
 
 // What a copy or drag would offer: the number of files and the first one's path. Lets tests
 // check the data object without touching the clipboard.
-int32_t grif_win_offered_file(const uint8_t *path, size_t path_len, uint8_t *out, size_t len, uint32_t *count, uint32_t *written) {
+int32_t grif_offered_file(const uint8_t *path, size_t path_len, uint8_t *out, size_t len, uint32_t *count, uint32_t *written) {
     *count = 0;
     *written = 0;
     Offer offer = {out, len, count, written};
@@ -788,7 +788,7 @@ int32_t grif_win_offered_file(const uint8_t *path, size_t path_len, uint8_t *out
 // ---- Start with Windows ------------------------------------------------------------------
 
 // The running executable's path as UTF-8; returns the bytes written, 0 on failure.
-size_t grif_win_exe_path(uint8_t *out, size_t len) {
+size_t grif_exe_path(uint8_t *out, size_t len) {
     static const DWORD CAP = 32768;
     wchar_t *path = calloc(CAP, sizeof *path);
     if (path == NULL || len > INT_MAX) {
@@ -802,7 +802,7 @@ size_t grif_win_exe_path(uint8_t *out, size_t len) {
 }
 
 // The values below live under `key` of the current user: the `Run` key, or a test's own.
-int32_t grif_win_run_exists(const uint8_t *key, size_t key_len, const uint8_t *name, size_t len) {
+int32_t grif_run_exists(const uint8_t *key, size_t key_len, const uint8_t *name, size_t len) {
     wchar_t *at = wide(key, key_len), *value = wide(name, len);
     bool found = at != NULL && value != NULL &&
                  RegGetValueW(HKEY_CURRENT_USER, at, value, RRF_RT_ANY, NULL, NULL, NULL) == ERROR_SUCCESS;
@@ -812,7 +812,7 @@ int32_t grif_win_run_exists(const uint8_t *key, size_t key_len, const uint8_t *n
 }
 
 // Sets the `name` value to `command`. Returns 0 or a Win32 error.
-uint32_t grif_win_run_set(const uint8_t *key, size_t key_len, const uint8_t *name, size_t name_len, const uint8_t *command, size_t command_len) {
+uint32_t grif_run_set(const uint8_t *key, size_t key_len, const uint8_t *name, size_t name_len, const uint8_t *command, size_t command_len) {
     wchar_t *at = wide(key, key_len), *value = wide(name, name_len), *text = wide(command, command_len);
     LSTATUS status = ERROR_INVALID_PARAMETER;
     if (at != NULL && value != NULL && text != NULL) {
@@ -825,7 +825,7 @@ uint32_t grif_win_run_set(const uint8_t *key, size_t key_len, const uint8_t *nam
 }
 
 // Deletes the `name` value; a missing value is fine. Returns 0 or a Win32 error.
-uint32_t grif_win_run_delete(const uint8_t *key, size_t key_len, const uint8_t *name, size_t len) {
+uint32_t grif_run_delete(const uint8_t *key, size_t key_len, const uint8_t *name, size_t len) {
     wchar_t *at = wide(key, key_len), *value = wide(name, len);
     LSTATUS status = at == NULL || value == NULL ? ERROR_INVALID_PARAMETER : RegDeleteKeyValueW(HKEY_CURRENT_USER, at, value);
     free(at);
@@ -834,7 +834,7 @@ uint32_t grif_win_run_delete(const uint8_t *key, size_t key_len, const uint8_t *
 }
 
 // Removes the empty key a test made; a key that still holds values stays. Returns 0 or a Win32 error.
-uint32_t grif_win_run_drop_empty(const uint8_t *key, size_t key_len) {
+uint32_t grif_run_drop_empty(const uint8_t *key, size_t key_len) {
     wchar_t *at = wide(key, key_len);
     DWORD values = 0;
     LSTATUS status = ERROR_INVALID_PARAMETER;
@@ -855,7 +855,7 @@ uint32_t grif_win_run_drop_empty(const uint8_t *key, size_t key_len) {
 
 // One hidden window on its own thread owns the notification icon and the hotkeys, because both
 // are tied to the window's thread. The overlay windows live on that thread too. What happens there
-// is queued for `grif_win_shell_next`.
+// is queued for `grif_shell_next`.
 // The window is top-level: message-only windows never get the `TaskbarCreated` broadcast.
 
 enum { SHELL_ACTIVATE = 1, SHELL_MENU = 2, SHELL_HOTKEY = 3, SHELL_POINTER = 4, SHELL_KEY = 5, SHELL_NOTICE = 6, SHELL_LAUNCH = 7 };
@@ -1105,7 +1105,7 @@ static bool file_holds(const wchar_t *path, const uint8_t *data, DWORD size) {
 
 // pkg/ui takes fonts from files only, so weight `index` of Inter goes to the folder for temporary
 // files, unless it is there already. Returns the length of its UTF-8 path in `out`, or 0.
-size_t grif_win_font_file(uint32_t index, uint8_t *out, size_t len) {
+size_t grif_font_file(uint32_t index, uint8_t *out, size_t len) {
     wchar_t folder[MAX_PATH + 1], path[MAX_PATH + 64], fresh[MAX_PATH + 96];
     DWORD n = GetTempPathW(ARRAYSIZE(folder), folder);
     if (index >= ARRAYSIZE(INTER) || n == 0 || n >= ARRAYSIZE(folder) || len > INT_MAX) return 0;
@@ -1923,7 +1923,7 @@ static void shell_free(TrayShell *s) {
 
 // Starts the window and shows the icon: `size` x `size` straight RGBA, or an empty slice for
 // shortcuts without an icon. Returns 0 or a Win32 error.
-uint32_t grif_win_shell_start(const uint8_t *rgba, size_t rgba_len, uint32_t size, const uint8_t *tip, size_t tip_len,
+uint32_t grif_shell_start(const uint8_t *rgba, size_t rgba_len, uint32_t size, const uint8_t *tip, size_t tip_len,
                               uint64_t *handle) {
     *handle = 0;
     if (rgba_len != 0 && (size == 0 || size > 256 || rgba_len != (size_t)size * size * 4)) return ERROR_INVALID_PARAMETER;
@@ -1950,7 +1950,7 @@ uint32_t grif_win_shell_start(const uint8_t *rgba, size_t rgba_len, uint32_t siz
 }
 
 // Removes the icon, the menu and every hotkey. No other call may be using the handle.
-void grif_win_shell_stop(uint64_t handle) {
+void grif_shell_stop(uint64_t handle) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     if (s == NULL) return;
     PostMessageW(s->window, SHELL_STOP, 0, 0);
@@ -1959,12 +1959,12 @@ void grif_win_shell_stop(uint64_t handle) {
 }
 
 // Whether the taskbar accepted the icon.
-int32_t grif_win_shell_shown(uint64_t handle) {
+int32_t grif_shell_shown(uint64_t handle) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     return InterlockedCompareExchange(&s->shown, 0, 0) != 0;
 }
 
-uint32_t grif_win_shell_tooltip(uint64_t handle, const uint8_t *tip, size_t tip_len) {
+uint32_t grif_shell_tooltip(uint64_t handle, const uint8_t *tip, size_t tip_len) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     if (!shell_set_tip(s, tip, tip_len)) return ERROR_INVALID_PARAMETER;
     PostMessageW(s->window, SHELL_TIP, 0, 0);
@@ -1972,7 +1972,7 @@ uint32_t grif_win_shell_tooltip(uint64_t handle, const uint8_t *tip, size_t tip_
 }
 
 // Adds an item to the menu being built: 0 action, 1 disabled, 2 separator.
-uint32_t grif_win_shell_menu_add(uint64_t handle, uint32_t kind, const uint8_t *id, size_t id_len, const uint8_t *label,
+uint32_t grif_shell_menu_add(uint64_t handle, uint32_t kind, const uint8_t *id, size_t id_len, const uint8_t *label,
                                  size_t label_len) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     if (id_len > SHELL_ID_CAP || kind > MENU_SEPARATOR) return ERROR_INVALID_PARAMETER;
@@ -1999,7 +1999,7 @@ uint32_t grif_win_shell_menu_add(uint64_t handle, uint32_t kind, const uint8_t *
 }
 
 // Ends the menu being built. `keep` makes it the menu of the next right click; 0 drops it.
-void grif_win_shell_menu_end(uint64_t handle, uint32_t keep) {
+void grif_shell_menu_end(uint64_t handle, uint32_t keep) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     AcquireSRWLockExclusive(&s->lock);
     Menu *old = s->next;
@@ -2014,20 +2014,20 @@ void grif_win_shell_menu_end(uint64_t handle, uint32_t keep) {
 
 // Registers a hotkey under `id` (1 to 0xbfff): MOD_* flags and a set 1 scan code. Returns 0 or a
 // Win32 error, ERROR_NOT_FOUND when the keyboard layout has no such key.
-uint32_t grif_win_shell_register(uint64_t handle, uint32_t id, uint32_t mods, uint32_t scan) {
+uint32_t grif_shell_register(uint64_t handle, uint32_t id, uint32_t mods, uint32_t scan) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     if (id == 0 || id > 0xbfff || mods > 0xf || scan > 0xffff) return ERROR_INVALID_PARAMETER;
     return (uint32_t)SendMessageW(s->window, SHELL_REGISTER, id, (LPARAM)((mods << 16) | scan));
 }
 
-uint32_t grif_win_shell_unregister(uint64_t handle, uint32_t id) {
+uint32_t grif_shell_unregister(uint64_t handle, uint32_t id) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     return (uint32_t)SendMessageW(s->window, SHELL_UNREGISTER, id, 0);
 }
 
 // Waits for the next event: 0 none, 1 icon clicked, 2 menu item (`out` gets its id), 3 hotkey,
 // 4 pointer, 5 key, 6 notice clicked, 7 another launch. `info` gets the five numbers `ShellEvent` describes.
-int32_t grif_win_shell_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, size_t len, int32_t *info, size_t info_len) {
+int32_t grif_shell_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, size_t len, int32_t *info, size_t info_len) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     if (len < SHELL_ID_CAP || info_len < SHELL_DATA) return 0;
     ShellEvent event = {0};
@@ -2051,8 +2051,8 @@ int32_t grif_win_shell_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, 
     return event.kind;
 }
 
-// Makes the current or the next `grif_win_shell_next` return at once.
-void grif_win_shell_wake(uint64_t handle) {
+// Makes the current or the next `grif_shell_next` return at once.
+void grif_shell_wake(uint64_t handle) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     AcquireSRWLockExclusive(&s->lock);
     s->woken = true;
@@ -2061,7 +2061,7 @@ void grif_win_shell_wake(uint64_t handle) {
 }
 
 // Shows a notification from the tray icon. A click on it becomes event 6.
-uint32_t grif_win_shell_notice(uint64_t handle, const uint8_t *title, size_t title_len, const uint8_t *text, size_t text_len,
+uint32_t grif_shell_notice(uint64_t handle, const uint8_t *title, size_t title_len, const uint8_t *text, size_t text_len,
                                uint32_t error) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     wchar_t *title_w = wide(title, title_len), *text_w = wide(text, text_len);
@@ -2076,20 +2076,20 @@ uint32_t grif_win_shell_notice(uint64_t handle, const uint8_t *title, size_t tit
 
 // Creates overlay `slot` (0 to 2) at physical desktop pixels; the first drawing shows it.
 // `flags`: 1 takes the keyboard focus, 2 lets every click through, 4 stays out of recordings.
-uint32_t grif_win_overlay_open(uint64_t handle, uint32_t slot, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t flags) {
+uint32_t grif_overlay_open(uint64_t handle, uint32_t slot, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t flags) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     if (slot >= OVERLAYS || w <= 0 || h <= 0 || w > OVERLAY_SIDE_MAX || h > OVERLAY_SIDE_MAX) return ERROR_INVALID_PARAMETER;
     OverlayOpen open = {slot, flags, x, y, w, h};
     return (uint32_t)SendMessageW(s->window, SHELL_OVERLAY_OPEN, 0, (LPARAM)&open);
 }
 
-void grif_win_overlay_close(uint64_t handle, uint32_t slot) {
+void grif_overlay_close(uint64_t handle, uint32_t slot) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     if (slot < OVERLAYS) SendMessageW(s->window, SHELL_OVERLAY_CLOSE, slot, 0);
 }
 
 // Replaces the drawing: 11 numbers per shape, as in `Shape`, and the text they point into.
-uint32_t grif_win_overlay_draw(uint64_t handle, uint32_t slot, const int64_t *words, size_t count, const uint8_t *text,
+uint32_t grif_overlay_draw(uint64_t handle, uint32_t slot, const int64_t *words, size_t count, const uint8_t *text,
                                size_t text_len) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     if (slot >= OVERLAYS) return ERROR_INVALID_PARAMETER;
@@ -2098,13 +2098,13 @@ uint32_t grif_win_overlay_draw(uint64_t handle, uint32_t slot, const int64_t *wo
 }
 
 // 0 arrow, 1 crosshair, 2 hand; Windows asks for it at the next pointer move.
-void grif_win_overlay_cursor(uint64_t handle, uint32_t slot, uint32_t cursor) {
+void grif_overlay_cursor(uint64_t handle, uint32_t slot, uint32_t cursor) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     if (slot < OVERLAYS) InterlockedExchange(&s->overlays[slot].cursor, (LONG)cursor);
 }
 
 // Width in pixels of one line of overlay text.
-int32_t grif_win_text_width(const uint8_t *text, size_t len, uint32_t height, uint32_t weight) {
+int32_t grif_text_width(const uint8_t *text, size_t len, uint32_t height, uint32_t weight) {
     wchar_t *line = wide(text, len);
     HDC dc = CreateCompatibleDC(NULL);
     HFONT font = height == 0 || height > 1000 || weight > 1000 ? NULL : overlay_font((int)height, (int)weight);
@@ -2150,7 +2150,7 @@ static BOOL CALLBACK window_visit(HWND window, LPARAM l) {
 }
 
 // Fills `[left, top, right, bottom]` of the window at a desktop point; 0 when there is none.
-int32_t grif_win_window_at(int32_t x, int32_t y, int32_t *out, size_t len) {
+int32_t grif_window_at(int32_t x, int32_t y, int32_t *out, size_t len) {
     WindowHit hit = {.point = {x, y}, .shell = GetShellWindow()};
     if (len < 4) return 0;
     EnumWindows(window_visit, (LPARAM)&hit);
@@ -2163,7 +2163,7 @@ int32_t grif_win_window_at(int32_t x, int32_t y, int32_t *out, size_t len) {
 }
 
 // Lets go of the console Windows opened for this process alone (started from Explorer).
-void grif_win_drop_own_console(void) {
+void grif_drop_own_console(void) {
     DWORD ids[2];
     if (GetConsoleProcessList(ids, 2) == 1) FreeConsole();
 }
@@ -2173,7 +2173,7 @@ void grif_win_drop_own_console(void) {
 // Makes this process the only Grif of the desktop session: 1 when it is. Otherwise the running
 // one was told about this launch (`quit`: that it should end) and 0 comes back. A running copy
 // that does not answer within five seconds is passed over. Call it once, from the main thread.
-int32_t grif_win_claim_instance(uint32_t quit) {
+int32_t grif_claim_instance(uint32_t quit) {
     HANDLE only = CreateMutexW(NULL, FALSE, L"Local\\Grif-04A7CE51-5B33-4468-B1F8-CF891D0C272B");
     if (only == NULL) return 1;
     ULONGLONG deadline = GetTickCount64() + 5000;
@@ -2196,7 +2196,7 @@ int32_t grif_win_claim_instance(uint32_t quit) {
 }
 
 // Starts a program without waiting for it. Returns 0 or a Win32 error.
-uint32_t grif_win_run(const uint8_t *path, size_t path_len, const uint8_t *arguments, size_t arguments_len) {
+uint32_t grif_run(const uint8_t *path, size_t path_len, const uint8_t *arguments, size_t arguments_len) {
     wchar_t *full = full_path(path, path_len), *rest = wide(arguments, arguments_len), *line = NULL;
     uint32_t error = ERROR_INVALID_NAME;
     if (full != NULL && rest != NULL) {
@@ -2229,7 +2229,7 @@ uint32_t grif_win_run(const uint8_t *path, size_t path_len, const uint8_t *argum
 // does not offer. All of them belong on the thread that opened the windows.
 
 // Whether apps should be dark; dark when Windows does not say.
-int32_t grif_win_dark_mode(void) {
+int32_t grif_dark_mode(void) {
     DWORD light = 0, size = sizeof light;
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
                  RRF_RT_REG_DWORD, NULL, &light, &size);
@@ -2280,7 +2280,7 @@ static LRESULT CALLBACK leave_proc(HWND window, UINT message, WPARAM w, LPARAM l
 // Gives this thread's window `title` the icon (straight RGBA), a fixed `w` x `h` client area in
 // logical pixels and a place on the monitor under the pointer. `corner`: at the bottom right,
 // instead of centered. Returns 0 when there is no such window.
-int32_t grif_win_dress(const uint8_t *title, size_t title_len, int32_t w, int32_t h, uint32_t corner, const uint8_t *rgba,
+int32_t grif_dress(const uint8_t *title, size_t title_len, int32_t w, int32_t h, uint32_t corner, const uint8_t *rgba,
                        size_t rgba_len, uint32_t size) {
     // Shared by all windows, for as long as the process lives.
     static _Thread_local HICON icon;
@@ -2326,7 +2326,7 @@ static BOOL CALLBACK dialog_cancel(HWND window, LPARAM l) {
 
 // Cancels the folder dialog on another thread, for good: no other one opens. Returns 1 while one
 // is still there; a message over the dialog takes the first call for itself.
-uint32_t grif_win_cancel_dialog(void) {
+uint32_t grif_cancel_dialog(void) {
     InterlockedExchange(&dialogs_over, 1);
     DWORD thread = (DWORD)InterlockedCompareExchange(&dialog_thread, 0, 0);
     if (thread != 0) EnumThreadWindows(thread, dialog_cancel, 0);
@@ -2335,7 +2335,7 @@ uint32_t grif_win_cancel_dialog(void) {
 
 // Asks for a folder, starting at `from`, over the window in front when it is Grif's. Blocks until
 // the dialog closes. Returns 1 with the UTF-8 path in `out`, 0 when cancelled, or an HRESULT.
-int32_t grif_win_pick_folder(const uint8_t *title, size_t title_len, const uint8_t *from, size_t from_len, uint8_t *out,
+int32_t grif_pick_folder(const uint8_t *title, size_t title_len, const uint8_t *from, size_t from_len, uint8_t *out,
                              size_t len, uint32_t *written) {
     *written = 0;
     HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -2383,7 +2383,7 @@ int32_t grif_win_pick_folder(const uint8_t *title, size_t title_len, const uint8
 // Restores this thread's window `title` and gives it the keyboard, as far as Windows allows. The
 // window has to be on screen: of a hidden one Windows keeps `above`, always on top, as a note only,
 // and then takes the same request for done. Asking for the opposite first clears that.
-void grif_win_front(const uint8_t *title, size_t len, uint32_t above) {
+void grif_front(const uint8_t *title, size_t len, uint32_t above) {
     HWND window = own_window(title, len);
     if (window == NULL) return;
     if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
@@ -2432,7 +2432,7 @@ static LRESULT CALLBACK key_seen(int code, WPARAM key, LPARAM l) {
 }
 
 // Starts or stops the recorder. Returns 0 or a Win32 error.
-uint32_t grif_win_keys_watch(uint32_t on) {
+uint32_t grif_keys_watch(uint32_t on) {
     if (key_hook != NULL && on == 0) {
         UnhookWindowsHookEx(key_hook);
         key_hook = NULL;
@@ -2447,7 +2447,7 @@ uint32_t grif_win_keys_watch(uint32_t on) {
 
 // The next key: fills `[MOD_* flags held, scan code]`, the code 0 when only the modifiers changed.
 // 1 when there is one, 0 for none, -1 when none of this thread's windows has the keyboard.
-int32_t grif_win_keys_next(uint32_t *out, size_t len) {
+int32_t grif_keys_next(uint32_t *out, size_t len) {
     if (len < 2) return 0;
     if (recorded_count == 0) return key_hook != NULL && GetFocus() == NULL ? -1 : 0;
     out[0] = recorded[0].mods;
@@ -2459,7 +2459,7 @@ int32_t grif_win_keys_next(uint32_t *out, size_t len) {
 
 // The environment variable `name` as UTF-8: returns the bytes written, 0 when it is empty, -1 when
 // it is not set or does not fit.
-int64_t grif_win_env(const uint8_t *name, size_t name_len, uint8_t *out, size_t len) {
+int64_t grif_env(const uint8_t *name, size_t name_len, uint8_t *out, size_t len) {
     wchar_t *key = wide(name, name_len);
     wchar_t *value = calloc(32768, sizeof *value);
     int64_t written = -1;
@@ -2478,7 +2478,7 @@ int64_t grif_win_env(const uint8_t *name, size_t name_len, uint8_t *out, size_t 
 }
 
 // Writes a line of UTF-8 to the error output, if there is one.
-void grif_win_log(const uint8_t *text, size_t len) {
+void grif_log(const uint8_t *text, size_t len) {
     HANDLE out = GetStdHandle(STD_ERROR_HANDLE);
     DWORD written = 0;
     char *line = out == NULL || out == INVALID_HANDLE_VALUE || len >= MAXDWORD ? NULL : malloc(len + 1);
@@ -2600,7 +2600,7 @@ static DWORD WINAPI input_thread(void *param) {
     return 0;
 }
 
-void grif_win_input_stop(uint64_t handle) {
+void grif_input_stop(uint64_t handle) {
     InputWatch *i = (InputWatch *)(uintptr_t)handle;
     if (i == NULL) return;
     if (i->thread != NULL) {
@@ -2614,7 +2614,7 @@ void grif_win_input_stop(uint64_t handle) {
 }
 
 // Observes the desktop area `x, y, w, h` for the WATCH_* flags. Returns 0 or a Win32 error.
-uint32_t grif_win_input_start(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t flags, uint64_t *out) {
+uint32_t grif_input_start(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t flags, uint64_t *out) {
     *out = 0;
     InputWatch *i = calloc(1, sizeof *i);
     if (i == NULL) return ERROR_NOT_ENOUGH_MEMORY;
@@ -2631,7 +2631,7 @@ uint32_t grif_win_input_start(int32_t x, int32_t y, int32_t w, int32_t h, uint32
         error = ERROR_GEN_FAILURE;
     }
     if (error != 0) {
-        grif_win_input_stop((uint64_t)(uintptr_t)i);
+        grif_input_stop((uint64_t)(uintptr_t)i);
         return error;
     }
     *out = (uint64_t)(uintptr_t)i;
@@ -2639,7 +2639,7 @@ uint32_t grif_win_input_start(int32_t x, int32_t y, int32_t w, int32_t h, uint32
 }
 
 // Takes the oldest event as `[kind, x, y, value]`; 0 when there is none. Never waits.
-int32_t grif_win_input_next(uint64_t handle, int32_t *out, size_t len) {
+int32_t grif_input_next(uint64_t handle, int32_t *out, size_t len) {
     InputWatch *i = (InputWatch *)(uintptr_t)handle;
     if (i == NULL || len < INPUT_DATA) return 0;
     AcquireSRWLockExclusive(&i->lock);

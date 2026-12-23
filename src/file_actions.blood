@@ -10,9 +10,9 @@ pub struct FileActionError {
 const BAD_FILE_NAME: str = "Enter a valid Windows file name without a folder."
 
 /// The system's text for a Win32 error, or its number when Windows has none.
-pub fn win_error_text(code: u32) -> str needs { WinSys } {
+pub fn win_error_text(code: u32) -> str needs { HostSys } {
     let buf = [0u8; 1024]
-    let n = WinSys.error_text(code, mut buf)
+    let n = HostSys.error_text(code, mut buf)
     if n == 0u64 { return "error $code" }
     std.text.from_utf8_slice(buf[0u64..n]) catch { std.Malformed { .. } => "error $code" }
 }
@@ -20,7 +20,7 @@ pub fn win_error_text(code: u32) -> str needs { WinSys } {
 /// `COPYENGINE_E_SHARING_VIOLATION_SRC`: the Shell's "file in use", which has no system text.
 const SHELL_FILE_IN_USE: u32 = 0x8027_0027u32
 
-priv fn hresult_text(code: i32) -> str needs { WinSys } {
+priv fn hresult_text(code: i32) -> str needs { HostSys } {
     let word = (code.to_i64() & 0xffff_ffffi64).to_u32()
     if word == SHELL_FILE_IN_USE { return "the file is open in another program" }
     win_error_text(word)
@@ -98,12 +98,12 @@ priv fn check_gif(path: str) -> () needs { std.sys.Fs } fails { FileActionError 
 }
 
 /// Renames a recording inside its folder and returns the new path. Never replaces a file.
-pub fn rename_gif(path: str, new_name: str) -> str needs { WinSys, std.sys.Fs } fails { FileActionError } {
+pub fn rename_gif(path: str, new_name: str) -> str needs { FileSys, HostSys, std.sys.Fs } fails { FileActionError } {
     let name = gif_name(new_name)?
     let target = if host_parent(path) is .Some(dir) { host_join(dir, name) } else { name }
     check_gif(path)?
     if path != target {
-        let code = WinSys.move_new(path, target)
+        let code = FileSys.move_new(path, target)
         if code != 0u32 {
             fail FileActionError { message: "Could not rename the GIF: ${win_error_text(code)}" }
         }
@@ -113,9 +113,9 @@ pub fn rename_gif(path: str, new_name: str) -> str needs { WinSys, std.sys.Fs } 
 
 /// Moves a recording to the Recycle Bin; the caller confirms first. Nothing is deleted when
 /// recycling is unavailable.
-pub fn recycle_gif(path: str) -> () needs { WinSys, std.sys.Fs } fails { FileActionError } {
+pub fn recycle_gif(path: str) -> () needs { FileSys, HostSys, std.sys.Fs } fails { FileActionError } {
     check_gif(path)?
-    let code = WinSys.recycle(path)
+    let code = FileSys.recycle(path)
     if code < 0i32 {
         fail FileActionError { message: "Could not move the GIF to the Recycle Bin: ${hresult_text(code)}" }
     }
@@ -128,29 +128,29 @@ pub fn recycle_gif(path: str) -> () needs { WinSys, std.sys.Fs } fails { FileAct
 }
 
 /// Puts the file on the clipboard; paste keeps working after Grif closes.
-pub fn copy_gif(path: str) -> () needs { WinSys, std.sys.Fs } fails { FileActionError } {
+pub fn copy_gif(path: str) -> () needs { FileSys, HostSys, std.sys.Fs } fails { FileActionError } {
     check_gif(path)?
-    let code = WinSys.copy_file(path)
+    let code = FileSys.copy_file(path)
     if code < 0i32 { fail FileActionError { message: "Could not copy the GIF: ${hresult_text(code)}" } }
 }
 
 /// Runs the system drag loop. Call once on the window's thread when a left-button drag crosses
 /// the threshold; cancelling is a normal outcome.
-pub fn drag_gif(path: str) -> () needs { WinSys, std.sys.Fs } fails { FileActionError } {
+pub fn drag_gif(path: str) -> () needs { FileSys, HostSys, std.sys.Fs } fails { FileActionError } {
     check_gif(path)?
-    let code = WinSys.drag_file(path)
+    let code = FileSys.drag_file(path)
     if code < 0i32 { fail FileActionError { message: "Could not drag the GIF: ${hresult_text(code)}" } }
 }
 
 /// Opens a file with its default application or a folder in Explorer.
-pub fn open_path(path: str) -> () needs { WinSys } fails { FileActionError } {
-    let code = WinSys.open(path)
+pub fn open_path(path: str) -> () needs { FileSys, HostSys } fails { FileActionError } {
+    let code = FileSys.open(path)
     if code != 0u32 { fail FileActionError { message: "Could not open $path: ${win_error_text(code)}" } }
 }
 
 /// Opens the folder in Explorer with the file selected.
-pub fn reveal_path(path: str) -> () needs { WinSys } fails { FileActionError } {
-    let code = WinSys.reveal(path)
+pub fn reveal_path(path: str) -> () needs { FileSys, HostSys } fails { FileActionError } {
+    let code = FileSys.reveal(path)
     if code != 0u32 { fail FileActionError { message: "Could not show $path: ${win_error_text(code)}" } }
 }
 
@@ -188,7 +188,7 @@ priv fn write_test_file(path: str, text: str) needs { std.sys.Fs } fails { std.s
 }
 
 test "rename preserves both files on collision and stays in the folder" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-rename")?
         defer d.close_quiet()
         let path = host_join(d.path(), "ação 🎞.gif")
@@ -209,7 +209,7 @@ test "rename preserves both files on collision and stays in the folder" {
 }
 
 test "a folder or a non-gif is refused as the source" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-source")?
         defer d.close_quiet()
         let folder = host_join(d.path(), "misleading.gif")
@@ -230,7 +230,7 @@ test "a folder or a non-gif is refused as the source" {
 }
 
 test "the shell offers one unicode file without using the clipboard" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-offer")?
         defer d.close_quiet()
         let path = host_join(d.path(), "ação 🎞.gif")
@@ -238,7 +238,7 @@ test "the shell offers one unicode file without using the clipboard" {
         let buf: Vec<u8> = Vec.filled(4096u64, 0u8)
         let count = 0u32
         let written = 0u32
-        assert WinSys.offered_file(path, mut buf, mut count, mut written) >= 0i32
+        assert FileSys.offered_file(path, mut buf, mut count, mut written) >= 0i32
         assert count == 1u32
         // The Shell may expand an 8.3 alias in %TEMP%, so compare the name and the content.
         let offered = std.text.from_utf8_slice(buf.view_of()[0u64..written.to_u64()])?
@@ -248,7 +248,7 @@ test "the shell offers one unicode file without using the clipboard" {
 }
 
 test "system errors have a readable text" {
-    provide { WinSys } {
+    provide { Native } {
         assert win_error_text(2u32).len() > 8u64
         assert win_error_text(0x2fff_ffffu32) == "error 805306367"
         assert hresult_text(-2144927705i32) == "the file is open in another program"

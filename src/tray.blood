@@ -183,59 +183,59 @@ pub linear struct Tray {
 }
 
 /// Shows the icon. If the taskbar is not there yet, Windows adds the icon once it is.
-pub fn Tray.open(tooltip: str) -> Tray needs { WinSys } fails { TrayError } {
+pub fn Tray.open(tooltip: str) -> Tray needs { ShellSys } fails { TrayError } {
     let (size, pixels) = app_icon(32u32)
     Tray.start(pixels, size, tooltip)?
 }
 
-priv fn Tray.start(pixels: [u8], size: u32, tooltip: str) -> Tray needs { WinSys } fails { TrayError } {
+priv fn Tray.start(pixels: [u8], size: u32, tooltip: str) -> Tray needs { ShellSys } fails { TrayError } {
     let handle = 0u64
-    let code = WinSys.shell_start(pixels, size, tooltip, mut handle)
+    let code = ShellSys.start(pixels, size, tooltip, mut handle)
     if code != 0u32 { fail TrayError { code } }
     Tray { handle, last_id: 0u32, shortcut: .None, escape: .None }
 }
 
 /// Removes the icon and releases every shortcut.
-pub fn Tray.close(move t: Tray) needs { WinSys } {
+pub fn Tray.close(move t: Tray) needs { ShellSys } {
     let Tray { handle, last_id: _, shortcut: _, escape: _ } = move t
-    WinSys.shell_stop(handle)
+    ShellSys.stop(handle)
 }
 
 /// Whether the taskbar shows the icon.
-pub fn Tray.is_shown(t: Tray) -> bool needs { WinSys } {
-    WinSys.shell_shown(t.handle) != 0i32
+pub fn Tray.is_shown(t: Tray) -> bool needs { ShellSys } {
+    ShellSys.shown(t.handle) != 0i32
 }
 
-pub fn Tray.set_tooltip(t: Tray, text: str) -> () needs { WinSys } fails { TrayError } {
-    let code = WinSys.shell_tooltip(t.handle, text)
+pub fn Tray.set_tooltip(t: Tray, text: str) -> () needs { ShellSys } fails { TrayError } {
+    let code = ShellSys.tooltip(t.handle, text)
     if code != 0u32 { fail TrayError { code } }
 }
 
 /// Replaces the menu; one already on screen stays as it is. On failure the previous menu stays.
-pub fn Tray.set_menu(t: Tray, items: [TrayItem]) -> () needs { WinSys } fails { TrayError } {
+pub fn Tray.set_menu(t: Tray, items: [TrayItem]) -> () needs { ShellSys } fails { TrayError } {
     for item in items {
         let code = match item {
             .Action { id, label, enabled } =>
-                WinSys.shell_menu_add(t.handle, if enabled { 0u32 } else { 1u32 }, id, label),
-            .Separator => WinSys.shell_menu_add(t.handle, 2u32, "", ""),
+                ShellSys.menu_add(t.handle, if enabled { 0u32 } else { 1u32 }, id, label),
+            .Separator => ShellSys.menu_add(t.handle, 2u32, "", ""),
         }
         if code != 0u32 {
-            WinSys.shell_menu_end(t.handle, 0u32)
+            ShellSys.menu_end(t.handle, 0u32)
             fail TrayError { code }
         }
     }
-    WinSys.shell_menu_end(t.handle, 1u32)
+    ShellSys.menu_end(t.handle, 1u32)
 }
 
 /// Registers `s` under an id no recent registration used: a key press still queued for a
 /// released shortcut then matches nothing.
-priv fn Tray.register(mut t: Tray, s: Shortcut) -> u32 needs { WinSys } fails { ShortcutError } {
+priv fn Tray.register(mut t: Tray, s: Shortcut) -> u32 needs { ShellSys } fails { ShortcutError } {
     let id = if t.last_id >= HOTKEY_ID_MAX { 1u32 } else { t.last_id + 1u32 }
     if t.shortcut is .Some(held) {
         if held.0 == id { id = if id == HOTKEY_ID_MAX { 1u32 } else { id + 1u32 } }
     }
     t.last_id = id
-    let code = WinSys.shell_register(t.handle, id, s.mods, s.scan)
+    let code = ShellSys.register(t.handle, id, s.mods, s.scan)
     // ERROR_HOTKEY_ALREADY_REGISTERED and ERROR_NOT_FOUND.
     if code == 1409u32 { fail ShortcutError.Conflict }
     if code == 1168u32 { fail ShortcutError.NoKey }
@@ -245,7 +245,7 @@ priv fn Tray.register(mut t: Tray, s: Shortcut) -> u32 needs { WinSys } fails { 
 
 /// Changes the recording shortcut, or turns it off. The new one is registered before the
 /// previous is released: on a conflict, the previous stays in effect.
-pub fn Tray.set_shortcut(mut t: Tray, next: Option<Shortcut>) -> () needs { WinSys } fails { ShortcutError } {
+pub fn Tray.set_shortcut(mut t: Tray, next: Option<Shortcut>) -> () needs { ShellSys } fails { ShortcutError } {
     let added: Option<(u32, Shortcut)> = .None
     if next is .Some(s) {
         s.require_modifier()?
@@ -255,9 +255,9 @@ pub fn Tray.set_shortcut(mut t: Tray, next: Option<Shortcut>) -> () needs { WinS
         added = .Some((t.register(s)?, s))
     }
     if t.shortcut is .Some(old) {
-        let code = WinSys.shell_unregister(t.handle, old.0)
+        let code = ShellSys.unregister(t.handle, old.0)
         if code != 0u32 {
-            if added is .Some(new) { let _ = WinSys.shell_unregister(t.handle, new.0) }
+            if added is .Some(new) { let _ = ShellSys.unregister(t.handle, new.0) }
             fail ShortcutError.System { code }
         }
     }
@@ -267,15 +267,15 @@ pub fn Tray.set_shortcut(mut t: Tray, next: Option<Shortcut>) -> () needs { WinS
 /// Makes Esc discard this session's recording. The indicator never has the keyboard focus, so
 /// Esc is a global shortcut, held only while recording. When this fails, Stop, the menu and the
 /// shortcut keep working.
-pub fn Tray.arm_escape(mut t: Tray, session: SessionId) -> () needs { WinSys } fails { ShortcutError } {
+pub fn Tray.arm_escape(mut t: Tray, session: SessionId) -> () needs { ShellSys } fails { ShortcutError } {
     t.disarm_escape()
     let id = t.register(Shortcut.parse("escape")?)?
     t.escape = .Some((id, session))
 }
 
 /// Gives Esc back to the other programs.
-pub fn Tray.disarm_escape(mut t: Tray) needs { WinSys } {
-    if t.escape is .Some(held) { let _ = WinSys.shell_unregister(t.handle, held.0) }
+pub fn Tray.disarm_escape(mut t: Tray) needs { ShellSys } {
+    if t.escape is .Some(held) { let _ = ShellSys.unregister(t.handle, held.0) }
     t.escape = .None
 }
 
@@ -315,10 +315,10 @@ pub fn Tray.detach(move t: Tray) -> u64 {
 pub fn Tray.attach(handle: u64) -> Tray { Tray { handle, last_id: 0u32, shortcut: .None, escape: .None } }
 
 /// Waits up to `timeout_ms` for the next input. Blocks its task.
-pub fn Tray.next(t: Tray, timeout_ms: u32) -> Option<ShellInput> needs { WinSys } {
+pub fn Tray.next(t: Tray, timeout_ms: u32) -> Option<ShellInput> needs { ShellSys } {
     let out = [0u8; 64]
     let info = [0i32; 5]
-    let kind = WinSys.shell_next(t.handle, timeout_ms, mut out, mut info)
+    let kind = ShellSys.next(t.handle, timeout_ms, mut out, mut info)
     match kind {
         1i32 => .Some(ShellInput.Tray { action: TrayAction.Send { event: Event.Hotkey } }),
         2i32 => {
@@ -355,12 +355,12 @@ priv fn tray_input(action: Option<TrayAction>) -> Option<ShellInput> {
 }
 
 /// Shows a notification from the icon; a click on it arrives as `ShellInput.Notice`.
-pub fn Tray.notify(t: Tray, title: str, text: str, error: bool) -> () needs { WinSys } fails { TrayError } {
-    let code = WinSys.shell_notice(t.handle, title, text, if error { 1u32 } else { 0u32 })
+pub fn Tray.notify(t: Tray, title: str, text: str, error: bool) -> () needs { ShellSys } fails { TrayError } {
+    let code = ShellSys.notice(t.handle, title, text, if error { 1u32 } else { 0u32 })
     if code != 0u32 { fail TrayError { code } }
 }
 /// The message for a recording shortcut that could not be registered.
-pub fn shortcut_failure(shortcut: str, e: ShortcutError) -> str needs { WinSys } {
+pub fn shortcut_failure(shortcut: str, e: ShortcutError) -> str needs { HostSys } {
     "could not register shortcut $shortcut (${e.message()}). Choose another in Settings (tray icon)."
 }
 
@@ -473,7 +473,7 @@ test "the tooltip names the shortcut" {
 }
 
 test "shortcuts register, conflict, change and release" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         // No icon, and keys that no keyboard here has.
         let first = Tray.start([], 0u32, "test")?
         let second = Tray.start([], 0u32, "test") catch { e => {
@@ -488,7 +488,7 @@ test "shortcuts register, conflict, change and release" {
 }
 
 /// The first broken expectation, or an empty text: an `assert` here would skip `close`.
-priv fn shortcut_verdict(mut first: Tray, mut second: Tray) -> str needs { WinSys } {
+priv fn shortcut_verdict(mut first: Tray, mut second: Tray) -> str needs { ShellSys, HostSys } {
     try {
         let a = Shortcut.parse("ctrl+alt+shift+super+f22")?
         let b = Shortcut.parse("ctrl+alt+shift+super+f23")?
@@ -514,7 +514,7 @@ priv fn shortcut_verdict(mut first: Tray, mut second: Tray) -> str needs { WinSy
     } catch { e => e.message() }
 }
 
-priv fn refuses(mut t: Tray, s: Shortcut, expected: ShortcutError) -> bool needs { WinSys } {
+priv fn refuses(mut t: Tray, s: Shortcut, expected: ShortcutError) -> bool needs { ShellSys } {
     let result: Result<bool, ShortcutError> = try {
         t.set_shortcut(.Some(s))?
         .Ok(true)
@@ -523,7 +523,7 @@ priv fn refuses(mut t: Tray, s: Shortcut, expected: ShortcutError) -> bool needs
 }
 
 test "the native menu takes any item and rejects bad text" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let t = Tray.start([], 0u32, "test")?
         let accepted = accepts_menu(t, tray_menu("f9", .None, true, [], [], Phase.Idle))
         let nul = accepts_menu(t, [tray_item("a", "a\0b")])
@@ -533,7 +533,7 @@ test "the native menu takes any item and rejects bad text" {
     }
 }
 
-priv fn accepts_menu(t: Tray, items: [TrayItem]) -> bool needs { WinSys } {
+priv fn accepts_menu(t: Tray, items: [TrayItem]) -> bool needs { ShellSys } {
     try {
         t.set_menu(items)?
         true

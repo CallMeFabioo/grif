@@ -63,7 +63,7 @@ pub fn TempGif.path(t: TempGif) -> str {
 
 /// Moves the temp file to `grif-<date>.gif` (or `-2`, `-3`, …) without overwriting anything.
 /// The file must already be closed and complete.
-pub fn TempGif.publish(move t: TempGif, stamp: Stamp) -> str needs { std.sys.Fs, WinSys } fails { std.sys.IoError } {
+pub fn TempGif.publish(move t: TempGif, stamp: Stamp) -> str needs { std.sys.Fs, FileSys } fails { std.sys.IoError } {
     let base = stamp.base_name()
     match move t.publish_as(base, "gif", || false)? {
         .Some(path) => path,
@@ -111,7 +111,7 @@ pub fn publish_bytes(
     extension: str,
     bytes: [u8],
     stop: () -> bool,
-) -> str needs { std.sys.Fs, WinSys } fails { ExportError } {
+) -> str needs { std.sys.Fs, FileSys } fails { ExportError } {
     check_stop(stop)?
     let name = host_file_name(input) ?? ""
     let stem = name[0u64..(name.rfind(".") ?? name.len())]
@@ -142,7 +142,7 @@ priv fn TempGif.publish_as(
     base: str,
     extension: str,
     stop: () -> bool,
-) -> Option<str> needs { std.sys.Fs, WinSys } fails { std.sys.IoError } {
+) -> Option<str> needs { std.sys.Fs, FileSys } fails { std.sys.IoError } {
     for n in 1u64..10_000u64 {
         if stop() {
             t.abandon()
@@ -151,7 +151,7 @@ priv fn TempGif.publish_as(
         let name = if n > 1u64 { "${base}-${n}.${extension}" } else { "${base}.${extension}" }
         let target = host_join(t.dir, name)
         // An atomic rename that refuses to replace anything, even an entry created meanwhile.
-        let code = WinSys.move_new(t.path, target)
+        let code = FileSys.move_new(t.path, target)
         if code == 0u32 { return .Some(target) }
         let taken = try { let _ = std.sys.Fs.lstat(target)?; true } catch { std.sys.IoError { .. } => false }
         if !taken {
@@ -192,7 +192,7 @@ pub fn clean_orphans(dir: str) -> u64 needs { std.sys.Fs } {
 }
 
 test "publishes with unique name without overwriting" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-test-unique")?
         defer d.close_quiet()
         let dir = d.path()
@@ -210,7 +210,7 @@ test "publishes with unique name without overwriting" {
 }
 
 test "a directory with the gif name is skipped like a file" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-test-dirname")?
         defer d.close_quiet()
         let dir = d.path()
@@ -227,7 +227,7 @@ test "a directory with the gif name is skipped like a file" {
 }
 
 test "unpublished temporary file is removed by abandon" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-test-cancel")?
         defer d.close_quiet()
         let dir = d.path()
@@ -242,7 +242,7 @@ test "unpublished temporary file is removed by abandon" {
 }
 
 test "orphaned files are cleaned and other files are preserved" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-test-orphans")?
         defer d.close_quiet()
         let dir = d.path()
@@ -254,7 +254,7 @@ test "orphaned files are cleaned and other files are preserved" {
 }
 
 test "creation failure in an invalid folder is reported" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-test-invalid")?
         defer d.close_quiet()
         let file = host_join(d.path(), "not-a-directory")
@@ -273,7 +273,7 @@ test "creation failure in an invalid folder is reported" {
 }
 
 test "export reserves a temp beside the input" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-export")?
         defer d.close_quiet()
         let input = d.join("clip.gif")?

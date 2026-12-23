@@ -451,7 +451,7 @@ priv fn Selector.toolbar(s: Selector) -> Vec<ToolbarLine> {
 }
 
 /// Draws the toolbar and remembers where its buttons are.
-priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { WinSys } {
+priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { OverlaySys } {
     let scale = s.monitor.scale
     let lines = s.toolbar()
     let widths: Vec<i32> = []
@@ -504,7 +504,7 @@ priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { WinSys } 
 }
 
 /// The whole overlay as it is now.
-pub fn Selector.draw(mut s: Selector) -> Drawing needs { WinSys } {
+pub fn Selector.draw(mut s: Selector) -> Drawing needs { OverlaySys } {
     let d = Drawing.new()
     s.buttons.clear()
     let (vw, vh) = (s.monitor.size.0.to_i32(), s.monitor.size.1.to_i32())
@@ -565,7 +565,7 @@ priv fn test_drag(mut s: Selector, a: (i32, i32), b: (i32, i32), shift: bool, wi
     s.pointer(PointerPhase.Up, b, shift, window)
 }
 
-priv fn test_click(mut s: Selector, button: SelectorButton) -> bool needs { WinSys } {
+priv fn test_click(mut s: Selector, button: SelectorButton) -> bool needs { OverlaySys } {
     let _ = s.draw()
     for (rect, known) in s.buttons.clone() {
         if known == button {
@@ -650,7 +650,7 @@ test "shift keeps the anchor and an exact 16:9" {
 }
 
 test "presets and arrows are exact pixels" {
-    provide { WinSys } {
+    provide { Native } {
         let s = test_selector(1.5)
         s.key(0x33i32, 0u32, false)
         assert s.message is .Some(_) && s.rect is .None
@@ -671,7 +671,7 @@ test "presets and arrows are exact pixels" {
 }
 
 test "editing confirms masks, favorite and replay together" {
-    provide { WinSys } {
+    provide { Native } {
         let s = test_selector(1.5)
         s.key(0x45i32, 0u32, false)
         test_drag(mut s, (150i32, 150i32), (750i32, 600i32), false, .None)
@@ -738,7 +738,7 @@ priv fn loads(mut s: Selector, f: Favorite) -> bool {
 }
 
 test "the drawing keeps the selection clickable and hides the toolbar while dragging" {
-    provide { WinSys } {
+    provide { Native } {
         let s = test_selector(1.0)
         assert s.draw().shows("Drag or click a window to record · E to edit first · Esc cancels")
         s.pointer(PointerPhase.Down, (100i32, 100i32), false, .None)

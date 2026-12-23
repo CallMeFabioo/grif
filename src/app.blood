@@ -153,7 +153,7 @@ priv fn App.new(
     config: str,
     move ui: std.sync.Sink<UiMail>,
     move updates: std.sync.Sink<UpdateOrder>,
-) -> App needs { std.sys.Fs, WinSys } {
+) -> App needs { std.sys.Fs, HostSys } {
     let settings = Settings.load(config).settings
     let commands = std.VecDeque.new<AppCommand>()
     let countdown = settings.countdown_secs
@@ -187,21 +187,21 @@ priv fn App.new(
 /// Runs until the user quits, or another launch asks for it.
 pub fn run_app(launch: Launch) -> () needs {
     ui.WindowHost,
-    WinSys,
+    Native,
     WebGet,
     std.sys.Fs,
     std.sys.Clock,
     std.tasks.Tasks,
 } fails { TrayError } {
-    WinSys.enable_dpi_awareness()
-    WinSys.drop_own_console()
+    DisplaySys.enable_dpi_awareness()
+    HostSys.drop_own_console()
     let config = config_path()
     // A first run shows Settings, so a new user sees that Grif is running and which shortcut
     // records: the icon may sit in the overflow.
     let loaded = Settings.load(config)
     let settings = loaded.settings
     let removed = clean_orphans(settings.output_dir)
-    if removed > 0u64 { WinSys.log("removed $removed temporary files from previous runs") }
+    if removed > 0u64 { HostSys.log("removed $removed temporary files from previous runs") }
     let shell = Tray.detach(Tray.open(tray_tooltip(settings.shortcut, .None))?)
 
     let mail = std.sync.Channel.unbounded<UiMail>()
@@ -225,7 +225,7 @@ pub fn run_app(launch: Launch) -> () needs {
         jobs.close()
         folders.close()
         updates.close()
-        while WinSys.cancel_dialog() != 0u32 { nap(DIALOG_RETRY_MS) }
+        while WindowSys.cancel_dialog() != 0u32 { nap(DIALOG_RETRY_MS) }
         std.tasks.Task.join_ok(move previews)
         std.tasks.Task.join_ok(move worker)
         std.tasks.Task.join_ok(move dialogs)
@@ -252,7 +252,7 @@ priv fn app_task(
     config: str,
     launch: Launch,
     loaded: Loaded,
-) needs { WinSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+) needs { DisplaySys, CaptureSys, InputSys, OverlaySys, ShellSys, FileSys, HostSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let tray = Tray.attach(shell)
     let app = App.new(config, mail.sink(), updates.sink())
     app.begin(mut tray, launch, loaded.created, loaded.error)
@@ -265,7 +265,7 @@ priv fn app_task(
 }
 
 /// What happens once, right after the start.
-priv fn App.begin(mut a: App, mut tray: Tray, launch: Launch, first_run: bool, error: Option<str>) needs { WinSys, std.sys.Fs, std.sys.Clock } {
+priv fn App.begin(mut a: App, mut tray: Tray, launch: Launch, first_run: bool, error: Option<str>) needs { DisplaySys, CaptureSys, OverlaySys, ShellSys, HostSys, std.sys.Fs, std.sys.Clock } {
     if error is .Some(message) { a.fail_with(message) }
     a.use_shortcut(mut tray)
     a.settle(mut tray)
@@ -273,7 +273,7 @@ priv fn App.begin(mut a: App, mut tray: Tray, launch: Launch, first_run: bool, e
     if first_run || launch.settings { a.tell(.OpenSettings) }
     if launch.about { a.tell(.OpenAbout) }
     if take_update_outcome(a.config) is .Some(outcome) {
-        WinSys.log(match outcome {
+        HostSys.log(match outcome {
             .Done { label, .. } => "update: now $label",
             .Failed { label, log } => "update $label failed; see $log",
         })
@@ -282,7 +282,13 @@ priv fn App.begin(mut a: App, mut tray: Tray, launch: Launch, first_run: bool, e
 }
 
 priv fn App.run(mut a: App, mut tray: Tray, inbox: std.sync.Channel<AppMail>) needs {
-    WinSys,
+    DisplaySys,
+    CaptureSys,
+    InputSys,
+    OverlaySys,
+    ShellSys,
+    FileSys,
+    HostSys,
     std.sys.Fs,
     std.sys.Clock,
     std.tasks.Tasks,
@@ -304,13 +310,13 @@ priv fn App.tell(mut a: App, move letter: UiMail) {
 }
 
 /// Registers the shortcut of the settings and says so when that fails.
-priv fn App.use_shortcut(mut a: App, mut tray: Tray) needs { WinSys } {
+priv fn App.use_shortcut(mut a: App, mut tray: Tray) needs { ShellSys, HostSys } {
     let text = a.settings.shortcut.clone()
     if a.try_shortcut(mut tray, text) is .Some(e) { a.fail_with(shortcut_failure(text, e)) }
 }
 
 /// Takes the shortcut, or none for an empty text. A refused one leaves the previous in place.
-priv fn App.try_shortcut(a: App, mut tray: Tray, text: str) -> Option<ShortcutError> needs { WinSys } {
+priv fn App.try_shortcut(a: App, mut tray: Tray, text: str) -> Option<ShortcutError> needs { ShellSys } {
     try {
         tray.set_shortcut(if text.len() == 0u64 { .None } else { .Some(Shortcut.parse(text)?) })?
         .None
@@ -325,7 +331,12 @@ priv fn App.phase(a: App) -> Phase { a.flow.session.phase.clone() }
 
 /// Waits for one input, handles it and everything that follows from it.
 priv fn App.turn(mut a: App, mut tray: Tray, inbox: std.sync.Channel<AppMail>, timeout_ms: u32) needs {
-    WinSys,
+    DisplaySys,
+    CaptureSys,
+    OverlaySys,
+    ShellSys,
+    FileSys,
+    HostSys,
     std.sys.Fs,
     std.sys.Clock,
     std.tasks.Tasks,
@@ -351,7 +362,7 @@ priv fn App.turn(mut a: App, mut tray: Tray, inbox: std.sync.Channel<AppMail>, t
 
 /// Waiting in Windows keeps one of the processors tasks may use, so that is only for when nothing
 /// else runs: otherwise the wait is made of short sleeps.
-priv fn App.wait(a: App, tray: Tray, inbox: std.sync.Channel<AppMail>, timeout_ms: u32) -> Option<ShellInput> needs { WinSys, std.sys.Clock, std.tasks.Tasks } {
+priv fn App.wait(a: App, tray: Tray, inbox: std.sync.Channel<AppMail>, timeout_ms: u32) -> Option<ShellInput> needs { ShellSys, std.sys.Clock, std.tasks.Tasks } {
     let shared = a.ui_active || a.installing || match a.phase() {
         .Starting { .. } | .Recording { .. } | .Paused { .. } | .Finishing { .. } => true,
         _ => false,
@@ -366,7 +377,7 @@ priv fn App.wait(a: App, tray: Tray, inbox: std.sync.Channel<AppMail>, timeout_m
 }
 
 /// Handles what a window or the updater asks for.
-priv fn App.answer(mut a: App, mut tray: Tray, move letter: AppMail) needs { WinSys, std.sys.Fs } {
+priv fn App.answer(mut a: App, mut tray: Tray, move letter: AppMail) needs { ShellSys, FileSys, HostSys, std.sys.Fs } {
     match move letter {
         .Active { on } => a.ui_active = on,
         .RecordAgain => a.act(mut tray, TrayAction.RecordAgain),
@@ -411,12 +422,12 @@ priv fn App.install_update(mut a: App) {
     let _ = a.updates.try_send(.Install { feed, release })
 }
 
-priv fn App.hear_update(mut a: App, move news: UpdateNews) needs { WinSys } {
+priv fn App.hear_update(mut a: App, move news: UpdateNews) needs { HostSys } {
     match move news {
         .Found { feed, release } => {
             if a.installing { return }
             let known = match a.update { .Some(u) => u.1 == release, .None => false }
-            if !known { WinSys.log("update: ${release.label()} is available") }
+            if !known { HostSys.log("update: ${release.label()} is available") }
             a.update = .Some((move feed, release.clone()))
             a.tell(.UpdateFound { release })
         }
@@ -426,19 +437,19 @@ priv fn App.hear_update(mut a: App, move news: UpdateNews) needs { WinSys } {
             a.tell(.Update { status: .UpToDate })
         }
         .CheckFailed { message } => {
-            WinSys.log("update: $message")
+            HostSys.log("update: $message")
             a.tell(.Update { status: .Failed { message } })
         }
         .Progress { status } => a.tell(.Update { status }),
         .InstallFailed { label, message } => {
-            WinSys.log("update $label: $message")
+            HostSys.log("update $label: $message")
             a.installing = false
             a.tell(.Update { status: .Failed { message } })
         }
     }
 }
 
-priv fn App.handle(mut a: App, mut tray: Tray, input: ShellInput) needs { WinSys, std.sys.Fs } {
+priv fn App.handle(mut a: App, mut tray: Tray, input: ShellInput) needs { DisplaySys, OverlaySys, ShellSys, FileSys, HostSys, std.sys.Fs } {
     match input {
         .Tray { action } => a.act(mut tray, action),
         .Pointer { kind, phase, at, shift } => match kind {
@@ -456,7 +467,7 @@ priv fn App.handle(mut a: App, mut tray: Tray, input: ShellInput) needs { WinSys
         // Notices only appear when a window could not.
         .Notice => a.tell(.OpenSettings),
         .Launch { quit } => if quit {
-            WinSys.log("closing for the installer")
+            HostSys.log("closing for the installer")
             a.quit = true
         } else {
             a.tell(.Raise)
@@ -469,7 +480,7 @@ priv fn App.report(mut a: App, failure: Option<str>) {
 }
 
 /// Carries out a tray action.
-priv fn App.act(mut a: App, mut tray: Tray, action: TrayAction) needs { WinSys, std.sys.Fs } {
+priv fn App.act(mut a: App, mut tray: Tray, action: TrayAction) needs { ShellSys, FileSys, HostSys, std.sys.Fs } {
     match action {
         .Send { event } => {
             if a.flow.session.available() { a.reload_settings(mut tray) }
@@ -504,7 +515,7 @@ priv fn App.act(mut a: App, mut tray: Tray, action: TrayAction) needs { WinSys, 
     }
 }
 
-priv fn App.select(mut a: App, mut tray: Tray, request: SelectionRequest) needs { WinSys, std.sys.Fs } {
+priv fn App.select(mut a: App, mut tray: Tray, request: SelectionRequest) needs { ShellSys, HostSys, std.sys.Fs } {
     if !a.flow.session.available() { return }
     a.reload_settings(mut tray)
     a.request = request
@@ -512,7 +523,7 @@ priv fn App.select(mut a: App, mut tray: Tray, request: SelectionRequest) needs 
 }
 
 /// Rereads the settings before each session, so an edited file applies without a restart.
-priv fn App.reload_settings(mut a: App, mut tray: Tray) needs { WinSys, std.sys.Fs } {
+priv fn App.reload_settings(mut a: App, mut tray: Tray) needs { ShellSys, HostSys, std.sys.Fs } {
     let loaded = Settings.load(a.config)
     // Keep the current ones while the file is broken.
     if loaded.error is .Some(message) {
@@ -526,7 +537,7 @@ priv fn App.reload_settings(mut a: App, mut tray: Tray) needs { WinSys, std.sys.
     a.tell(.SettingsChanged { settings: loaded.settings })
 }
 
-priv fn App.open_recent(mut a: App, index: u64) needs { std.sys.Fs, WinSys } {
+priv fn App.open_recent(mut a: App, index: u64) needs { std.sys.Fs, HostSys } {
     if !a.flow.session.available() || index >= a.recent.paths().len() { return }
     let path = a.recent.paths()[index].clone()
     if is_file(path) {
@@ -538,7 +549,7 @@ priv fn App.open_recent(mut a: App, index: u64) needs { std.sys.Fs, WinSys } {
 }
 
 /// Carries out everything the controller asked for, then brings the tray up to date.
-priv fn App.settle(mut a: App, mut tray: Tray) needs { WinSys, std.sys.Clock } {
+priv fn App.settle(mut a: App, mut tray: Tray) needs { DisplaySys, CaptureSys, OverlaySys, ShellSys, HostSys, std.sys.Clock } {
     loop {
         let next = a.flow.backend.commands.pop_front()
         let .Some(command) = next else { break }
@@ -549,7 +560,7 @@ priv fn App.settle(mut a: App, mut tray: Tray) needs { WinSys, std.sys.Clock } {
 }
 
 /// Has what is slow to open ready before it is needed, and only then: Grif stays small while idle.
-priv fn App.get_ready(mut a: App) needs { WinSys } {
+priv fn App.get_ready(mut a: App) needs { CaptureSys } {
     let (capture, window) = match a.phase() {
         .Selecting { .. } | .Countdown { .. } | .Starting { .. } => (true, false),
         .Recording { .. } | .Paused { .. } | .Finishing { .. } => (false, true),
@@ -557,7 +568,7 @@ priv fn App.get_ready(mut a: App) needs { WinSys } {
     }
     if a.capture_warm != capture {
         a.capture_warm = capture
-        WinSys.capture_warm(if capture { 1u32 } else { 0u32 })
+        CaptureSys.warm(if capture { 1u32 } else { 0u32 })
     }
     if a.window_warm != window {
         a.window_warm = window
@@ -565,7 +576,7 @@ priv fn App.get_ready(mut a: App) needs { WinSys } {
     }
 }
 
-priv fn App.run_command(mut a: App, mut tray: Tray, command: AppCommand) needs { WinSys, std.sys.Clock } {
+priv fn App.run_command(mut a: App, mut tray: Tray, command: AppCommand) needs { DisplaySys, OverlaySys, ShellSys, HostSys, std.sys.Clock } {
     match command {
         .OpenSelector { id } => a.open_selector(tray, id),
         .CloseSelector => {
@@ -604,13 +615,13 @@ priv fn App.run_command(mut a: App, mut tray: Tray, command: AppCommand) needs {
 }
 
 /// Shows a notice, or writes it to the console when the tray cannot.
-priv fn App.notice(a: App, tray: Tray, title: str, text: str, error: bool) needs { WinSys } {
-    tray.notify(title, text, error) catch { TrayError { .. } => WinSys.log("$title: $text") }
+priv fn App.notice(a: App, tray: Tray, title: str, text: str, error: bool) needs { ShellSys, HostSys } {
+    tray.notify(title, text, error) catch { TrayError { .. } => HostSys.log("$title: $text") }
 }
 
 /// Esc discards. Without it, Stop, the menu and the shortcut keep working.
-priv fn App.hold_escape(mut a: App, mut tray: Tray, id: SessionId) needs { WinSys } {
-    tray.arm_escape(id) catch { e => WinSys.log("Esc is unavailable while recording: ${e.message()}") }
+priv fn App.hold_escape(mut a: App, mut tray: Tray, id: SessionId) needs { ShellSys, HostSys } {
+    tray.arm_escape(id) catch { e => HostSys.log("Esc is unavailable while recording: ${e.message()}") }
 }
 
 /// The replay window armed for this very session. Record last region never repeats it.
@@ -621,7 +632,7 @@ priv fn App.replay_for(a: App, id: SessionId) -> Option<u32> {
     }
 }
 
-priv fn App.refresh_tray(mut a: App, tray: Tray) needs { WinSys } {
+priv fn App.refresh_tray(mut a: App, tray: Tray) needs { ShellSys, HostSys } {
     let shortcut = a.settings.shortcut.clone()
     let release: Option<Release> = match a.update { .Some(u) => .Some(u.1.clone()), .None => .None }
     let menu = tray_menu(shortcut, release, a.last is .Some(_), a.recent.paths(), a.favorites.items, a.phase())
@@ -630,13 +641,13 @@ priv fn App.refresh_tray(mut a: App, tray: Tray) needs { WinSys } {
         tray.set_menu(menu)?
         tray.set_tooltip(tray_tooltip(shortcut, release))?
         a.menu = menu.clone()
-    } catch { TrayError { code } => WinSys.log("could not update the tray: ${win_error_text(code)}") }
+    } catch { TrayError { code } => HostSys.log("could not update the tray: ${win_error_text(code)}") }
 }
 
 // ---- Selector ----------------------------------------------------------------------------
 
 /// Opens the selector on the monitor under the pointer, or on the favorite's.
-priv fn App.open_selector(mut a: App, tray: Tray, id: SessionId) needs { WinSys } {
+priv fn App.open_selector(mut a: App, tray: Tray, id: SessionId) needs { DisplaySys, OverlaySys, HostSys } {
     let opened: Result<Selector, str> = a.build_selector(id)
     match move opened {
         .Ok(selector) => {
@@ -664,7 +675,7 @@ priv fn App.refuse_selection(mut a: App, id: SessionId, message: str) {
 }
 
 /// The selector for the current request, or why there is none (empty: say nothing).
-priv fn App.build_selector(a: App, id: SessionId) -> Result<Selector, str> needs { WinSys } {
+priv fn App.build_selector(a: App, id: SessionId) -> Result<Selector, str> needs { DisplaySys } {
     let favorite: Option<Favorite> = match a.request {
         .Favorite { index } => {
             if index >= a.favorites.items.len() { return .Err("") }
@@ -690,7 +701,7 @@ priv fn App.build_selector(a: App, id: SessionId) -> Result<Selector, str> needs
     .Ok(selector)
 }
 
-priv fn App.selector_pointer(mut a: App, tray: Tray, phase: PointerPhase, at: (i32, i32), shift: bool) needs { WinSys, std.sys.Fs } {
+priv fn App.selector_pointer(mut a: App, tray: Tray, phase: PointerPhase, at: (i32, i32), shift: bool) needs { DisplaySys, OverlaySys, HostSys, std.sys.Fs } {
     let .Some(s) = std.mem.take(mut a.selector) else { return }
     let window: Option<MonitorRect> = if s.wants_window(phase) { window_under(s.monitor, at) } else { .None }
     s.pointer(phase, at, shift, window)
@@ -700,7 +711,7 @@ priv fn App.selector_pointer(mut a: App, tray: Tray, phase: PointerPhase, at: (i
 }
 
 /// Redraws the selector, or passes on how it ended.
-priv fn App.after_selector(mut a: App, tray: Tray) needs { WinSys, std.sys.Fs } {
+priv fn App.after_selector(mut a: App, tray: Tray) needs { OverlaySys, HostSys, std.sys.Fs } {
     let .Some(s) = std.mem.take(mut a.selector) else { return }
     let outcome = s.take_outcome()
     a.selector = .Some(move s)
@@ -711,7 +722,7 @@ priv fn App.after_selector(mut a: App, tray: Tray) needs { WinSys, std.sys.Fs } 
     }
 }
 
-priv fn App.draw_selector(mut a: App, tray: Tray) needs { WinSys } {
+priv fn App.draw_selector(mut a: App, tray: Tray) needs { OverlaySys, HostSys } {
     let .Some(s) = std.mem.take(mut a.selector) else { return }
     let drawing = s.draw()
     let id = s.id
@@ -755,7 +766,7 @@ priv fn App.confirm(mut a: App, choice: Confirmation) needs { std.sys.Fs } {
 
 // ---- Indicator ---------------------------------------------------------------------------
 
-priv fn App.open_indicator(mut a: App, tray: Tray, id: SessionId, target: Target, state: IndicatorState) needs { WinSys } {
+priv fn App.open_indicator(mut a: App, tray: Tray, id: SessionId, target: Target, state: IndicatorState) needs { OverlaySys, HostSys } {
     let layout = indicator_layout(target)
     let scale = target.monitor.scale
     let origin = target.monitor.origin
@@ -765,7 +776,7 @@ priv fn App.open_indicator(mut a: App, tray: Tray, id: SessionId, target: Target
         tray.open_overlay(OverlayKind.Controls, on_desktop(origin, layout.bar))?
     } catch {
         // The menu, the shortcut and Esc still control the recording.
-        TrayError { code } => WinSys.log("could not show the recording controls: ${win_error_text(code)}")
+        TrayError { code } => HostSys.log("could not show the recording controls: ${win_error_text(code)}")
     }
     a.indicator = .Some(IndicatorView { id, scale, state, hover: .None, pressed: .None, drawn: .None })
     a.draw_indicator(tray)
@@ -775,7 +786,7 @@ priv fn on_desktop(origin: (i32, i32), r: PxRect) -> PxRect {
     PxRect { x: origin.0 + r.x, y: origin.1 + r.y, w: r.w, h: r.h }
 }
 
-priv fn App.show_state(mut a: App, tray: Tray, state: IndicatorState) needs { WinSys } {
+priv fn App.show_state(mut a: App, tray: Tray, state: IndicatorState) needs { OverlaySys } {
     let .Some(view) = std.mem.take(mut a.indicator) else { return }
     view.state = state
     a.indicator = .Some(move view)
@@ -783,7 +794,7 @@ priv fn App.show_state(mut a: App, tray: Tray, state: IndicatorState) needs { Wi
 }
 
 /// Sends the drawing when it changed.
-priv fn App.draw_indicator(mut a: App, tray: Tray) needs { WinSys } {
+priv fn App.draw_indicator(mut a: App, tray: Tray) needs { OverlaySys } {
     let .Some(view) = std.mem.take(mut a.indicator) else { return }
     let drawing = bar_drawing(view.state, view.scale, view.hover)
     let current = match view.drawn { .Some(d) => d == drawing, .None => false }
@@ -798,7 +809,7 @@ priv fn App.draw_indicator(mut a: App, tray: Tray) needs { WinSys } {
     a.indicator = .Some(move view)
 }
 
-priv fn App.controls_pointer(mut a: App, tray: Tray, phase: PointerPhase, at: (i32, i32)) needs { WinSys } {
+priv fn App.controls_pointer(mut a: App, tray: Tray, phase: PointerPhase, at: (i32, i32)) needs { OverlaySys } {
     let event: Option<Event> = .None
     let .Some(view) = std.mem.take(mut a.indicator) else { return }
     let button = indicator_button_at(view.state, view.scale, at)
@@ -852,7 +863,13 @@ priv fn App.capture_options(a: App, id: SessionId, target: Target) -> Result<Cap
 
 /// Records for session `id`, answering the user meanwhile, until the GIF is saved or dropped.
 priv fn App.record(mut a: App, mut tray: Tray, inbox: std.sync.Channel<AppMail>, id: SessionId, target: Target) needs {
-    WinSys,
+    DisplaySys,
+    CaptureSys,
+    InputSys,
+    OverlaySys,
+    ShellSys,
+    FileSys,
+    HostSys,
     std.sys.Fs,
     std.sys.Clock,
     std.tasks.Tasks,
@@ -907,7 +924,13 @@ priv fn App.run_recording(
     written: std.sync.Atomic<u64>,
     done: std.sync.Atomic<bool>,
 ) -> Result<Option<Captured>, CaptureError> needs {
-    WinSys,
+    DisplaySys,
+    CaptureSys,
+    InputSys,
+    OverlaySys,
+    ShellSys,
+    FileSys,
+    HostSys,
     std.sys.Fs,
     std.sys.Clock,
     std.tasks.Tasks,
@@ -930,7 +953,7 @@ priv fn App.supervise(
     control: RecordControl,
     done: std.sync.Atomic<bool>,
     replay_secs: Option<u32>,
-) needs { WinSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+) needs { DisplaySys, CaptureSys, OverlaySys, ShellSys, FileSys, HostSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let announced = false
     let paused = false
     while !done.load(std.sync.Ordering.Acquire) {
@@ -968,7 +991,7 @@ priv fn App.supervise(
 }
 
 /// Reports how the recording ended to a session that still waits for it.
-priv fn App.finish_recording(mut a: App, id: SessionId, move result: Result<Option<Captured>, CaptureError>) needs { WinSys, std.sys.Fs } {
+priv fn App.finish_recording(mut a: App, id: SessionId, move result: Result<Option<Captured>, CaptureError>) needs { FileSys, HostSys, std.sys.Fs } {
     if !a.wants_recording(id) { return }
     match move result {
         .Ok(.Some(captured)) => {
@@ -991,7 +1014,7 @@ priv fn App.finish_recording(mut a: App, id: SessionId, move result: Result<Opti
     }
 }
 
-priv fn App.saved(mut a: App, id: SessionId, path: str) needs { WinSys, std.sys.Fs } {
+priv fn App.saved(mut a: App, id: SessionId, path: str) needs { FileSys, HostSys, std.sys.Fs } {
     a.recent.update(.None, .Some(path.clone()))
     let copies = a.settings.after_save != AfterSave.Preview
     let failure: Option<str> = .None

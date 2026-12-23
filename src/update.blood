@@ -257,7 +257,7 @@ pub fn outcome(note: str, current: semver.Version) -> Option<UpdateOutcome> {
 }
 
 /// Why this copy does not look for updates, when it does not.
-pub fn updates_unavailable() -> Option<str> needs { WinSys, std.sys.Fs } {
+pub fn updates_unavailable() -> Option<str> needs { HostSys, std.sys.Fs } {
     if !is_packaged() { return .Some("Development build: updates are off.") }
     // Installed by the installer: its uninstaller sits beside the executable.
     let dir = host_parent(exe_path() ?? "") ?? ""
@@ -281,13 +281,13 @@ pub fn update_feed(settings: Settings) -> Option<Feed> {
 }
 
 /// Where the installer and its log go.
-pub fn update_dir() -> str needs { WinSys } { host_join(temp_dir(), "Grif-update") }
+pub fn update_dir() -> str needs { HostSys } { host_join(temp_dir(), "Grif-update") }
 
-pub fn update_log() -> str needs { WinSys } { host_join(update_dir(), "setup.log") }
+pub fn update_log() -> str needs { HostSys } { host_join(update_dir(), "setup.log") }
 
 /// Fetches the installer into `to` and checks it against the signed manifest. The file is only
 /// there afterwards when it matches.
-pub fn fetch_installer(feed: Feed, release: Release, to: str, tell: (move UpdateStatus) -> ()) needs { std.sys.Fs, WinSys } fails { ExportError } {
+pub fn fetch_installer(feed: Feed, release: Release, to: str, tell: (move UpdateStatus) -> ()) needs { std.sys.Fs, HttpSys, HostSys } fails { ExportError } {
     let failure = try {
         let (size, sha256) = copy_installer(feed, release, to, tell)?
         tell(.Verifying)
@@ -325,7 +325,7 @@ priv fn Download.keep(mut d: Download, out: std.os.Fd, chunk: [u8], tell: (move 
 
 /// Copies the installer in pieces, never more than the manifest says; returns the size and the
 /// SHA-256 of what was written.
-priv fn copy_installer(feed: Feed, release: Release, to: str, tell: (move UpdateStatus) -> ()) -> (u64, str) needs { std.sys.Fs, WinSys } fails { ExportError } {
+priv fn copy_installer(feed: Feed, release: Release, to: str, tell: (move UpdateStatus) -> ()) -> (u64, str) needs { std.sys.Fs, HttpSys, HostSys } fails { ExportError } {
     let name = release.installer
     let total = release.size
     tell(.Downloading { done: 0u64, total })
@@ -377,7 +377,7 @@ priv fn file_read(path: str, limit: u64, each: ([u8]) -> ()) needs { std.sys.Fs 
 
 /// Fetches, checks and starts the installer, leaving a note for the copy that starts next. The
 /// installer then asks this one to close, replaces the files and starts Grif again.
-pub fn install_update(feed: Feed, release: Release, config: str, tell: (move UpdateStatus) -> ()) needs { std.sys.Fs, WinSys } fails { ExportError } {
+pub fn install_update(feed: Feed, release: Release, config: str, tell: (move UpdateStatus) -> ()) needs { std.sys.Fs, HttpSys, HostSys } fails { ExportError } {
     let dir = update_dir()
     std.sys.Fs.make_dir_all(dir) catch { e => fail ExportError { message: "$dir: $e" } }
     let to = host_join(dir, release.installer)
@@ -386,7 +386,7 @@ pub fn install_update(feed: Feed, release: Release, config: str, tell: (move Upd
     let note = note_path(config)
     let text = "version=${release.label()}\nnotes=${release.notes}\nlog=$log\n"
     std.sys.Fs.write(note, std.bytes.of_str(text)) catch { e => fail ExportError { message: "$note: $e" } }
-    let code = WinSys.run(to, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /relaunch=1 \"/LOG=$log\"")
+    let code = HostSys.run(to, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /relaunch=1 \"/LOG=$log\"")
     if code != 0u32 {
         remove_quiet(note)
         fail ExportError { message: "$to: ${win_error_text(code)}" }
@@ -574,7 +574,7 @@ test "an update note names the version and whether this copy is it" {
 }
 
 /// Fetches the test release into `dir`; the message when it is refused.
-priv fn try_fetch(feed: str, release: Release, to: str, mut steps: Vec<UpdateStatus>) -> str needs { std.sys.Fs, WinSys } {
+priv fn try_fetch(feed: str, release: Release, to: str, mut steps: Vec<UpdateStatus>) -> str needs { std.sys.Fs, HttpSys, HostSys } {
     try {
         fetch_installer(.Folder { path: feed.clone() }, release, to, |move status| steps.push(move status))?
         ""
@@ -582,7 +582,7 @@ priv fn try_fetch(feed: str, release: Release, to: str, mut steps: Vec<UpdateSta
 }
 
 test "the installer is kept only when it matches the manifest" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-fetch")?
         defer d.close_quiet()
         let dir = d.path()
@@ -613,7 +613,7 @@ test "the installer is kept only when it matches the manifest" {
 }
 
 test "the note of an update is read once" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-note")?
         defer d.close_quiet()
         let config = host_join(d.path(), "config.json")

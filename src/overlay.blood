@@ -111,7 +111,7 @@ pub fn Drawing.shows(d: Drawing, wanted: str) -> bool {
     false
 }
 
-/// Eleven numbers per shape and the text they point into, as `grif_win_overlay_draw` reads them.
+/// Eleven numbers per shape and the text they point into, as `grif_overlay_draw` reads them.
 priv fn Drawing.encode(d: Drawing) -> (Vec<i64>, str) {
     let words: Vec<i64> = Vec.with_capacity<i64>(d.shapes.len() * 11u64)
     let block = ""
@@ -143,8 +143,8 @@ priv fn Drawing.encode(d: Drawing) -> (Vec<i64>, str) {
 }
 
 /// Width of one line in pixels.
-pub fn text_width(text: str, style: TextStyle, scale: f64) -> i32 needs { WinSys } {
-    WinSys.text_width(text, style.height(scale).to_u32(), style.weight())
+pub fn text_width(text: str, style: TextStyle, scale: f64) -> i32 needs { OverlaySys } {
+    OverlaySys.text_width(text, style.height(scale).to_u32(), style.weight())
 }
 
 /// The overlay windows. Each is also its native slot.
@@ -184,30 +184,30 @@ pub enum PointerShape {
 
 /// Creates the window at physical desktop pixels, replacing an open one of the same kind. The
 /// first drawing shows it.
-pub fn Tray.open_overlay(t: Tray, kind: OverlayKind, at: PxRect) -> () needs { WinSys } fails { TrayError } {
-    let code = WinSys.overlay_open(t.handle, kind.slot(), at.x, at.y, at.w, at.h, kind.flags())
+pub fn Tray.open_overlay(t: Tray, kind: OverlayKind, at: PxRect) -> () needs { OverlaySys } fails { TrayError } {
+    let code = OverlaySys.open(t.handle, kind.slot(), at.x, at.y, at.w, at.h, kind.flags())
     if code != 0u32 { fail TrayError { code } }
 }
 
-pub fn Tray.draw_overlay(t: Tray, kind: OverlayKind, drawing: Drawing) -> () needs { WinSys } fails { TrayError } {
+pub fn Tray.draw_overlay(t: Tray, kind: OverlayKind, drawing: Drawing) -> () needs { OverlaySys } fails { TrayError } {
     let (words, block) = drawing.encode()
-    let code = WinSys.overlay_draw(t.handle, kind.slot(), words, block)
+    let code = OverlaySys.draw(t.handle, kind.slot(), words, block)
     if code != 0u32 { fail TrayError { code } }
 }
 
 /// Closing a closed overlay is fine.
-pub fn Tray.close_overlay(t: Tray, kind: OverlayKind) needs { WinSys } {
-    WinSys.overlay_close(t.handle, kind.slot())
+pub fn Tray.close_overlay(t: Tray, kind: OverlayKind) needs { OverlaySys } {
+    OverlaySys.close(t.handle, kind.slot())
 }
 
-pub fn Tray.set_pointer(t: Tray, kind: OverlayKind, shape: PointerShape) needs { WinSys } {
-    WinSys.overlay_cursor(t.handle, kind.slot(), match shape { .Arrow => 0u32, .Crosshair => 1u32, .Hand => 2u32 })
+pub fn Tray.set_pointer(t: Tray, kind: OverlayKind, shape: PointerShape) needs { OverlaySys } {
+    OverlaySys.cursor(t.handle, kind.slot(), match shape { .Arrow => 0u32, .Crosshair => 1u32, .Hand => 2u32 })
 }
 
 /// The visible part, on monitor `m`, of the topmost window under a monitor pixel.
-pub fn window_under(m: MonitorGeometry, p: (i32, i32)) -> Option<MonitorRect> needs { WinSys } {
+pub fn window_under(m: MonitorGeometry, p: (i32, i32)) -> Option<MonitorRect> needs { DisplaySys } {
     let out = [0i32; 4]
-    if WinSys.window_at(m.origin.0 + p.0, m.origin.1 + p.1, mut out) == 0i32 { return .None }
+    if DisplaySys.window_at(m.origin.0 + p.0, m.origin.1 + p.1, mut out) == 0i32 { return .None }
     clip_to_monitor(m, out)
 }
 

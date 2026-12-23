@@ -25,7 +25,7 @@ namespace grif
 
 const RELEASE_USAGE: str = "usage: release-tool bump patch|minor|major|X.Y.Z [--dry-run] [--commit] [--tag] [--force] | package [--github --notes TEXT | --feed FOLDER] [--no-publish] [--skip-build] [--force] | stamp <grif.exe> <X.Y.Z> | keygen | public | sign <latest.json> | verify <latest.json> | check [feed] | icon <grif.ico>"
 
-priv fn release_key_path() -> str needs { WinSys } {
+priv fn release_key_path() -> str needs { HostSys } {
     let chosen = env_var("GRIF_SIGNING_KEY") ?? ""
     if chosen.len() > 0u64 { return chosen }
     host_join(host_join(env_var("APPDATA") ?? ".", "Grif-release"), "update-signing.key")
@@ -61,7 +61,7 @@ priv fn sign_manifest(path: str, seed: [u8; 32], accepted: [u8; 32]) -> str need
 }
 
 /// Carries out one command; what to print.
-pub fn release_command_run(args: [str]) -> str needs { WinSys, WebGet, ExeResources, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Stdio } fails { ExportError } {
+pub fn release_command_run(args: [str]) -> str needs { HostSys, WebGet, ExeResources, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Stdio } fails { ExportError } {
     let command = if args.len() > 0u64 { args[0u64] } else { "" }
     let target = if args.len() > 1u64 { args[1u64] } else { "" }
     if command == "bump" { return bump(args[1u64..args.len()])? }

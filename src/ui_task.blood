@@ -83,10 +83,10 @@ pub fn nap(ms: i64) needs { std.sys.Clock, std.tasks.Tasks } {
 }
 
 /// Posts to the app and wakes it.
-pub fn tell_app(app: std.sync.Sink<AppMail>, shell: u64, move mail: AppMail) needs { WinSys } {
+pub fn tell_app(app: std.sync.Sink<AppMail>, shell: u64, move mail: AppMail) needs { ShellSys } {
     // Only a closed mailbox refuses, and then the app is gone.
     let _ = app.try_send(move mail)
-    WinSys.shell_wake(shell)
+    ShellSys.wake(shell)
 }
 
 /// How far a declared window has come.
@@ -206,10 +206,10 @@ pub fn ui_task(
     wanted: std.sync.Atomic<u64>,
     facts: AppFacts,
     settings: Settings,
-) needs { ui.WindowHost, WinSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+) needs { ui.WindowHost, ShellSys, WindowSys, FileSys, AutostartSys, HostSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let (icon_size, icon) = app_icon(64u32)
     let w = Windows { stages: [WindowStage.Closed; 4], token: 0u64, frame: .None, icon, icon_size, quit: false }
-    let s = UiState.new(WinSys.dark_mode() != 0i32, facts, settings)
+    let s = UiState.new(WindowSys.dark_mode() != 0i32, facts, settings)
     let r = ui.app.Runner.open<GrifWindow, UiMsg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
@@ -230,7 +230,7 @@ pub fn ui_task(
             let first: Option<UiMail> = try { .Some(mail.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
             tell_app(app, shell, .Active { on: true })
             let .Some(letter) = move first else { break }
-            s.set_dark(WinSys.dark_mode() != 0i32)
+            s.set_dark(WindowSys.dark_mode() != 0i32)
             w.take(mut s, move letter, app, shell, orders, wanted)
         }
         let busy = false
@@ -241,7 +241,7 @@ pub fn ui_task(
             w.take(mut s, move letter, app, shell, orders, wanted)
         }
         if w.quit { break }
-        if turns % DARK_EVERY == 0u64 && s.set_dark(WinSys.dark_mode() != 0i32) { busy = true }
+        if turns % DARK_EVERY == 0u64 && s.set_dark(WindowSys.dark_mode() != 0i32) { busy = true }
         turns += 1u64
         if busy { r.invalidate_all() }
         let stages = w.stages
@@ -279,7 +279,7 @@ pub fn ui_task(
         quiet = if busy { 0u64 } else { quiet + 1u64 }
         nap(if quiet > UI_REST_AFTER { UI_REST_MS } else { UI_PAUSE_MS })
     }
-    let _ = WinSys.keys_watch(0u32)
+    let _ = WindowSys.keys_watch(0u32)
     // Ends a running export.
     wanted.store(std.u64.MAX, std.sync.Ordering.Release)
 }
@@ -299,7 +299,7 @@ priv fn declare_windows(s: UiState, stages: [WindowStage; 4], mut sh: ui.app.She
 }
 
 /// Dresses windows that were just created, brings placed ones forward and forgets closed ones.
-priv fn Windows.follow_up(mut w: Windows, mut r: ui.app.Runner<GrifWindow, UiMsg>, mut s: UiState, app: std.sync.Sink<AppMail>, shell: u64) needs { ui.WindowHost, WinSys } {
+priv fn Windows.follow_up(mut w: Windows, mut r: ui.app.Runner<GrifWindow, UiMsg>, mut s: UiState, app: std.sync.Sink<AppMail>, shell: u64) needs { ui.WindowHost, ShellSys, WindowSys } {
     for id in WINDOWS {
         let at = id.slot()
         if !s.declares(id) {
@@ -327,11 +327,11 @@ priv fn Windows.follow_up(mut w: Windows, mut r: ui.app.Runner<GrifWindow, UiMsg
                 if id == GrifWindow.Result && !(s.result.outcome is .Some(.Saved { .. })) { continue }
                 let (width, height) = id.size()
                 let corner = if id.stays_above() { 1u32 } else { 0u32 }
-                let _ = WinSys.dress(id.title(), width.to_i32(), height.to_i32(), corner, w.icon.view_of(), w.icon_size)
+                let _ = WindowSys.dress(id.title(), width.to_i32(), height.to_i32(), corner, w.icon.view_of(), w.icon_size)
                 w.stages[at] = WindowStage.Placed
             }
             .Placed => {
-                WinSys.front(id.title(), if id.stays_above() { 1u32 } else { 0u32 })
+                WindowSys.front(id.title(), if id.stays_above() { 1u32 } else { 0u32 })
                 w.stages[at] = WindowStage.Shown
             }
             .Shown => {}
@@ -351,11 +351,11 @@ priv fn Windows.show_frame(mut w: Windows, mut r: ui.app.Runner<GrifWindow, UiMs
 }
 
 /// Hands the keys pressed meanwhile to the shortcut recorder; whether that changed anything.
-priv fn Windows.read_keys(w: Windows, mut s: UiState) -> bool needs { WinSys } {
+priv fn Windows.read_keys(w: Windows, mut s: UiState) -> bool needs { WindowSys } {
     let changed = false
     while s.settings.is_recording() {
         let key = [0u32; 2]
-        let found = WinSys.keys_next(mut key)
+        let found = WindowSys.keys_next(mut key)
         if found == 0i32 { return changed }
         changed = true
         if found < 0i32 {
@@ -404,7 +404,7 @@ priv fn Windows.take(
     shell: u64,
     orders: std.sync.Channel<PreviewOrder>,
     wanted: std.sync.Atomic<u64>,
-) needs { WinSys } {
+) needs { ShellSys, FileSys, AutostartSys, HostSys } {
     match move letter {
         .ShowSaved { path, can_repeat } => {
             w.show(mut s, .Saved { path: path.clone() }, wanted)
@@ -456,12 +456,12 @@ priv fn Windows.take(
     }
 }
 
-priv fn Windows.preview(mut w: Windows, mut s: UiState, move news: PreviewNews) needs { WinSys } {
+priv fn Windows.preview(mut w: Windows, mut s: UiState, move news: PreviewNews) needs { HostSys } {
     match move news {
         .Image { id, width, height, rgba } => if id == w.token { w.frame = .Some(Frame { width, height, rgba }) },
         .Ready { id, info } => if id == w.token { s.result.preview = .Ready { info } },
         .Unavailable { id, reason } => if id == w.token {
-            WinSys.log("preview unavailable: $reason")
+            HostSys.log("preview unavailable: $reason")
             s.result.preview = .Unavailable
         },
     }
@@ -477,7 +477,7 @@ priv fn Windows.job_done(
     shell: u64,
     orders: std.sync.Channel<PreviewOrder>,
     wanted: std.sync.Atomic<u64>,
-) needs { WinSys } {
+) needs { ShellSys, FileSys, HostSys } {
     let current = token == w.token
     let is_png = match job { .Export { job: .Png { .. }, .. } => true, _ => false }
     match move outcome {
@@ -524,7 +524,7 @@ priv fn Windows.carry_out(
     jobs: std.sync.Channel<UiOrder>,
     folders: std.sync.Channel<str>,
     wanted: std.sync.Atomic<u64>,
-) needs { ui.WindowHost, WinSys, std.sys.Fs } {
+) needs { ui.WindowHost, ShellSys, WindowSys, FileSys, AutostartSys, HostSys, std.sys.Fs } {
     match request {
         .CopyFile { path } => {
             let failure: Option<str> = try {
@@ -559,7 +559,7 @@ priv fn Windows.carry_out(
             s.about.set_settings(settings)
             tell_app(app, shell, .SaveSettings { settings: settings.clone() })
         }
-        .WatchKeys { on } => { let _ = WinSys.keys_watch(if on { 1u32 } else { 0u32 }) }
+        .WatchKeys { on } => { let _ = WindowSys.keys_watch(if on { 1u32 } else { 0u32 }) }
         .TryShortcut { text } => tell_app(app, shell, .TryShortcut { text: text.clone() }),
         .ChooseFolder { from } => { let _ = folders.try_send(from.clone()) }
         .OpenFolder { path } => s.settings.folder_error = open_folder(path),
@@ -582,7 +582,7 @@ priv fn Windows.order(w: Windows, jobs: std.sync.Channel<UiOrder>, move job: UiJ
 }
 
 /// Creates the folder when needed and opens it; says why when it cannot.
-pub fn open_folder(path: str) -> Option<str> needs { WinSys, std.sys.Fs } {
+pub fn open_folder(path: str) -> Option<str> needs { FileSys, HostSys, std.sys.Fs } {
     let made = try {
         std.sys.Fs.make_dir_all(path)?
         true
@@ -590,14 +590,14 @@ pub fn open_folder(path: str) -> Option<str> needs { WinSys, std.sys.Fs } {
     if made { open_failure(path) } else { .Some("Could not create $path.") }
 }
 
-pub fn reveal_failure(path: str) -> Option<str> needs { WinSys } {
+pub fn reveal_failure(path: str) -> Option<str> needs { FileSys, HostSys } {
     try {
         reveal_path(path)?
         .None
     } catch { FileActionError { message } => .Some(message) }
 }
 
-pub fn open_failure(path: str) -> Option<str> needs { WinSys } {
+pub fn open_failure(path: str) -> Option<str> needs { FileSys, HostSys } {
     try {
         open_path(path)?
         .None
@@ -613,7 +613,7 @@ pub fn preview_letters(orders: std.sync.Channel<PreviewOrder>, mail: std.sync.Ch
 }
 
 /// Does the jobs in order until the channel closes. One about a GIF no longer shown stops early.
-pub fn jobs_task(jobs: std.sync.Channel<UiOrder>, mail: std.sync.Channel<UiMail>, wanted: std.sync.Atomic<u64>) needs { WinSys, std.sys.Fs } {
+pub fn jobs_task(jobs: std.sync.Channel<UiOrder>, mail: std.sync.Channel<UiMail>, wanted: std.sync.Atomic<u64>) needs { FileSys, HostSys, std.sys.Fs } {
     loop {
         let next: Option<UiOrder> = try { .Some(jobs.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
         let .Some(order) = move next else { return }
@@ -624,7 +624,7 @@ pub fn jobs_task(jobs: std.sync.Channel<UiOrder>, mail: std.sync.Channel<UiMail>
 }
 
 /// The path of the result; `None` after a file went to the Recycle Bin.
-fn do_job(job: UiJob, stop: () -> bool) -> Result<Option<str>, str> needs { WinSys, std.sys.Fs } {
+fn do_job(job: UiJob, stop: () -> bool) -> Result<Option<str>, str> needs { FileSys, HostSys, std.sys.Fs } {
     match job {
         .Export { path, job } => try {
             .Ok(.Some(match job {
@@ -643,13 +643,13 @@ fn do_job(job: UiJob, stop: () -> bool) -> Result<Option<str>, str> needs { WinS
 }
 
 /// Runs the folder dialog, one at a time, until the channel closes.
-pub fn folders_task(folders: std.sync.Channel<str>, mail: std.sync.Channel<UiMail>) needs { WinSys } {
+pub fn folders_task(folders: std.sync.Channel<str>, mail: std.sync.Channel<UiMail>) needs { WindowSys } {
     loop {
         let next: Option<str> = try { .Some(folders.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
         let .Some(from) = move next else { return }
         let out: Vec<u8> = Vec.filled(98_304u64, 0u8)
         let written = 0u32
-        let code = WinSys.pick_folder("Choose the folder for your GIFs", from, mut out, mut written)
+        let code = WindowSys.pick_folder("Choose the folder for your GIFs", from, mut out, mut written)
         let outcome: Result<Option<str>, str> = if code == 0i32 {
             .Ok(.None)
         } else if code < 0i32 {
