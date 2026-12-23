@@ -20,7 +20,6 @@ pub fn win_error_text(code: u32) -> str needs { WinSys } {
 /// `COPYENGINE_E_SHARING_VIOLATION_SRC`: the Shell's "file in use", which has no system text.
 const SHELL_FILE_IN_USE: u32 = 0x8027_0027u32
 
-@overflow(wrap)
 priv fn hresult_text(code: i32) -> str needs { WinSys } {
     let word = (code.to_i64() & 0xffff_ffffi64).to_u32()
     if word == SHELL_FILE_IN_USE { return "the file is open in another program" }

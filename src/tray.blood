@@ -290,18 +290,62 @@ priv fn Tray.hotkey_action(t: Tray, id: u32) -> Option<TrayAction> {
     .None
 }
 
-/// Waits up to `timeout_ms` for the next action. Blocks its task: keep the timeout short.
-pub fn Tray.next(t: Tray, timeout_ms: u32) -> Option<TrayAction> needs { WinSys } {
-    let out = [0u8; 64]
-    let value = 0u32
-    let kind = WinSys.shell_next(t.handle, timeout_ms, mut out, mut value)
-    if kind == 1i32 { return .Some(TrayAction.Send { event: Event.Hotkey }) }
-    if kind == 3i32 { return t.hotkey_action(value) }
-    if kind != 2i32 { return .None }
-    let id = std.text.from_utf8_slice(out[0u64..value.to_u64()]) catch { std.Malformed { .. } => return .None }
-    tray_action(id)
+/// Something the user did, from the tray, a shortcut or an overlay.
+@derive(Eq, std.Show)
+pub enum ShellInput {
+    Tray { action: TrayAction }
+    /// Pixels of the overlay's window; they may lie outside it during a drag.
+    Pointer { kind: OverlayKind, phase: PointerPhase, at: (i32, i32), shift: bool }
+    /// A Windows virtual key with its `MOD_*` flags.
+    Key { kind: OverlayKind, key: i32, mods: u32, repeated: bool }
+    /// A click on the last notice.
+    Notice
 }
 
+/// Waits up to `timeout_ms` for the next input. Blocks its task.
+pub fn Tray.next(t: Tray, timeout_ms: u32) -> Option<ShellInput> needs { WinSys } {
+    let out = [0u8; 64]
+    let info = [0i32; 5]
+    let kind = WinSys.shell_next(t.handle, timeout_ms, mut out, mut info)
+    match kind {
+        1i32 => .Some(ShellInput.Tray { action: TrayAction.Send { event: Event.Hotkey } }),
+        2i32 => {
+            let id = std.text.from_utf8_slice(out[0u64..info[0u64].to_u64()]) catch { std.Malformed { .. } => return .None }
+            tray_input(tray_action(id))
+        }
+        3i32 => tray_input(t.hotkey_action(info[0u64].to_u32())),
+        4i32 => {
+            let .Some(overlay) = overlay_kind(info[0u64]) else { return .None }
+            let phase = match info[1u64] {
+                0i32 => PointerPhase.Move,
+                1i32 => PointerPhase.Down,
+                2i32 => PointerPhase.Up,
+                _ => PointerPhase.Cancel,
+            }
+            let shift = info[4u64].to_u32() & MOD_SHIFT != 0u32
+            .Some(ShellInput.Pointer { kind: overlay, phase, at: (info[2u64], info[3u64]), shift })
+        }
+        5i32 => {
+            let .Some(overlay) = overlay_kind(info[0u64]) else { return .None }
+            .Some(ShellInput.Key { kind: overlay, key: info[1u64], mods: info[2u64].to_u32(), repeated: info[3u64] != 0i32 })
+        }
+        6i32 => .Some(ShellInput.Notice),
+        _ => .None,
+    }
+}
+
+priv fn tray_input(action: Option<TrayAction>) -> Option<ShellInput> {
+    match action {
+        .Some(a) => .Some(ShellInput.Tray { action: a.clone() }),
+        .None => .None,
+    }
+}
+
+/// Shows a notification from the icon; a click on it arrives as `ShellInput.Notice`.
+pub fn Tray.notify(t: Tray, title: str, text: str, error: bool) -> () needs { WinSys } fails { TrayError } {
+    let code = WinSys.shell_notice(t.handle, title, text, if error { 1u32 } else { 0u32 })
+    if code != 0u32 { fail TrayError { code } }
+}
 /// The message for a recording shortcut that could not be registered.
 pub fn shortcut_failure(shortcut: str, e: ShortcutError) -> str needs { WinSys } {
     "could not register shortcut $shortcut (${e.message()}). Choose another in Settings (tray icon)."

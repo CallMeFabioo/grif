@@ -20,8 +20,9 @@ app replaces every module.
 | 1 | Runtime logic: `pipeline`, `replay`, `clock`, `neuquant` (same palettes and indices as the Rust encoder), `net` | Done, except parallel encoding: Blood uses one encoder task |
 | 2a | Windows base in `native/grif_win.c` and `win`: monitors, DPI, local time, Windows Graphics Capture (`capture`), WinHTTP (`WebGet`), and the `--record-region` command (`cli`, `main`) | Done, verified with live recordings and the signed release feed |
 | 2b | File actions (`file_actions`: rename, recycle, copy, drag, open, reveal) and start with Windows (`autostart`) | Done; drag, open and reveal still need a run from the UI |
-| 2c | Tray icon, menu and tooltip (`tray`) and global shortcuts (`shortcut`, Esc while recording) | Done; the app loop that polls `Tray.next` comes with the UI |
-| 2d | Demo input hooks and effects during capture, selector/indicator windows | Pending |
+| 2c | Tray icon, menu and tooltip (`tray`) and global shortcuts (`shortcut`, Esc while recording) | Done |
+| 2d | Region selector (`selector`), recording frame and controls (`indicator`), their native windows (`overlay`) and the resident app (`app`) | Done, verified with live sessions on one 1920×1080 monitor at 100% |
+| 2e | Demo input hooks and effects during capture | Pending |
 | 3 | UI in `pkg/ui` (native windows, text, controls) replacing Rune | Pending |
 | 4 | Packaging, installer, CI and Windows release flow on Blood; then delete Rust | Pending |
 
@@ -37,14 +38,25 @@ app replaces every module.
 - `native/grif_win.c` holds only COM/WinRT and Win32 calls; policy (timing, masks, limits) stays in Blood.
 - The tray and the hotkeys share one hidden top-level window on its own thread. Rune uses a message-only
   window, which never gets `TaskbarCreated`, so its icon is lost when Explorer restarts.
+- The selector and the indicator are native layered windows drawn from a list of shapes, not `pkg/ui`: on
+  Windows its overlay never takes the keyboard and cannot let clicks through only part of itself. Unlike
+  the Rune ones, their buttons are not exposed to screen readers. The selector works from the keyboard,
+  and the tray menu can stop or discard; Pause has only its button.
+- Until the UI is ported, a tray notice replaces the result window (a click shows the file), Settings opens
+  `config.json` (reread before each session) and About is a notice with the version.
+- Not in the Blood app yet: update check, single instance, `grif://` links.
 - Tasks are scoped, so `record_screen` blocks its own task and `RecordControl` pauses, stops or discards it.
 
 ## Try it
 
 ```sh
 blood build grif.main -o grif-blood.exe
+./grif-blood.exe                     # the app: tray icon, shortcut, selector
 ./grif-blood.exe --record-region 0,0,640,400 --seconds 3 --output-dir .
 ```
+
+The app uses the same settings as the Rust one. Quit that one first, or point `GRIF_CONFIG` to another
+`config.json` with a different shortcut.
 
 ## Verify
 

@@ -154,15 +154,16 @@ pub fn Pipeline.finish(
 }
 
 /// The encoder task: takes frames until the queue closes and streams the synced GIF to `fd`,
-/// which the caller closes after joining. On failure it closes the queue so the producer sees
+/// which the caller closes after joining. `written` follows the size of the file so far. On failure it closes the queue so the producer sees
 /// `EncoderStopped`.
 pub fn encode_queue(
     queue: std.sync.Channel<Timed<RgbaFrame>>,
     fd: std.os.Fd,
     width: u32,
     height: u32,
+    written: std.sync.Atomic<u64>,
 ) -> EncodeStats needs { std.sys.Fs } fails { RecordError } {
-    encode_into(queue, fd, width, height) catch {
+    encode_into(queue, fd, width, height, written) catch {
         e => {
             queue.close()
             fail e
@@ -175,6 +176,7 @@ priv fn encode_into(
     fd: std.os.Fd,
     width: u32,
     height: u32,
+    written: std.sync.Atomic<u64>,
 ) -> EncodeStats needs { std.sys.Fs } fails { RecordError } {
     let enc = GifEncoder.new(width, height) catch { _ => fail RecordError.InvalidSize }
     loop {
@@ -184,6 +186,7 @@ priv fn encode_into(
         enc.push(move item.frame, delay) catch { _ => fail RecordError.Encode }
         let chunk = enc.take_written()
         std.sys.Fs.write_all(fd, chunk.view_of()) catch { std.sys.IoError { .. } => fail RecordError.Write }
+        let _ = written.fetch_add(chunk.len(), std.sync.Ordering.Relaxed)
     }
     let stats = enc.stats
     let tail = enc.finish()
@@ -209,9 +212,10 @@ pub fn record_frames(
     let queue: std.sync.Channel<Timed<RgbaFrame>> = std.sync.Channel.new<Timed<RgbaFrame>>(cfg.capacity())
     defer std.sync.Channel.release(move queue)
     let p = Pipeline.new(cfg)
+    let written = std.sync.Atomic.new<u64>(0u64)
     let (encoded, produced): (Result<EncodeStats, RecordError>, Result<u64, RecordError>) = scope {
         let worker: std.tasks.Task<EncodeStats, RecordError> = fork {
-            encode_queue(queue, fd, cfg.width, cfg.height)?
+            encode_queue(queue, fd, cfg.width, cfg.height, written)?
         }
         let produced: Result<u64, RecordError> = try {
             for i in 0..frames.len() {
@@ -333,9 +337,10 @@ test "a saturated queue never blocks the producer and preserves duration" {
         assert queue.len() == 1u64
         assert p.coalesced() > 1900u64
         let (temp, fd) = TempGif.create(d.path(), 1u64)?
+        let written = std.sync.Atomic.new<u64>(0u64)
         let encoded: Result<EncodeStats, RecordError> = scope {
             let worker: std.tasks.Task<EncodeStats, RecordError> = fork {
-                encode_queue(queue, fd, cfg.width, cfg.height)?
+                encode_queue(queue, fd, cfg.width, cfg.height, written)?
             }
             let finished: Result<u64, RecordError> = try { .Ok(p.finish(queue, 40_000_000u64)?) } catch { e => .Err(e) }
             let encoded = std.tasks.Task.join(move worker)

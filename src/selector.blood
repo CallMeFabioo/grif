@@ -1,0 +1,750 @@
+//! Region selector: a full-monitor overlay. Release a drag, or click a window, to record; press E
+//! to edit the area first.
+//!
+//! All coordinates are physical pixels of the monitor. The caller supplies the window under the
+//! pointer, so nothing here inspects the desktop.
+namespace grif
+
+@derive(Copy, Eq, std.Show)
+pub enum SelectorMode {
+    /// A finished drag records at once.
+    Quick
+    Edit
+    /// Drags inside the area hide pixels.
+    Mask
+}
+
+/// The chosen area. Masks are pixels relative to the crop.
+@derive(Eq, std.Show)
+pub struct Confirmation {
+    pub id: SessionId
+    pub target: Target
+    pub masks: Vec<MonitorRect>
+    pub favorite: bool
+    pub replay_secs: Option<u32>
+}
+
+/// How a selection ended.
+@derive(Eq, std.Show)
+pub enum SelectorOutcome {
+    Cancelled { id: SessionId }
+    Confirmed { choice: Confirmation }
+}
+
+@derive(Copy, Eq, std.Show)
+pub enum SelectorButton {
+    Replay
+    Mask
+    Favorite
+    Undo
+    Record
+}
+
+@derive(Copy, Eq, std.Show)
+pub enum PointerPhase {
+    Move
+    Down
+    Up
+    /// Windows took the pointer away in the middle of a drag.
+    Cancel
+}
+
+pub struct Selector {
+    /// `None` once the selection ended; every input is then ignored.
+    pub id: Option<SessionId>
+    pub hmonitor: i64
+    pub monitor: MonitorGeometry
+    max: (u32, u32)
+    pub message: Option<str>
+    pub replay_secs: Option<u32>
+    favorites_full: bool
+    mode: SelectorMode
+    rect: Option<MonitorRect>
+    masks: Vec<MonitorRect>
+    favorite: bool
+    toolbar_top: bool
+    drag: Option<((i32, i32), (i32, i32))>
+    /// The window a click would select.
+    under: Option<MonitorRect>
+    locked: bool
+    buttons: Vec<(PxRect, SelectorButton)>
+    pressed: Option<SelectorButton>
+    hover: Option<SelectorButton>
+    outcome: Option<SelectorOutcome>
+}
+
+/// Starts a selection on a monitor, with areas of at most `max`.
+pub fn Selector.new(id: SessionId, hmonitor: i64, monitor: MonitorGeometry, max: (u32, u32), favorites_full: bool) -> Selector {
+    Selector {
+        id: .Some(id),
+        hmonitor,
+        monitor,
+        max,
+        message: .None,
+        replay_secs: .None,
+        favorites_full,
+        mode: SelectorMode.Quick,
+        rect: .None,
+        masks: [],
+        favorite: false,
+        toolbar_top: false,
+        drag: .None,
+        under: .None,
+        locked: false,
+        buttons: [],
+        pressed: .None,
+        hover: .None,
+        outcome: .None,
+    }
+}
+
+priv fn Selector.check(s: Selector, rect: MonitorRect, masks: [MonitorRect]) -> () fails { FavoriteError } {
+    if !rect.fits(s.monitor.size) { fail FavoriteError.DisplayChanged }
+    let copied: Vec<MonitorRect> = []
+    for mask in masks { copied.push(mask) }
+    let f = Favorite { monitor: s.monitor, rect, masks: copied }
+    f.validate(s.monitor, s.max)?
+}
+
+/// Opens a saved area for editing. Nothing is recorded until the user confirms, and an invalid
+/// mask is never dropped.
+pub fn Selector.load(mut s: Selector, f: Favorite) -> () fails { FavoriteError } {
+    s.check(f.rect, f.masks)?
+    s.mode = SelectorMode.Edit
+    s.rect = .Some(f.rect)
+    s.masks = f.masks.clone()
+    s.favorite = true
+}
+
+/// How the selection ended, once.
+pub fn Selector.take_outcome(mut s: Selector) -> Option<SelectorOutcome> {
+    std.mem.take(mut s.outcome)
+}
+
+pub fn Selector.cancel(mut s: Selector) {
+    let .Some(id) = s.id else { return }
+    s.id = .None
+    s.drag = .None
+    s.outcome = .Some(SelectorOutcome.Cancelled { id })
+}
+
+pub fn Selector.confirm(mut s: Selector) {
+    let .Some(id) = s.id else { return }
+    let .Some(rect) = s.rect else { return }
+    if s.drag is .Some(_) { return }
+    s.id = .None
+    let choice = Confirmation {
+        id,
+        target: Target { hmonitor: s.hmonitor, monitor: s.monitor, rect },
+        masks: s.masks.clone(),
+        favorite: s.favorite,
+        replay_secs: s.replay_secs,
+    }
+    s.outcome = .Some(SelectorOutcome.Confirmed { choice })
+}
+
+/// Takes a valid area; outside editing that ends the selection.
+priv fn Selector.select(mut s: Selector, rect: MonitorRect) {
+    let problem: Option<str> = if !rect.fits(s.monitor.size) && rect.w >= MIN_SIDE && rect.h >= MIN_SIDE {
+        .Some("This area does not fit on this display.")
+    } else {
+        try {
+            s.check(rect, s.masks)?
+            .None
+        } catch {
+            // Below the minimum side an area may also not fit; say only that it is empty.
+            FavoriteError.DisplayChanged => .Some("the selection is empty"),
+            e => .Some("$e"),
+        }
+    }
+    if problem is .Some(_) {
+        s.message = problem
+        return
+    }
+    s.message = .None
+    s.under = .None
+    s.rect = .Some(rect)
+    if s.mode == SelectorMode.Quick { s.confirm() }
+}
+
+/// Centers an area of exact pixels.
+priv fn Selector.preset(mut s: Selector, w: u32, h: u32) {
+    if s.masks.len() > 0u64 {
+        s.message = .Some("Undo masks before changing presets.")
+        return
+    }
+    let x = std.u32.saturating_sub(s.monitor.size.0, w) / 2u32
+    let y = std.u32.saturating_sub(s.monitor.size.1, h) / 2u32
+    s.mode = SelectorMode.Edit
+    s.select(MonitorRect { x, y, w, h })
+}
+
+priv fn nudged(value: u32, by: i32) -> u32 {
+    std.num.max<i64>(value.to_i64() + by.to_i64(), 0i64).to_u32()
+}
+
+/// Moves the area, or resizes it, by whole pixels.
+priv fn Selector.adjust(mut s: Selector, dx: i32, dy: i32, resize: bool) {
+    let .Some(r) = s.rect else { return }
+    s.select(if resize {
+        MonitorRect { x: r.x, y: r.y, w: nudged(r.w, dx), h: nudged(r.h, dy) }
+    } else {
+        MonitorRect { x: nudged(r.x, dx), y: nudged(r.y, dy), w: r.w, h: r.h }
+    })
+}
+
+/// What a toolbar button or its key does.
+pub fn Selector.press(mut s: Selector, button: SelectorButton) {
+    match button {
+        .Replay => {
+            s.replay_secs = match s.replay_secs {
+                .None => .Some(10u32),
+                .Some(n) => if n < 30u32 { .Some(n + 10u32) } else { .None },
+            }
+        }
+        .Mask => {
+            s.message = .None
+            s.mode = if s.mode == SelectorMode.Mask { SelectorMode.Edit } else { SelectorMode.Mask }
+        }
+        .Favorite => {
+            s.favorite = !s.favorite
+            s.message = if s.favorite && s.favorites_full {
+                .Some("Saving replaces the oldest of four favorites.")
+            } else {
+                .None
+            }
+        }
+        .Undo => {
+            s.message = .None
+            if s.masks.len() > 0u64 { s.masks.truncate(s.masks.len() - 1u64) }
+        }
+        .Record => s.confirm(),
+    }
+}
+
+priv fn clamped(value: i32, size: u32) -> u32 {
+    std.num.clamp<i64>(value.to_i64(), 0i64, size.to_i64()).to_u32()
+}
+
+priv fn Selector.pixel(s: Selector, p: (i32, i32)) -> (u32, u32) {
+    (clamped(p.0, s.monitor.size.0), clamped(p.1, s.monitor.size.1))
+}
+
+priv fn slid(origin: u32, from: u32, to: u32, limit: u32) -> u32 {
+    std.num.clamp<i64>(origin.to_i64() + to.to_i64() - from.to_i64(), 0i64, limit.to_i64()).to_u32()
+}
+
+/// The area a drag describes. With an area to edit, a drag inside moves it, or draws a mask; one
+/// outside starts over, unless that would silently reuse or discard a mask.
+priv fn Selector.dragged(s: Selector, from: (i32, i32), to: (i32, i32)) -> Option<MonitorRect> {
+    let a = s.pixel(from)
+    let b = s.pixel(to)
+    if s.rect is .Some(r) {
+        let inside = a.0 >= r.x && a.0 < r.right() && a.1 >= r.y && a.1 < r.bottom()
+        if s.mode == SelectorMode.Mask {
+            if !inside { return .None }
+            let end = (slid(0u32, r.x, b.0, r.w), slid(0u32, r.y, b.1, r.h))
+            return .Some(MonitorRect.between((a.0 - r.x, a.1 - r.y), end))
+        }
+        if inside {
+            let x = slid(r.x, a.0, b.0, s.monitor.size.0 - r.w)
+            let y = slid(r.y, a.1, b.1, s.monitor.size.1 - r.h)
+            return .Some(MonitorRect { x, y, w: r.w, h: r.h })
+        }
+        if s.masks.len() > 0u64 { return .None }
+    }
+    let rect = MonitorRect.between(a, b)
+    if s.locked {
+        // Whole 16:9 blocks keep the ratio exact in every direction, even at the edge.
+        let units = std.num.min<u32>(rect.w / 16u32, rect.h / 9u32)
+        rect.w = units * 16u32
+        rect.h = units * 9u32
+        if b.0 < a.0 { rect.x = a.0 - rect.w }
+        if b.1 < a.1 { rect.y = a.1 - rect.h }
+    }
+    .Some(rect)
+}
+
+priv fn Selector.button_at(s: Selector, p: (i32, i32)) -> Option<SelectorButton> {
+    for (rect, button) in s.buttons {
+        if rect.contains(p) { return .Some(button) }
+    }
+    .None
+}
+
+/// Whether `pointer` wants to know the window under the pointer.
+pub fn Selector.wants_window(s: Selector, phase: PointerPhase) -> bool {
+    s.id is .Some(_) && s.rect is .None && (s.drag is .None || phase == PointerPhase.Up)
+}
+
+/// Handles the pointer at a monitor pixel. `window` is the window there, when asked for.
+pub fn Selector.pointer(mut s: Selector, phase: PointerPhase, p: (i32, i32), shift: bool, window: Option<MonitorRect>) {
+    if s.id is .None { return }
+    s.locked = shift
+    match phase {
+        .Move => {
+            s.hover = if s.drag is .None { s.button_at(p) } else { .None }
+            if s.drag is .Some((from, _)) {
+                // Returning to the start after dragging must not record a whole window.
+                if !s.is_click(from, p) { s.under = .None }
+                s.drag = .Some((from, p))
+            } else if s.pressed is .None && s.rect is .None {
+                s.under = window
+            }
+        }
+        .Down => {
+            s.pressed = s.button_at(p)
+            if s.pressed is .Some(_) { return }
+            s.message = .None
+            s.drag = .Some((p, p))
+            // The selector can open under a pointer that never moved.
+            if s.rect is .None { s.under = window }
+        }
+        .Up => {
+            if s.pressed is .Some(button) {
+                s.pressed = .None
+                if s.button_at(p) == .Some(button) { s.press(button) }
+                return
+            }
+            let .Some((from, _)) = s.drag else { return }
+            s.drag = .None
+            s.released(from, p, window)
+        }
+        .Cancel => {
+            s.pressed = .None
+            if s.drag is .Some(_) { s.cancel() }
+        }
+    }
+}
+
+priv fn Selector.is_click(s: Selector, a: (i32, i32), b: (i32, i32)) -> bool {
+    let slack = points(2i32, s.monitor.scale).to_i64()
+    let dx = b.0.to_i64() - a.0.to_i64()
+    let dy = b.1.to_i64() - a.1.to_i64()
+    dx <= slack && -dx <= slack && dy <= slack && -dy <= slack
+}
+
+priv fn Selector.released(mut s: Selector, from: (i32, i32), p: (i32, i32), window: Option<MonitorRect>) {
+    if s.is_click(from, p) && s.under is .Some(_) {
+        let shown = std.mem.take(mut s.under)
+        if window != shown {
+            s.message = .Some("The window moved. Select it again.")
+            return
+        }
+        if shown is .Some(rect) { s.select(rect) }
+        return
+    }
+    s.under = .None
+    let .Some(rect) = s.dragged(from, p) else {
+        s.message = .Some("Start inside the selection.")
+        return
+    }
+    if s.mode == SelectorMode.Mask {
+        if rect.w == 0u32 || rect.h == 0u32 { return }
+        if s.masks.len() >= MAX_MASKS {
+            s.message = .Some("Up to 32 masks. Undo a mask before adding another.")
+        } else {
+            s.masks.push(rect)
+        }
+    } else if rect.w >= MIN_SIDE && rect.h >= MIN_SIDE {
+        s.select(rect)
+    }
+}
+
+/// Handles a Windows virtual key with its `MOD_*` flags.
+pub fn Selector.key(mut s: Selector, key: i32, mods: u32, repeated: bool) {
+    if s.id is .None { return }
+    if key == 0x1bi32 {
+        s.cancel()
+        return
+    }
+    let shift = mods & MOD_SHIFT != 0u32
+    let chord = mods & (MOD_CTRL | MOD_ALT)
+    if s.drag is .Some(_) { return }
+    match key {
+        0x0di32 => { if !repeated { s.confirm() } }
+        0x25i32 => s.adjust(-1i32, 0i32, shift),
+        0x27i32 => s.adjust(1i32, 0i32, shift),
+        0x26i32 => s.adjust(0i32, -1i32, shift),
+        0x28i32 => s.adjust(0i32, 1i32, shift),
+        _ => {
+            if repeated { return }
+            let editing = s.rect is .Some(_)
+            // Ctrl+Z; every other key works alone.
+            if chord == MOD_CTRL && key == 0x5ai32 && editing { s.press(SelectorButton.Undo) }
+            if chord != 0u32 { return }
+            s.letter(key, editing)
+        }
+    }
+}
+
+priv fn Selector.letter(mut s: Selector, key: i32, editing: bool) {
+    match key {
+        // Digits, then the same on the numeric keypad.
+        0x31i32 | 0x61i32 => s.preset(640u32, 360u32),
+        0x32i32 | 0x62i32 => s.preset(800u32, 600u32),
+        0x33i32 | 0x63i32 => s.preset(1280u32, 720u32),
+        // E
+        0x45i32 => {
+            if !editing {
+                s.mode = if s.mode == SelectorMode.Quick { SelectorMode.Edit } else { SelectorMode.Quick }
+            }
+        }
+        // F, M, R and H
+        0x46i32 => { if editing { s.press(SelectorButton.Favorite) } }
+        0x4di32 => { if editing { s.press(SelectorButton.Mask) } }
+        0x52i32 => s.press(SelectorButton.Replay),
+        0x48i32 => s.toolbar_top = !s.toolbar_top,
+        _ => {}
+    }
+}
+
+/// The pointer to show at its last position.
+pub fn Selector.pointer_shape(s: Selector) -> PointerShape {
+    if s.hover is .Some(_) { PointerShape.Hand } else { PointerShape.Crosshair }
+}
+
+/// The toolbar: its lines from top to bottom.
+priv enum ToolbarLine {
+    Text { text: str, style: TextStyle, color: u32 }
+    Buttons { items: Vec<(SelectorButton, str, bool)> }
+}
+
+const SELECTOR_ACCENT: u32 = 0xfff2_4040u32
+
+priv fn Selector.toolbar(s: Selector) -> Vec<ToolbarLine> {
+    let lines: Vec<ToolbarLine> = []
+    if s.message is .Some(text) {
+        lines.push(ToolbarLine.Text { text: text.clone(), style: TextStyle.Title, color: WHITE })
+    }
+    let masking = s.mode == SelectorMode.Mask
+    let hint = if s.rect is .Some(_) {
+        let replay = match s.replay_secs { .Some(n) => "Last ${n}s · R", .None => "Replay · R" }
+        let items: Vec<(SelectorButton, str, bool)> = [
+            (SelectorButton.Replay, replay, s.replay_secs is .Some(_)),
+            (SelectorButton.Mask, if masking { "Mask on · M" } else { "Mask · M" }, masking),
+            (SelectorButton.Favorite, if s.favorite { "★ Favorite · F" } else { "☆ Favorite · F" }, s.favorite),
+        ]
+        if s.masks.len() > 0u64 { items.push((SelectorButton.Undo, "Undo · Ctrl+Z", false)) }
+        items.push((SelectorButton.Record, if s.replay_secs is .Some(_) { "Arm · Enter" } else { "Record · Enter" }, true))
+        lines.push(ToolbarLine.Buttons { items })
+        if masking {
+            "Drag inside to hide pixels · H moves controls · Esc cancels"
+        } else {
+            "Drag or arrows to move · Shift + arrows to resize · H moves controls · Esc cancels"
+        }
+    } else {
+        let title = if s.mode == SelectorMode.Quick {
+            "Drag or click a window to record · E to edit first · Esc cancels"
+        } else {
+            "Drag or click a window to edit · E for quick recording · Esc cancels"
+        }
+        lines.push(ToolbarLine.Text { text: title, style: TextStyle.Title, color: WHITE })
+        if s.replay_secs is .Some(n) {
+            let text = "Replay · last $n s · R to change or turn off"
+            lines.push(ToolbarLine.Text { text, style: TextStyle.Title, color: SELECTOR_ACCENT })
+        }
+        "Shift 16:9   ·   1  640×360    2  800×600    3  1280×720   ·   R  Replay"
+    }
+    lines.push(ToolbarLine.Text { text: hint, style: TextStyle.Label, color: faded(WHITE, 80u32) })
+    lines
+}
+
+/// Draws the toolbar and remembers where its buttons are.
+priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { WinSys } {
+    let scale = s.monitor.scale
+    let lines = s.toolbar()
+    let widths: Vec<i32> = []
+    let height = points(20i32, scale) + points(7i32, scale) * (lines.len().to_i32() - 1i32)
+    let widest = 0i32
+    for line in lines {
+        let (w, h) = match line {
+            .Text { text, style, .. } => (text_width(text, style, scale), if style == TextStyle.Title { points(18i32, scale) } else { points(16i32, scale) }),
+            .Buttons { items } => {
+                let total = points(6i32, scale) * (items.len().to_i32() - 1i32)
+                for (_, label, _) in items { total += text_width(label, TextStyle.Title, scale) + points(20i32, scale) }
+                (total, points(30i32, scale))
+            }
+        }
+        widths.push(w)
+        widest = std.num.max<i32>(widest, w)
+        height += h
+    }
+    let (vw, vh) = (s.monitor.size.0.to_i32(), s.monitor.size.1.to_i32())
+    let strip = points(110i32, scale)
+    let top = if s.toolbar_top { 0i32 } else { std.num.max<i32>(vh - strip, 0i32) }
+    let panel = PxRect.new((vw - widest) / 2i32 - points(10i32, scale), top + (strip - height) / 2i32, widest + points(20i32, scale), height)
+    d.fill(panel, points(10i32, scale), faded(BLACK, 88u32))
+    let y = panel.y + points(10i32, scale)
+    for i in 0..lines.len() {
+        let x = (vw - widths[i]) / 2i32
+        match lines[i] {
+            .Text { text, style, color } => {
+                let h = if style == TextStyle.Title { points(18i32, scale) } else { points(16i32, scale) }
+                // A little wider than measured, so rounding never cuts the last letter.
+                d.text(PxRect.new(x, y, widths[i] + points(4i32, scale), h), text, style, scale, color, false)
+                y += h + points(7i32, scale)
+            }
+            .Buttons { items } => {
+                for (button, label, active) in items {
+                    let w = text_width(label, TextStyle.Title, scale) + points(20i32, scale)
+                    let rect = PxRect.new(x, y, w, points(30i32, scale))
+                    d.fill(rect, points(6i32, scale), if active { SELECTOR_ACCENT } else { faded(WHITE, 12u32) })
+                    if s.hover == .Some(button) { d.fill(rect, points(6i32, scale), faded(WHITE, 16u32)) }
+                    d.text(rect, label, TextStyle.Title, scale, WHITE, true)
+                    s.buttons.push((rect, button))
+                    x += w + points(6i32, scale)
+                }
+                y += points(37i32, scale)
+            }
+        }
+    }
+}
+
+/// The whole overlay as it is now.
+pub fn Selector.draw(mut s: Selector) -> Drawing needs { WinSys } {
+    let d = Drawing.new()
+    s.buttons.clear()
+    let (vw, vh) = (s.monitor.size.0.to_i32(), s.monitor.size.1.to_i32())
+    let scale = s.monitor.scale
+    // Light, so live content stays visible while choosing.
+    d.fill(PxRect.new(0i32, 0i32, vw, vh), 0i32, faded(BLACK, 20u32))
+    let preview: Option<MonitorRect> = match s.drag {
+        .Some((a, b)) => s.dragged(a, b),
+        .None => .None,
+    }
+    let masking = s.mode == SelectorMode.Mask
+    let crop: Option<MonitorRect> = if masking || (s.rect is .Some(_) && preview is .None) {
+        s.rect
+    } else if s.under is .Some(_) {
+        // Still a click: keep showing the window it selects.
+        s.under
+    } else {
+        preview
+    }
+    if crop is .Some(area) {
+        let r = area.px()
+        // Not fully transparent: Windows sends clicks on empty pixels to the app below.
+        d.shapes.push(Shape.Replace { rect: r, color: 0x0100_0000u32 })
+        for mask in s.masks { d.fill(mask_px(r, mask), 0i32, BLACK) }
+        if masking {
+            if preview is .Some(mask) { d.fill(mask_px(r, mask), 0i32, BLACK) }
+        }
+        d.shapes.push(Shape.Border { rect: r, width: points(2i32, scale), color: SELECTOR_ACCENT })
+        let dims = "${area.w} × ${area.h} px"
+        let w = text_width(dims, TextStyle.Label, scale) + points(12i32, scale)
+        let h = points(20i32, scale)
+        let y = if r.bottom() + points(30i32, scale) < vh {
+            r.bottom() + points(6i32, scale)
+        } else {
+            std.num.max<i32>(r.y - points(24i32, scale), 0i32)
+        }
+        let label = PxRect.new(std.num.min<i32>(r.x, std.num.max<i32>(vw - w, 0i32)), y, w, h)
+        d.fill(label, points(4i32, scale), faded(BLACK, 85u32))
+        d.text(label, dims, TextStyle.Label, scale, WHITE, true)
+    }
+    if s.drag is .None { s.draw_toolbar(mut d) }
+    d
+}
+
+priv fn mask_px(crop: PxRect, mask: MonitorRect) -> PxRect {
+    PxRect.new(crop.x + mask.x.to_i32(), crop.y + mask.y.to_i32(), mask.w.to_i32(), mask.h.to_i32())
+}
+
+priv fn test_selector(scale: f64) -> Selector {
+    let size = ((800.0 * scale).to_u32(), (600.0 * scale).to_u32())
+    let monitor = MonitorGeometry { origin: (-1600i32, 0i32), size, scale }
+    Selector.new(SessionId { value: 9u64 }, 77i64, monitor, (1920u32, 1200u32), false)
+}
+
+priv fn test_drag(mut s: Selector, a: (i32, i32), b: (i32, i32), shift: bool, window: Option<MonitorRect>) {
+    s.pointer(PointerPhase.Down, a, shift, window)
+    s.pointer(PointerPhase.Move, b, shift, window)
+    s.pointer(PointerPhase.Up, b, shift, window)
+}
+
+priv fn test_click(mut s: Selector, button: SelectorButton) -> bool needs { WinSys } {
+    let _ = s.draw()
+    for (rect, known) in s.buttons.clone() {
+        if known == button {
+            let p = (rect.x + rect.w / 2i32, rect.y + rect.h / 2i32)
+            test_drag(mut s, p, p, false, .None)
+            return true
+        }
+    }
+    false
+}
+
+priv fn confirmed(mut s: Selector) -> Option<Confirmation> {
+    match s.take_outcome() {
+        .Some(.Confirmed { choice }) => .Some(choice),
+        _ => .None,
+    }
+}
+
+priv fn area(x: u32, y: u32, w: u32, h: u32) -> MonitorRect { MonitorRect { x, y, w, h } }
+
+test "a drag in any direction confirms monitor pixels once" {
+    let s = test_selector(1.5)
+    test_drag(mut s, (450i32, 300i32), (150i32, 150i32), false, .None)
+    let .Some(choice) = confirmed(mut s) else { assert false; return }
+    assert choice.id == SessionId { value: 9u64 }
+    assert choice.target.hmonitor == 77i64
+    assert choice.target.rect == area(150u32, 150u32, 300u32, 150u32)
+    assert choice.masks.len() == 0u64 && !choice.favorite && choice.replay_secs is .None
+    // The selection is over: nothing else counts.
+    test_drag(mut s, (0i32, 0i32), (100i32, 100i32), false, .None)
+    s.key(0x1bi32, 0u32, false)
+    assert s.take_outcome() is .None
+}
+
+test "esc and a lost pointer cancel" {
+    let id = SessionId { value: 9u64 }
+    let s = test_selector(1.0)
+    s.key(0x1bi32, 0u32, false)
+    assert s.take_outcome() == .Some(SelectorOutcome.Cancelled { id })
+    let s = test_selector(1.0)
+    s.pointer(PointerPhase.Down, (10i32, 10i32), false, .None)
+    s.pointer(PointerPhase.Cancel, (0i32, 0i32), false, .None)
+    assert s.take_outcome() == .Some(SelectorOutcome.Cancelled { id })
+}
+
+test "a click without a window or a tiny drag confirms nothing" {
+    let s = test_selector(1.0)
+    test_drag(mut s, (50i32, 50i32), (50i32, 50i32), false, .None)
+    test_drag(mut s, (50i32, 50i32), (57i32, 90i32), false, .None)
+    assert s.take_outcome() is .None && s.id is .Some(_)
+}
+
+test "a window click respects the limit and records only the highlighted window" {
+    let s = test_selector(1.25)
+    s.max = (800u32, 600u32)
+    test_drag(mut s, (50i32, 50i32), (50i32, 50i32), false, .Some(area(0u32, 0u32, 900u32, 500u32)))
+    assert s.take_outcome() is .None
+    assert (s.message ?? "").contains("800×600")
+    let frame = area(20u32, 30u32, 500u32, 400u32)
+    // Dragging away and back is not a click.
+    s.pointer(PointerPhase.Down, (60i32, 60i32), false, .Some(frame))
+    s.pointer(PointerPhase.Move, (300i32, 200i32), false, .None)
+    s.pointer(PointerPhase.Up, (60i32, 60i32), false, .Some(frame))
+    assert s.take_outcome() is .None
+    // The window moved between press and release.
+    s.pointer(PointerPhase.Down, (60i32, 60i32), false, .Some(frame))
+    s.pointer(PointerPhase.Up, (60i32, 60i32), false, .Some(area(21u32, 30u32, 500u32, 400u32)))
+    assert s.take_outcome() is .None
+    assert (s.message ?? "").contains("moved")
+    test_drag(mut s, (60i32, 60i32), (60i32, 60i32), false, .Some(frame))
+    let .Some(choice) = confirmed(mut s) else { assert false; return }
+    assert choice.target.rect == frame
+}
+
+test "shift keeps the anchor and an exact 16:9" {
+    let s = test_selector(1.25)
+    test_drag(mut s, (500i32, 400i32), (125i32, 100i32), true, .None)
+    let .Some(choice) = confirmed(mut s) else { assert false; return }
+    let r = choice.target.rect
+    assert r.right() == 500u32 && r.bottom() == 400u32
+    assert r.w * 9u32 == r.h * 16u32 && r.w >= 360u32 && r.w <= 375u32
+}
+
+test "presets and arrows are exact pixels" {
+    provide { WinSys } {
+        let s = test_selector(1.5)
+        s.key(0x33i32, 0u32, false)
+        assert s.message is .Some(_) && s.rect is .None
+        s.key(0x31i32, 0u32, false)
+        assert s.rect == .Some(area(280u32, 270u32, 640u32, 360u32))
+        s.key(0x32i32, 0u32, false)
+        // Inside the area, a drag moves it.
+        test_drag(mut s, (300i32, 225i32), (150i32, 150i32), false, .None)
+        s.key(0x25i32, 0u32, false)
+        s.key(0x28i32, 0u32, true)
+        s.key(0x27i32, MOD_SHIFT, false)
+        s.key(0x26i32, MOD_SHIFT, false)
+        assert s.take_outcome() is .None
+        assert test_click(mut s, SelectorButton.Record)
+        let .Some(choice) = confirmed(mut s) else { assert false; return }
+        assert choice.target.rect == area(49u32, 76u32, 801u32, 599u32)
+    }
+}
+
+test "editing confirms masks, favorite and replay together" {
+    provide { WinSys } {
+        let s = test_selector(1.5)
+        s.key(0x45i32, 0u32, false)
+        test_drag(mut s, (150i32, 150i32), (750i32, 600i32), false, .None)
+        assert test_click(mut s, SelectorButton.Favorite)
+        assert test_click(mut s, SelectorButton.Replay)
+        s.key(0x52i32, 0u32, false)
+        assert test_click(mut s, SelectorButton.Mask)
+        test_drag(mut s, (180i32, 225i32), (135i32, 135i32), false, .None)
+        test_drag(mut s, (720i32, 570i32), (900i32, 675i32), false, .None)
+        test_drag(mut s, (450i32, 315i32), (525i32, 360i32), false, .None)
+        assert s.masks.len() == 3u64
+        assert test_click(mut s, SelectorButton.Undo)
+        s.key(0x25i32, MOD_SHIFT, false)
+        // Shrinking would cut a mask.
+        assert s.message is .Some(_) && s.take_outcome() is .None
+        s.key(0x0di32, 0u32, false)
+        s.key(0x0di32, 0u32, false)
+        let .Some(choice) = confirmed(mut s) else { assert false; return }
+        assert choice.replay_secs == .Some(20u32) && choice.favorite
+        assert choice.target.rect == area(150u32, 150u32, 600u32, 450u32)
+        let masks: Vec<MonitorRect> = [area(0u32, 0u32, 30u32, 75u32), area(570u32, 420u32, 30u32, 30u32)]
+        assert choice.masks == masks
+        assert s.take_outcome() is .None
+    }
+}
+
+test "a drag outside never reuses or drops a mask" {
+    let s = test_selector(1.0)
+    s.key(0x31i32, 0u32, false)
+    s.key(0x4di32, 0u32, false)
+    test_drag(mut s, (200i32, 200i32), (260i32, 240i32), false, .None)
+    s.key(0x4di32, 0u32, false)
+    test_drag(mut s, (5i32, 5i32), (60i32, 60i32), false, .None)
+    assert (s.message ?? "").contains("inside") && s.masks.len() == 1u64
+    s.key(0x32i32, 0u32, false)
+    assert (s.message ?? "").contains("Undo masks")
+    s.key(0x5ai32, MOD_CTRL, false)
+    assert s.masks.len() == 0u64
+}
+
+test "a favorite opens for editing and refuses bad masks" {
+    let s = test_selector(1.0)
+    let rect = area(50u32, 50u32, 320u32, 180u32)
+    let mask = area(290u32, 0u32, 30u32, 10u32)
+    for bad in [area(std.u32.MAX, 0u32, 8u32, 8u32), area(300u32, 0u32, 21u32, 10u32), area(0u32, 0u32, 0u32, 1u32)] {
+        assert !loads(mut s, Favorite { monitor: s.monitor, rect, masks: [bad] })
+    }
+    assert !loads(mut s, Favorite { monitor: s.monitor, rect: area(500u32, 0u32, 320u32, 180u32), masks: [mask] })
+    assert loads(mut s, Favorite { monitor: s.monitor, rect, masks: [mask] })
+    assert s.take_outcome() is .None
+    s.key(0x46i32, 0u32, false)
+    s.key(0x27i32, 0u32, false)
+    s.key(0x0di32, 0u32, false)
+    let .Some(choice) = confirmed(mut s) else { assert false; return }
+    let masks: Vec<MonitorRect> = [mask]
+    assert choice.target.rect == area(51u32, 50u32, 320u32, 180u32) && choice.masks == masks && !choice.favorite
+}
+
+priv fn loads(mut s: Selector, f: Favorite) -> bool {
+    try {
+        s.load(f)?
+        true
+    } catch { e => e is .NotFound }
+}
+
+test "the drawing keeps the selection clickable and hides the toolbar while dragging" {
+    provide { WinSys } {
+        let s = test_selector(1.0)
+        assert s.draw().shows("Drag or click a window to record · E to edit first · Esc cancels")
+        s.pointer(PointerPhase.Down, (100i32, 100i32), false, .None)
+        s.pointer(PointerPhase.Move, (300i32, 200i32), false, .None)
+        let d = s.draw()
+        assert d.shows("200 × 100 px")
+        assert !d.shows("Drag or click a window to record · E to edit first · Esc cancels")
+        let hole = Shape.Replace { rect: PxRect.new(100i32, 100i32, 200i32, 100i32), color: 0x0100_0000u32 }
+        assert d.shapes.contains(hole)
+    }
+}

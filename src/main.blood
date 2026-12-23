@@ -1,5 +1,4 @@
-//! Entry point. Only the command-line recorder is ported so far; the window UI still lives in
-//! the Rust app.
+//! Entry point: the resident app, or the command-line recorder.
 namespace grif
 
 pub fn main() -> u8 {
@@ -17,7 +16,18 @@ pub fn main() -> u8 {
                 std.sys.IoError { .. } => 1u8
             }
         }
-        std.sys.Stdio.eprintln(CLI_USAGE)
-        2u8
+        if args.len() > 1u64 {
+            std.sys.Stdio.eprintln(CLI_USAGE)
+            return 2u8
+        }
+        try {
+            run_app()?
+            0u8
+        } catch {
+            TrayError { code } => {
+                std.sys.Stdio.eprintln("error: could not start: ${win_error_text(code)}")
+                1u8
+            }
+        }
     }
 }

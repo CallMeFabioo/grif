@@ -2,12 +2,15 @@
 //
 // Everything policy-related (timing, masks, queues, limits) lives in Blood. This file only
 // wraps what needs COM/WinRT or Win32 structs: monitors, Windows Graphics Capture, WinHTTP,
-// Shell file actions, the sign-in registry value, the tray icon and global shortcuts. Slices
-// arrive as `(pointer, size_t)`; handles cross the boundary as `uint64_t`.
+// Shell file actions, the sign-in registry value, the tray icon, global shortcuts and
+// overlay windows. Slices arrive as `(pointer, size_t)`; handles cross the boundary as `uint64_t`.
 #include <initguid.h>
 #include <windows.h>
 #include <d3d11.h>
+#include <dwmapi.h>
 #include <dxgi.h>
+#include <imm.h>
+#include <math.h>
 #include <ole2.h>
 #include <roapi.h>
 #include <shellapi.h>
@@ -332,21 +335,20 @@ static HRESULT start_session(Capture *c, HMONITOR monitor, bool cursor) {
     return c->session->lpVtbl->StartCapture(c->session);
 }
 
+// Keeps the multithreaded apartment alive for every thread that touches a capture.
+static BOOL CALLBACK keep_mta(INIT_ONCE *once, void *param, void **context) {
+    (void)once, (void)param, (void)context;
+    CO_MTA_USAGE_COOKIE cookie;
+    return SUCCEEDED(CoIncrementMTAUsage(&cookie));
+}
+
 // Starts capturing the `w` x `h` crop at `x, y` of a monitor. Returns an HRESULT; on success
 // `*out` is a handle for `grif_win_capture_next` and `grif_win_capture_stop`.
 int32_t grif_win_capture_start(int64_t monitor, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t cursor, uint64_t *out) {
     *out = 0;
     if (w == 0 || h == 0) return E_INVALIDARG;
-    // Keeps the multithreaded apartment alive for every thread that touches the capture.
-    static volatile LONG mta = 0;
-    if (InterlockedCompareExchange(&mta, 1, 0) == 0) {
-        CO_MTA_USAGE_COOKIE cookie;
-        HRESULT hr = CoIncrementMTAUsage(&cookie);
-        if (FAILED(hr)) {
-            InterlockedExchange(&mta, 0);
-            return hr;
-        }
-    }
+    static INIT_ONCE mta = INIT_ONCE_STATIC_INIT;
+    if (!InitOnceExecuteOnce(&mta, keep_mta, NULL, NULL)) return E_FAIL;
     Capture *c = calloc(1, sizeof *c);
     if (c == NULL) return E_OUTOFMEMORY;
     c->x = x;
@@ -748,21 +750,28 @@ uint32_t grif_win_run_delete(const uint8_t *name, size_t len) {
     return status == ERROR_FILE_NOT_FOUND ? 0 : (uint32_t)status;
 }
 
-// ---- Tray icon and global shortcuts ------------------------------------------------------
+// ---- Tray icon, global shortcuts and overlays --------------------------------------------
 
 // One hidden window on its own thread owns the notification icon and the hotkeys, because both
-// are tied to the window's thread. What happens there is queued for `grif_win_shell_next`.
+// are tied to the window's thread. The overlay windows live on that thread too. What happens there
+// is queued for `grif_win_shell_next`.
 // The window is top-level: message-only windows never get the `TaskbarCreated` broadcast.
 
-enum { SHELL_ACTIVATE = 1, SHELL_MENU = 2, SHELL_HOTKEY = 3 };
+enum { SHELL_ACTIVATE = 1, SHELL_MENU = 2, SHELL_HOTKEY = 3, SHELL_POINTER = 4, SHELL_KEY = 5, SHELL_NOTICE = 6 };
+enum { POINTER_MOVE = 0, POINTER_DOWN = 1, POINTER_UP = 2, POINTER_CANCEL = 3 };
+enum { OVERLAY_FOCUS = 1, OVERLAY_CLICK_THROUGH = 2, OVERLAY_PRIVATE = 4 };
 enum { MENU_ACTION = 0, MENU_DISABLED = 1, MENU_SEPARATOR = 2 };
-enum { SHELL_ID_CAP = 64, SHELL_QUEUE = 64 };
+enum { SHELL_ID_CAP = 64, SHELL_QUEUE = 64, SHELL_DATA = 5, OVERLAYS = 3 };
 enum {
     SHELL_CALLBACK = WM_APP + 1,
     SHELL_TIP = WM_APP + 2,
     SHELL_REGISTER = WM_APP + 3,
     SHELL_UNREGISTER = WM_APP + 4,
     SHELL_STOP = WM_APP + 5,
+    SHELL_OVERLAY_OPEN = WM_APP + 6,
+    SHELL_OVERLAY_DRAW = WM_APP + 7,
+    SHELL_OVERLAY_CLOSE = WM_APP + 8,
+    SHELL_SHOW_NOTICE = WM_APP + 9,
 };
 
 typedef struct {
@@ -779,20 +788,54 @@ typedef struct {
     MenuItem *items;
 } Menu;
 
+// `data` by kind: menu [id length]; hotkey [id]; pointer [overlay, phase, x, y, MOD_* flags];
+// key [overlay, virtual key, MOD_* flags, 1 when repeated].
 typedef struct {
     int32_t kind;
-    uint32_t hotkey;
+    int32_t data[SHELL_DATA];
     uint8_t id[SHELL_ID_CAP];
-    size_t id_len;
 } ShellEvent;
 
+typedef struct TrayShell TrayShell;
+
+// One line of a drawing, in pixels of its window. Colors are straight 0xAARRGGBB.
+enum { SHAPE_FILL = 0, SHAPE_REPLACE = 1, SHAPE_BORDER = 2, SHAPE_TEXT = 3 };
 typedef struct {
+    int64_t kind, x, y, w, h;
+    int64_t color;
+    // Corner radius, border width or font height.
+    int64_t size;
+    // Text only: weight, 1 to center it, and its place in the text block.
+    int64_t weight, centered, text, text_len;
+} Shape;
+enum { SHAPE_WORDS = 11, SHAPES_MAX = 256, OVERLAY_SIDE_MAX = 16384 };
+
+// A per-pixel transparent window. Only its own thread touches it, except `cursor`.
+typedef struct {
+    TrayShell *shell;
+    uint32_t slot;
+    HWND window;
+    RECT rect;
+    uint32_t flags;
+    volatile LONG cursor;
+    HDC dc;
+    HBITMAP bitmap;
+    HGDIOBJ stock;
+    uint32_t *pixels;
+    bool pressed;
+    Shape *shapes;
+    size_t shape_count;
+    uint8_t *text;
+} Overlay;
+
+struct TrayShell {
     HANDLE thread, ready;
     HWND window;
     HICON icon;
     UINT taskbar_created;
     DWORD error;
     volatile LONG shown;
+    Overlay overlays[OVERLAYS];
     // Guards everything below.
     SRWLOCK lock;
     CONDITION_VARIABLE arrived;
@@ -800,7 +843,15 @@ typedef struct {
     Menu *menu, *next;
     ShellEvent queue[SHELL_QUEUE];
     size_t head, queued;
-} TrayShell;
+};
+
+// Copies `text`, cut to `cap` units with the NUL and never inside a character.
+static void copy_cut(wchar_t *out, size_t cap, const wchar_t *text) {
+    size_t n = wcslen(text), max = cap - 1;
+    if (n > max) n = IS_HIGH_SURROGATE(text[max - 1]) ? max - 1 : max;
+    memset(out, 0, cap * sizeof *out);
+    memcpy(out, text, n * sizeof *out);
+}
 
 static void menu_release(Menu *menu) {
     if (menu == NULL || InterlockedDecrement(&menu->refs) != 0) return;
@@ -812,7 +863,14 @@ static void menu_release(Menu *menu) {
 // Drops the event when nobody has read the last 64.
 static void shell_push(TrayShell *s, const ShellEvent *event) {
     AcquireSRWLockExclusive(&s->lock);
-    if (s->queued < SHELL_QUEUE) s->queue[(s->head + s->queued++) % SHELL_QUEUE] = *event;
+    ShellEvent *last = s->queued == 0 ? NULL : &s->queue[(s->head + s->queued - 1) % SHELL_QUEUE];
+    // Only the latest of successive pointer moves matters.
+    if (last != NULL && last->kind == SHELL_POINTER && event->kind == SHELL_POINTER && last->data[1] == POINTER_MOVE &&
+        event->data[1] == POINTER_MOVE && last->data[0] == event->data[0]) {
+        *last = *event;
+    } else if (s->queued < SHELL_QUEUE) {
+        s->queue[(s->head + s->queued++) % SHELL_QUEUE] = *event;
+    }
     ReleaseSRWLockExclusive(&s->lock);
     WakeConditionVariable(&s->arrived);
 }
@@ -856,12 +914,370 @@ static void shell_popup(TrayShell *s) {
         PostMessageW(s->window, WM_NULL, 0, 0);
         DestroyMenu(popup);
         if (picked >= 1 && picked <= menu->count) {
-            ShellEvent event = {.kind = SHELL_MENU, .id_len = menu->items[picked - 1].id_len};
+            ShellEvent event = {.kind = SHELL_MENU, .data = {(int32_t)menu->items[picked - 1].id_len}};
             memcpy(event.id, menu->items[picked - 1].id, SHELL_ID_CAP);
             shell_push(s, &event);
         }
     }
     menu_release(menu);
+}
+
+typedef struct {
+    uint32_t slot, flags;
+    int32_t x, y, w, h;
+} OverlayOpen;
+
+typedef struct {
+    Overlay *overlay;
+    const int64_t *words;
+    size_t count;
+    const uint8_t *text;
+    size_t text_len;
+} OverlayDrawing;
+
+typedef struct {
+    const wchar_t *title, *text;
+    bool error;
+} Notice;
+
+static const wchar_t OVERLAY_CLASS[] = L"GrifOverlay";
+
+// Fonts are few (two sizes per scale), so they are kept until the process ends.
+static HFONT overlay_font(int height, int weight) {
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static struct {
+        int height, weight;
+        HFONT font;
+    } fonts[32];
+    static size_t count = 0;
+    HFONT font = NULL;
+    AcquireSRWLockExclusive(&lock);
+    for (size_t i = 0; i < count && font == NULL; i++) {
+        if (fonts[i].height == height && fonts[i].weight == weight) font = fonts[i].font;
+    }
+    if (font == NULL && count < ARRAYSIZE(fonts)) {
+        font = CreateFontW(-height, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                           ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        if (font != NULL) {
+            fonts[count].height = height;
+            fonts[count].weight = weight;
+            fonts[count++].font = font;
+        }
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return font;
+}
+
+// Paints a straight color over a premultiplied pixel, `cover` of 255.
+static inline void blend(uint32_t *at, uint32_t color, uint32_t cover) {
+    uint32_t a = ((color >> 24) * cover + 127) / 255;
+    if (a == 0) return;
+    uint32_t r = ((color >> 16 & 255) * a + 127) / 255, g = ((color >> 8 & 255) * a + 127) / 255,
+             b = ((color & 255) * a + 127) / 255;
+    uint32_t under = *at, left = 255 - a;
+    if (under != 0 && left != 0) {
+        a += ((under >> 24) * left + 127) / 255;
+        r += ((under >> 16 & 255) * left + 127) / 255;
+        g += ((under >> 8 & 255) * left + 127) / 255;
+        b += ((under & 255) * left + 127) / 255;
+    }
+    *at = a << 24 | r << 16 | g << 8 | b;
+}
+
+static void paint_rect(Overlay *o, RECT box, RECT clip, uint32_t color, bool replace) {
+    RECT r;
+    if (!IntersectRect(&r, &box, &clip)) return;
+    size_t stride = (size_t)(o->rect.right - o->rect.left);
+    // Over an untouched pixel the result is always the same.
+    uint32_t plain = 0;
+    blend(&plain, color, 255);
+    for (LONG y = r.top; y < r.bottom; y++) {
+        uint32_t *row = o->pixels + (size_t)y * stride;
+        for (LONG x = r.left; x < r.right; x++) {
+            if (replace || row[x] == 0) row[x] = plain;
+            else blend(&row[x], color, 255);
+        }
+    }
+}
+
+static void paint_round(Overlay *o, RECT box, RECT clip, uint32_t color, float radius) {
+    RECT r;
+    if (!IntersectRect(&r, &box, &clip)) return;
+    size_t stride = (size_t)(o->rect.right - o->rect.left);
+    for (LONG y = r.top; y < r.bottom; y++) {
+        uint32_t *row = o->pixels + (size_t)y * stride;
+        float cy = (float)y + 0.5f, dy = fmaxf(fmaxf((float)box.top + radius - cy, cy - ((float)box.bottom - radius)), 0);
+        for (LONG x = r.left; x < r.right; x++) {
+            float cx = (float)x + 0.5f, dx = fmaxf(fmaxf((float)box.left + radius - cx, cx - ((float)box.right - radius)), 0);
+            float cover = dx == 0 || dy == 0 ? 1 : fminf(fmaxf(radius + 0.5f - sqrtf(dx * dx + dy * dy), 0), 1);
+            blend(&row[x], color, (uint32_t)(cover * 255 + 0.5f));
+        }
+    }
+}
+
+// GDI draws the text white on black in a scratch bitmap; its brightness is the coverage.
+static void paint_text(Overlay *o, const Shape *s, RECT box, RECT clip) {
+    RECT visible;
+    HFONT font = overlay_font((int)s->size, (int)s->weight);
+    wchar_t *text = wide(o->text + s->text, (size_t)s->text_len);
+    if (font == NULL || text == NULL || !IntersectRect(&visible, &box, &clip)) {
+        free(text);
+        return;
+    }
+    int w = box.right - box.left, h = box.bottom - box.top;
+    BITMAPINFO info = {.bmiHeader = {.biSize = sizeof info.bmiHeader, .biWidth = w, .biHeight = -h, .biPlanes = 1, .biBitCount = 32}};
+    uint32_t *ink = NULL;
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&ink, NULL, 0);
+    if (dc != NULL && bitmap != NULL) {
+        HGDIOBJ old_bitmap = SelectObject(dc, bitmap), old_font = SelectObject(dc, font);
+        SetTextColor(dc, RGB(255, 255, 255));
+        SetBkMode(dc, TRANSPARENT);
+        RECT local = {0, 0, w, h};
+        DrawTextW(dc, text, -1, &local, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP | (s->centered ? DT_CENTER : DT_LEFT));
+        GdiFlush();
+        size_t stride = (size_t)(o->rect.right - o->rect.left);
+        for (LONG y = visible.top; y < visible.bottom; y++) {
+            for (LONG x = visible.left; x < visible.right; x++) {
+                uint32_t cover = ink[(size_t)(y - box.top) * (size_t)w + (size_t)(x - box.left)] >> 8 & 255;
+                if (cover != 0) blend(&o->pixels[(size_t)y * stride + (size_t)x], (uint32_t)s->color, cover);
+            }
+        }
+        SelectObject(dc, old_font);
+        SelectObject(dc, old_bitmap);
+    }
+    if (bitmap != NULL) DeleteObject(bitmap);
+    if (dc != NULL) DeleteDC(dc);
+    free(text);
+}
+
+static RECT shape_box(const Shape *s) {
+    return (RECT){(LONG)s->x, (LONG)s->y, (LONG)(s->x + s->w), (LONG)(s->y + s->h)};
+}
+
+static void paint_shape(Overlay *o, const Shape *s, RECT clip) {
+    RECT box = shape_box(s);
+    uint32_t color = (uint32_t)s->color;
+    LONG size = (LONG)s->size;
+    switch (s->kind) {
+    case SHAPE_FILL:
+        if (size > 0) paint_round(o, box, clip, color, fminf((float)size, (float)min(s->w, s->h) / 2));
+        else paint_rect(o, box, clip, color, false);
+        break;
+    case SHAPE_REPLACE:
+        paint_rect(o, box, clip, color, true);
+        break;
+    case SHAPE_BORDER: {
+        LONG x = min(size, (box.right - box.left + 1) / 2), y = min(size, (box.bottom - box.top + 1) / 2);
+        paint_rect(o, (RECT){box.left, box.top, box.right, box.top + y}, clip, color, true);
+        paint_rect(o, (RECT){box.left, box.bottom - y, box.right, box.bottom}, clip, color, true);
+        paint_rect(o, (RECT){box.left, box.top + y, box.left + x, box.bottom - y}, clip, color, true);
+        paint_rect(o, (RECT){box.right - x, box.top + y, box.right, box.bottom - y}, clip, color, true);
+        break;
+    }
+    case SHAPE_TEXT:
+        paint_text(o, s, box, clip);
+        break;
+    default:
+        break;
+    }
+}
+
+static bool same_shape(const Shape *a, const uint8_t *a_text, const Shape *b, const uint8_t *b_text) {
+    Shape moved = *a;
+    moved.text = b->text;
+    return memcmp(&moved, b, sizeof moved) == 0 &&
+           (a->text_len == 0 || memcmp(a_text + a->text, b_text + b->text, (size_t)a->text_len) == 0);
+}
+
+// Repaints and presents only what differs from the previous drawing. The first one shows the
+// window.
+static DWORD overlay_draw(const OverlayDrawing *d) {
+    Overlay *o = d->overlay;
+    if (o->window == NULL) return ERROR_INVALID_WINDOW_HANDLE;
+    size_t count = d->count / SHAPE_WORDS;
+    if (d->count % SHAPE_WORDS != 0 || count > SHAPES_MAX) return ERROR_INVALID_PARAMETER;
+    Shape *shapes = calloc(count + 1, sizeof *shapes);
+    uint8_t *text = malloc(d->text_len + 1);
+    if (shapes == NULL || text == NULL) {
+        free(shapes);
+        free(text);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (d->text_len != 0) memcpy(text, d->text, d->text_len);
+    DWORD error = 0;
+    for (size_t i = 0; i < count; i++) {
+        const int64_t *w = d->words + i * SHAPE_WORDS;
+        shapes[i] = (Shape){w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10]};
+        const Shape *s = &shapes[i];
+        const int64_t limit = 1 << 20;
+        if (s->x < -limit || s->x > limit || s->y < -limit || s->y > limit || s->w < 0 || s->w > OVERLAY_SIDE_MAX || s->h < 0 ||
+            s->h > OVERLAY_SIDE_MAX || s->size < 0 || s->size > 1000 || s->text < 0 || s->text_len < 0 ||
+            (uint64_t)s->text + (uint64_t)s->text_len > d->text_len) {
+            error = ERROR_INVALID_PARAMETER;
+        }
+    }
+    if (error != 0) {
+        free(shapes);
+        free(text);
+        return error;
+    }
+    SIZE size = {o->rect.right - o->rect.left, o->rect.bottom - o->rect.top};
+    RECT all = {0, 0, size.cx, size.cy}, dirty = {0};
+    bool first = o->shapes == NULL;
+    if (first) dirty = all;
+    for (size_t i = 0; !first && i < max(count, o->shape_count); i++) {
+        bool old = i < o->shape_count, now = i < count;
+        if (old && now && same_shape(&o->shapes[i], o->text, &shapes[i], text)) continue;
+        RECT box;
+        if (old && (box = shape_box(&o->shapes[i]), true)) UnionRect(&dirty, &dirty, &box);
+        if (now && (box = shape_box(&shapes[i]), true)) UnionRect(&dirty, &dirty, &box);
+    }
+    free(o->shapes);
+    free(o->text);
+    o->shapes = shapes;
+    o->shape_count = count;
+    o->text = text;
+    if (!IntersectRect(&dirty, &dirty, &all)) return 0;
+    for (LONG y = dirty.top; y < dirty.bottom; y++) {
+        memset(o->pixels + (size_t)y * (size_t)size.cx + dirty.left, 0, (size_t)(dirty.right - dirty.left) * 4);
+    }
+    for (size_t i = 0; i < count; i++) paint_shape(o, &shapes[i], dirty);
+    POINT at = {o->rect.left, o->rect.top}, zero = {0, 0};
+    BLENDFUNCTION mix = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    UPDATELAYEREDWINDOWINFO info = {.cbSize = sizeof info, .pptDst = &at, .psize = &size, .hdcSrc = o->dc, .pptSrc = &zero,
+                                    .pblend = &mix, .dwFlags = ULW_ALPHA, .prcDirty = first ? NULL : &dirty};
+    if (!UpdateLayeredWindowIndirect(o->window, &info)) return GetLastError();
+    if (first) {
+        ShowWindow(o->window, (o->flags & OVERLAY_FOCUS) != 0 ? SW_SHOW : SW_SHOWNOACTIVATE);
+        if ((o->flags & OVERLAY_FOCUS) != 0) {
+            SetForegroundWindow(o->window);
+            SetFocus(o->window);
+        }
+    }
+    return 0;
+}
+
+static void overlay_close(Overlay *o) {
+    HWND window = o->window;
+    o->window = NULL;
+    o->pressed = false;
+    if (window != NULL) DestroyWindow(window);
+    if (o->dc != NULL) {
+        SelectObject(o->dc, o->stock);
+        DeleteDC(o->dc);
+    }
+    if (o->bitmap != NULL) DeleteObject(o->bitmap);
+    free(o->shapes);
+    free(o->text);
+    o->dc = NULL;
+    o->bitmap = NULL;
+    o->pixels = NULL;
+    o->shapes = NULL;
+    o->shape_count = 0;
+    o->text = NULL;
+}
+
+// Creates the window hidden, replacing the one in that slot.
+static DWORD overlay_open(TrayShell *s, const OverlayOpen *open) {
+    Overlay *o = &s->overlays[open->slot];
+    overlay_close(o);
+    // Input still queued for the previous window must not reach this one.
+    AcquireSRWLockExclusive(&s->lock);
+    size_t kept = 0;
+    for (size_t i = 0; i < s->queued; i++) {
+        ShellEvent event = s->queue[(s->head + i) % SHELL_QUEUE];
+        bool stale = (event.kind == SHELL_POINTER || event.kind == SHELL_KEY) && event.data[0] == (int32_t)open->slot;
+        if (!stale) s->queue[(s->head + kept++) % SHELL_QUEUE] = event;
+    }
+    s->queued = kept;
+    ReleaseSRWLockExclusive(&s->lock);
+    o->shell = s;
+    o->slot = open->slot;
+    o->flags = open->flags;
+    o->rect = (RECT){open->x, open->y, open->x + open->w, open->y + open->h};
+    InterlockedExchange(&o->cursor, 0);
+    BITMAPINFO info = {
+        .bmiHeader = {.biSize = sizeof info.bmiHeader, .biWidth = open->w, .biHeight = -open->h, .biPlanes = 1, .biBitCount = 32}};
+    DWORD style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    if ((open->flags & OVERLAY_FOCUS) == 0) style |= WS_EX_NOACTIVATE;
+    if ((open->flags & OVERLAY_CLICK_THROUGH) != 0) style |= WS_EX_TRANSPARENT;
+    o->dc = CreateCompatibleDC(NULL);
+    if (o->dc != NULL) o->bitmap = CreateDIBSection(o->dc, &info, DIB_RGB_COLORS, (void **)&o->pixels, NULL, 0);
+    if (o->bitmap != NULL) {
+        o->stock = SelectObject(o->dc, o->bitmap);
+        o->window = CreateWindowExW(style, OVERLAY_CLASS, L"Grif", WS_POPUP, open->x, open->y, open->w, open->h, NULL, NULL,
+                                    GetModuleHandleW(NULL), o);
+    }
+    if (o->window == NULL) {
+        DWORD error = GetLastError();
+        overlay_close(o);
+        return error != 0 ? error : ERROR_NOT_ENOUGH_MEMORY;
+    }
+    // Letters are commands here, not text to compose.
+    ImmAssociateContext(o->window, NULL);
+    if ((open->flags & OVERLAY_PRIVATE) != 0) SetWindowDisplayAffinity(o->window, WDA_EXCLUDEFROMCAPTURE);
+    return 0;
+}
+
+static int32_t held_keys(void) {
+    return (GetKeyState(VK_MENU) < 0 ? MOD_ALT : 0) | (GetKeyState(VK_CONTROL) < 0 ? MOD_CONTROL : 0) |
+           (GetKeyState(VK_SHIFT) < 0 ? MOD_SHIFT : 0);
+}
+
+static LRESULT CALLBACK overlay_procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
+    if (message == WM_NCCREATE) {
+        SetWindowLongPtrW(window, GWLP_USERDATA, (LONG_PTR)((const CREATESTRUCTW *)l)->lpCreateParams);
+    }
+    Overlay *o = (Overlay *)GetWindowLongPtrW(window, GWLP_USERDATA);
+    // A window being replaced or closed no longer speaks for its slot.
+    if (o == NULL || o->window != window) return DefWindowProcW(window, message, w, l);
+    ShellEvent pointer = {.kind = SHELL_POINTER,
+                          .data = {(int32_t)o->slot, POINTER_MOVE, (int16_t)LOWORD(l), (int16_t)HIWORD(l), held_keys()}};
+    switch (message) {
+    case WM_MOUSEMOVE:
+        shell_push(o->shell, &pointer);
+        return 0;
+    case WM_LBUTTONDOWN:
+        SetCapture(window);
+        o->pressed = true;
+        pointer.data[1] = POINTER_DOWN;
+        shell_push(o->shell, &pointer);
+        return 0;
+    case WM_LBUTTONUP:
+        if (!o->pressed) return 0;
+        o->pressed = false;
+        ReleaseCapture();
+        pointer.data[1] = POINTER_UP;
+        shell_push(o->shell, &pointer);
+        return 0;
+    case WM_CAPTURECHANGED:
+        if (o->pressed) {
+            o->pressed = false;
+            pointer.data[1] = POINTER_CANCEL;
+            shell_push(o->shell, &pointer);
+        }
+        return 0;
+    case WM_KEYDOWN:
+        shell_push(o->shell, &(ShellEvent){.kind = SHELL_KEY,
+                                           .data = {(int32_t)o->slot, (int32_t)w, held_keys(), (l & (1 << 30)) != 0}});
+        return 0;
+    case WM_CLOSE:
+        // Alt+F4 means Esc; the owner closes the window.
+        shell_push(o->shell, &(ShellEvent){.kind = SHELL_KEY, .data = {(int32_t)o->slot, VK_ESCAPE}});
+        return 0;
+    case WM_MOUSEACTIVATE:
+        if ((o->flags & OVERLAY_FOCUS) == 0) return MA_NOACTIVATE;
+        break;
+    case WM_SETCURSOR: {
+        LONG cursor = InterlockedCompareExchange(&o->cursor, 0, 0);
+        SetCursor(LoadCursorW(NULL, cursor == 1 ? IDC_CROSS : cursor == 2 ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+    }
+    default:
+        break;
+    }
+    return DefWindowProcW(window, message, w, l);
 }
 
 // `w` is the hotkey id; `l` packs the MOD_* flags over the scan code.
@@ -888,10 +1304,11 @@ static LRESULT CALLBACK shell_procedure(HWND window, UINT message, WPARAM w, LPA
     case SHELL_CALLBACK:
         if (l == WM_LBUTTONUP) shell_push(s, &(ShellEvent){.kind = SHELL_ACTIVATE});
         if (l == WM_RBUTTONUP) shell_popup(s);
+        if (l == NIN_BALLOONUSERCLICK) shell_push(s, &(ShellEvent){.kind = SHELL_NOTICE});
         return 0;
     case WM_HOTKEY:
         // Negative ids are the system's own snapshot keys.
-        if ((int)w > 0) shell_push(s, &(ShellEvent){.kind = SHELL_HOTKEY, .hotkey = (uint32_t)w});
+        if ((int)w > 0) shell_push(s, &(ShellEvent){.kind = SHELL_HOTKEY, .data = {(int32_t)w}});
         return 0;
     case SHELL_TIP:
         shell_notify(s, NIM_MODIFY);
@@ -900,7 +1317,23 @@ static LRESULT CALLBACK shell_procedure(HWND window, UINT message, WPARAM w, LPA
         return (LRESULT)shell_register(window, w, l);
     case SHELL_UNREGISTER:
         return UnregisterHotKey(window, (int)w) ? 0 : (LRESULT)GetLastError();
+    case SHELL_OVERLAY_OPEN:
+        return (LRESULT)overlay_open(s, (const OverlayOpen *)l);
+    case SHELL_OVERLAY_DRAW:
+        return (LRESULT)overlay_draw((const OverlayDrawing *)l);
+    case SHELL_OVERLAY_CLOSE:
+        overlay_close(&s->overlays[w]);
+        return 0;
+    case SHELL_SHOW_NOTICE: {
+        const Notice *notice = (const Notice *)l;
+        NOTIFYICONDATAW data = {.cbSize = sizeof data, .hWnd = window, .uID = 1, .uFlags = NIF_INFO};
+        data.dwInfoFlags = notice->error ? NIIF_ERROR : NIIF_NONE;
+        copy_cut(data.szInfoTitle, ARRAYSIZE(data.szInfoTitle), notice->title);
+        copy_cut(data.szInfo, ARRAYSIZE(data.szInfo), notice->text);
+        return s->icon != NULL && Shell_NotifyIconW(NIM_MODIFY, &data) ? 0 : ERROR_NOT_READY;
+    }
     case SHELL_STOP:
+        for (size_t i = 0; i < OVERLAYS; i++) overlay_close(&s->overlays[i]);
         EndMenu();
         DestroyWindow(window);
         return 0;
@@ -926,6 +1359,13 @@ static DWORD WINAPI shell_thread(void *param) {
     if (RegisterClassW(&class) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
         s->window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.lpszClassName, L"Grif", WS_POPUP, 0, 0, 0, 0,
                                     NULL, NULL, instance, s);
+    }
+    WNDCLASSW overlay = {.lpfnWndProc = overlay_procedure, .hInstance = instance, .lpszClassName = OVERLAY_CLASS};
+    if (s->window != NULL && RegisterClassW(&overlay) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        DWORD error = GetLastError();
+        DestroyWindow(s->window);
+        s->window = NULL;
+        SetLastError(error);
     }
     if (s->window == NULL) {
         s->error = GetLastError();
@@ -962,15 +1402,11 @@ static HICON shell_icon(const uint8_t *rgba, size_t len, uint32_t size) {
     return icon;
 }
 
-// Copies the tooltip, cut to what the icon can hold without splitting a character.
 static bool shell_set_tip(TrayShell *s, const uint8_t *tip, size_t tip_len) {
     wchar_t *text = wide(tip, tip_len);
     if (text == NULL) return false;
-    size_t n = wcslen(text), max = ARRAYSIZE(s->tip) - 1;
-    if (n > max) n = IS_HIGH_SURROGATE(text[max - 1]) ? max - 1 : max;
     AcquireSRWLockExclusive(&s->lock);
-    memset(s->tip, 0, sizeof s->tip);
-    memcpy(s->tip, text, n * sizeof *text);
+    copy_cut(s->tip, ARRAYSIZE(s->tip), text);
     ReleaseSRWLockExclusive(&s->lock);
     free(text);
     return true;
@@ -1089,11 +1525,11 @@ uint32_t grif_win_shell_unregister(uint64_t handle, uint32_t id) {
     return (uint32_t)SendMessageW(s->window, SHELL_UNREGISTER, id, 0);
 }
 
-// Waits for the next event: 0 none, 1 icon clicked, 2 menu item (`out` gets its id and `*value`
-// the id's length), 3 hotkey (`*value` is its id).
-int32_t grif_win_shell_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, size_t len, uint32_t *value) {
+// Waits for the next event: 0 none, 1 icon clicked, 2 menu item (`out` gets its id), 3 hotkey,
+// 4 pointer, 5 key, 6 notice clicked. `info` gets the five numbers `ShellEvent` describes.
+int32_t grif_win_shell_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, size_t len, int32_t *info, size_t info_len) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
-    *value = 0;
+    if (len < SHELL_ID_CAP || info_len < SHELL_DATA) return 0;
     ShellEvent event = {0};
     ULONGLONG deadline = GetTickCount64() + timeout_ms;
     AcquireSRWLockExclusive(&s->lock);
@@ -1108,11 +1544,115 @@ int32_t grif_win_shell_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, 
         s->queued--;
     }
     ReleaseSRWLockExclusive(&s->lock);
-    if (event.kind == SHELL_HOTKEY) *value = event.hotkey;
-    if (event.kind == SHELL_MENU) {
-        if (event.id_len > len) return 0;
-        memcpy(out, event.id, event.id_len);
-        *value = (uint32_t)event.id_len;
-    }
+    memcpy(info, event.data, sizeof event.data);
+    memcpy(out, event.id, sizeof event.id);
     return event.kind;
+}
+
+// Shows a notification from the tray icon. A click on it becomes event 6.
+uint32_t grif_win_shell_notice(uint64_t handle, const uint8_t *title, size_t title_len, const uint8_t *text, size_t text_len,
+                               uint32_t error) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    wchar_t *title_w = wide(title, title_len), *text_w = wide(text, text_len);
+    Notice notice = {title_w, text_w, error != 0};
+    uint32_t code = title_w == NULL || text_w == NULL
+                        ? ERROR_INVALID_PARAMETER
+                        : (uint32_t)SendMessageW(s->window, SHELL_SHOW_NOTICE, 0, (LPARAM)&notice);
+    free(title_w);
+    free(text_w);
+    return code;
+}
+
+// Creates overlay `slot` (0 to 2) at physical desktop pixels; the first drawing shows it.
+// `flags`: 1 takes the keyboard focus, 2 lets every click through, 4 stays out of recordings.
+uint32_t grif_win_overlay_open(uint64_t handle, uint32_t slot, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t flags) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    if (slot >= OVERLAYS || w <= 0 || h <= 0 || w > OVERLAY_SIDE_MAX || h > OVERLAY_SIDE_MAX) return ERROR_INVALID_PARAMETER;
+    OverlayOpen open = {slot, flags, x, y, w, h};
+    return (uint32_t)SendMessageW(s->window, SHELL_OVERLAY_OPEN, 0, (LPARAM)&open);
+}
+
+void grif_win_overlay_close(uint64_t handle, uint32_t slot) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    if (slot < OVERLAYS) SendMessageW(s->window, SHELL_OVERLAY_CLOSE, slot, 0);
+}
+
+// Replaces the drawing: 11 numbers per shape, as in `Shape`, and the text they point into.
+uint32_t grif_win_overlay_draw(uint64_t handle, uint32_t slot, const int64_t *words, size_t count, const uint8_t *text,
+                               size_t text_len) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    if (slot >= OVERLAYS) return ERROR_INVALID_PARAMETER;
+    OverlayDrawing drawing = {&s->overlays[slot], words, count, text, text_len};
+    return (uint32_t)SendMessageW(s->window, SHELL_OVERLAY_DRAW, 0, (LPARAM)&drawing);
+}
+
+// 0 arrow, 1 crosshair, 2 hand; Windows asks for it at the next pointer move.
+void grif_win_overlay_cursor(uint64_t handle, uint32_t slot, uint32_t cursor) {
+    TrayShell *s = (TrayShell *)(uintptr_t)handle;
+    if (slot < OVERLAYS) InterlockedExchange(&s->overlays[slot].cursor, (LONG)cursor);
+}
+
+// Width in pixels of one line of overlay text.
+int32_t grif_win_text_width(const uint8_t *text, size_t len, uint32_t height, uint32_t weight) {
+    wchar_t *line = wide(text, len);
+    HDC dc = CreateCompatibleDC(NULL);
+    HFONT font = height == 0 || height > 1000 || weight > 1000 ? NULL : overlay_font((int)height, (int)weight);
+    RECT box = {0};
+    if (line != NULL && dc != NULL && font != NULL) {
+        HGDIOBJ old = SelectObject(dc, font);
+        DrawTextW(dc, line, -1, &box, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+        SelectObject(dc, old);
+    }
+    if (dc != NULL) DeleteDC(dc);
+    free(line);
+    return box.right;
+}
+
+typedef struct {
+    POINT point;
+    HWND shell;
+    RECT frame;
+    bool found;
+} WindowHit;
+
+// Stops at the topmost window under the point that is not Grif's or the desktop.
+static BOOL CALLBACK window_visit(HWND window, LPARAM l) {
+    WindowHit *hit = (WindowHit *)l;
+    RECT frame;
+    DWORD process = 0, cloaked = 0;
+    wchar_t class[64] = L"";
+    if (window == hit->shell || !IsWindowVisible(window) || IsIconic(window) || !GetWindowRect(window, &frame) ||
+        !PtInRect(&frame, hit->point) || GetWindowThreadProcessId(window, &process) == 0 || process == GetCurrentProcessId()) {
+        return TRUE;
+    }
+    GetClassNameW(window, class, ARRAYSIZE(class));
+    if (wcscmp(class, L"WorkerW") == 0 || wcscmp(class, L"Progman") == 0) return TRUE;
+    // The extended frame leaves out the invisible resize border.
+    if (FAILED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof cloaked)) || cloaked != 0 ||
+        FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof frame)) ||
+        !PtInRect(&frame, hit->point)) {
+        return TRUE;
+    }
+    hit->frame = frame;
+    hit->found = true;
+    return FALSE;
+}
+
+// Fills `[left, top, right, bottom]` of the window at a desktop point; 0 when there is none.
+int32_t grif_win_window_at(int32_t x, int32_t y, int32_t *out, size_t len) {
+    WindowHit hit = {.point = {x, y}, .shell = GetShellWindow()};
+    if (len < 4) return 0;
+    EnumWindows(window_visit, (LPARAM)&hit);
+    if (!hit.found) return 0;
+    out[0] = hit.frame.left;
+    out[1] = hit.frame.top;
+    out[2] = hit.frame.right;
+    out[3] = hit.frame.bottom;
+    return 1;
+}
+
+// Lets go of the console Windows opened for this process alone (started from Explorer).
+void grif_win_drop_own_console(void) {
+    DWORD ids[2];
+    if (GetConsoleProcessList(ids, 2) == 1) FreeConsole();
 }

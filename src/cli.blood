@@ -82,7 +82,7 @@ pub fn record_command(args: [str], area: str) -> str needs {
     let opts = CaptureOptions { fps, cursor: !has_flag(args, "--no-cursor"), masks: [], replay_secs }
     let control = RecordControl.new(limit)
     let result: Result<Option<Captured>, CaptureError> = try {
-        .Ok(record_screen(Target { hmonitor, monitor, rect }, opts, dir, 1u64, control)?)
+        .Ok(record_screen(Target { hmonitor, monitor, rect }, opts, dir, 1u64, control.timing, control.discarded, control.started, control.written)?)
     } catch { e => .Err(e) }
     control.release()
     match move result {
