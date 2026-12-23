@@ -572,3 +572,54 @@ test "an update note names the version and whether this copy is it" {
     }
     assert outcome("garbage", current) is .None
 }
+
+/// Fetches the test release into `dir`; the message when it is refused.
+priv fn try_fetch(feed: str, release: Release, to: str, mut steps: Vec<UpdateStatus>) -> str needs { std.sys.Fs, WinSys } {
+    try {
+        fetch_installer(.Folder { path: feed.clone() }, release, to, |move status| steps.push(move status))?
+        ""
+    } catch { ExportError { message } => message }
+}
+
+test "the installer is kept only when it matches the manifest" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-fetch")?
+        defer d.close_quiet()
+        let dir = d.path()
+        let release = Release.parse(test_manifest("9.9.9"))?
+        let to = host_join(dir, "fetched.exe")
+        let steps: Vec<UpdateStatus> = Vec.new()
+
+        assert try_fetch(dir, release, to, mut steps).contains(release.installer)
+        assert !is_file(to)
+
+        // One left behind by an earlier try is replaced.
+        write_feed_file(dir, "fetched.exe", "an old one")?
+        write_feed_file(dir, release.installer, "test")?
+        steps.clear()
+        assert try_fetch(dir, release, to, mut steps) == ""
+        assert std.sys.Fs.read(to)?.view_of() == std.bytes.of_str("test")
+        assert steps.len() == 2u64
+        assert steps[0u64] is .Downloading { done: 0, total: 4 }
+        assert steps[1u64] is .Verifying
+
+        // The right size with other contents, one too long and one too short.
+        for text in ["tesT", "test and more", "tes"] {
+            write_feed_file(dir, release.installer, text)?
+            assert try_fetch(dir, release, to, mut steps).len() > 0u64
+            assert !is_file(to)
+        }
+    }
+}
+
+test "the note of an update is read once" {
+    provide { std.sys.Host, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-note")?
+        defer d.close_quiet()
+        let config = host_join(d.path(), "config.json")
+        assert take_update_outcome(config) is .None
+        write_feed_file(d.path(), "update-pending", "version=${current()}\nnotes=Faster\nlog=x\n")?
+        assert take_update_outcome(config) == Option<UpdateOutcome>.Some(.Done { label: current(), notes: "Faster" })
+        assert take_update_outcome(config) is .None
+    }
+}
