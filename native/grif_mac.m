@@ -1,7 +1,9 @@
 // The macOS side of the ports in `src/native.blood`. So far it has what `--record-region`
-// needs, and the menu bar icon: a program that uses another function does not link.
+// needs, the menu bar icon and the overlays: a program that uses another function does not link.
 //
-// Desktop coordinates are pixels: a display's origin and size in points times its own scale.
+// Desktop coordinates are pixels. macOS places displays in points, so with different scales their
+// pixels have no common plane: Grif spreads the origins by the largest scale, and then no two
+// displays overlap. Within a display every pixel counts one.
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <CoreMedia/CoreMedia.h>
@@ -15,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <math.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -26,15 +29,23 @@ void grif_enable_dpi_awareness(void) {}
 
 typedef struct { int32_t x, y, w, h; double scale; } Geometry;
 
-static bool display_geometry(CGDirectDisplayID id, Geometry *out) {
+// Pixels per point, 0 when the display is gone.
+static double display_scale(CGDirectDisplayID id) {
     CGDisplayModeRef mode = CGDisplayCopyDisplayMode(id);
-    if (mode == NULL) return false;
+    if (mode == NULL) return 0;
     size_t points = CGDisplayModeGetWidth(mode), pixels = CGDisplayModeGetPixelWidth(mode);
     CGDisplayModeRelease(mode);
+    return points == 0 ? 0 : (double)pixels / (double)points;
+}
+
+static bool display_geometry(CGDirectDisplayID id, Geometry *out) {
+    CGDirectDisplayID ids[32];
+    uint32_t n = 0;
+    double s = display_scale(id), spread = s;
     CGRect r = CGDisplayBounds(id);
-    if (points == 0 || CGRectIsEmpty(r)) return false;
-    double s = (double)pixels / (double)points;
-    *out = (Geometry){(int32_t)lround(r.origin.x * s), (int32_t)lround(r.origin.y * s),
+    if (s <= 0 || CGRectIsEmpty(r) || CGGetActiveDisplayList(32, ids, &n) != kCGErrorSuccess) return false;
+    for (uint32_t i = 0; i < n; i++) spread = fmax(spread, display_scale(ids[i]));
+    *out = (Geometry){(int32_t)lround(r.origin.x * spread), (int32_t)lround(r.origin.y * spread),
                       (int32_t)lround(r.size.width * s), (int32_t)lround(r.size.height * s), s};
     return true;
 }
@@ -73,9 +84,41 @@ int32_t grif_cursor(int32_t *out, size_t len) {
     uint32_t n = 0;
     Geometry g;
     if (len < 2 || CGGetDisplaysWithPoint(p, 1, &id, &n) != kCGErrorSuccess || n == 0 || !display_geometry(id, &g)) return 0;
-    out[0] = (int32_t)floor(p.x * g.scale);
-    out[1] = (int32_t)floor(p.y * g.scale);
+    CGPoint origin = CGDisplayBounds(id).origin;
+    out[0] = g.x + (int32_t)floor((p.x - origin.x) * g.scale);
+    out[1] = g.y + (int32_t)floor((p.y - origin.y) * g.scale);
     return 1;
+}
+
+// Fills `[left, top, right, bottom]` of the topmost window at a desktop point, in the pixels of the
+// display under it; 0 when there is none. Skips Grif, the desktop, the Dock and the menu bar.
+int32_t grif_window_at(int32_t x, int32_t y, int32_t *out, size_t len) {
+    @autoreleasepool {
+        CGDirectDisplayID id = (CGDirectDisplayID)grif_monitor_at(x, y);
+        Geometry g;
+        if (len < 4 || id == 0 || !display_geometry(id, &g)) return 0;
+        CGPoint origin = CGDisplayBounds(id).origin;
+        CGPoint at = CGPointMake(origin.x + (x - g.x + 0.5) / g.scale, origin.y + (y - g.y + 0.5) / g.scale);
+        // Front to back.
+        NSArray<NSDictionary *> *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        for (NSDictionary *window in windows) {
+            NSInteger layer = [window[(__bridge NSString *)kCGWindowLayer] integerValue];
+            CGRect frame;
+            if ([window[(__bridge NSString *)kCGWindowOwnerPID] intValue] == getpid() || layer < 0 || layer >= kCGDockWindowLevel ||
+                [window[(__bridge NSString *)kCGWindowAlpha] doubleValue] <= 0 ||
+                !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds], &frame) ||
+                !CGRectContainsPoint(frame, at)) {
+                continue;
+            }
+            out[0] = g.x + (int32_t)lround((frame.origin.x - origin.x) * g.scale);
+            out[1] = g.y + (int32_t)lround((frame.origin.y - origin.y) * g.scale);
+            out[2] = g.x + (int32_t)lround((CGRectGetMaxX(frame) - origin.x) * g.scale);
+            out[3] = g.y + (int32_t)lround((CGRectGetMaxY(frame) - origin.y) * g.scale);
+            return 1;
+        }
+        return 0;
+    }
 }
 
 void grif_local_time(uint16_t *out, size_t len) {
@@ -359,12 +402,16 @@ void grif_input_stop(uint64_t handle) { (void)handle; }
 // app task calls from another. Only what needs an answer waits for the main thread. What the user
 // does is queued for `grif_shell_next`.
 
-enum { SHELL_MENU = 2, SHELL_HOTKEY = 3, SHELL_NOTICE = 6 };
+enum { SHELL_MENU = 2, SHELL_HOTKEY = 3, SHELL_POINTER = 4, SHELL_KEY = 5, SHELL_NOTICE = 6 };
+enum { POINTER_MOVE = 0, POINTER_DOWN = 1, POINTER_UP = 2 };
+enum { OVERLAY_FOCUS = 1, OVERLAY_CLICK_THROUGH = 2, OVERLAY_PRIVATE = 4 };
 enum { MENU_ACTION = 0, MENU_DISABLED = 1, MENU_SEPARATOR = 2 };
-enum { SHELL_ID_CAP = 64, SHELL_QUEUE = 64, SHELL_DATA = 5, ICON_POINTS = 18 };
+enum { SHELL_ID_CAP = 64, SHELL_QUEUE = 64, SHELL_DATA = 5, OVERLAYS = 3, ICON_POINTS = 18 };
 // What `Tray.register` expects from every system, with Windows' numbers.
 enum { HOTKEY_NO_KEY = 1168, HOTKEY_TAKEN = 1409 };
 
+// `data` by kind: menu [id length]; hotkey [id]; pointer [overlay, phase, x, y, MOD_* flags];
+// key [overlay, Windows virtual key, MOD_* flags, 1 when repeated].
 typedef struct {
     int32_t kind;
     int32_t data[SHELL_DATA];
@@ -404,6 +451,35 @@ static NSString *string_of(const uint8_t *bytes, size_t len) {
     return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
 }
 
+static NSURL *file_url(const uint8_t *path, size_t len) {
+    NSString *text = string_of(path, len);
+    return text.length != 0 ? [NSURL fileURLWithPath:text] : nil;
+}
+
+// Opens a file with its default application or a folder in Finder. Returns 0 or an errno.
+uint32_t grif_open(const uint8_t *path, size_t len) {
+    @autoreleasepool {
+        NSURL *url = file_url(path, len);
+        if (url == nil) return EINVAL;
+        if (![url checkResourceIsReachableAndReturnError:NULL]) return ENOENT;
+        return [NSWorkspace.sharedWorkspace openURL:url] ? 0 : EIO;
+    }
+}
+
+// Puts the file itself on the clipboard. Returns 0 or a negative errno.
+int32_t grif_copy_file(const uint8_t *path, size_t len) {
+    @autoreleasepool {
+        NSURL *url = file_url(path, len);
+        if (url == nil) return -EINVAL;
+        __block bool done = false;
+        bool ran = on_main(^{
+            [NSPasteboard.generalPasteboard clearContents];
+            done = [NSPasteboard.generalPasteboard writeObjects:@[url]];
+        });
+        return !ran ? -ETIMEDOUT : done ? 0 : -EIO;
+    }
+}
+
 // `pkg/ui` asks for a Dock icon when its first window opens. Grif lives in the menu bar only.
 @interface GrifApplication : NSApplication
 @end
@@ -424,6 +500,8 @@ static NSString *string_of(const uint8_t *bytes, size_t len) {
 @implementation GrifMenuItem
 @end
 
+@class GrifPanel;
+
 @interface GrifShell : NSObject <NSMenuDelegate, UNUserNotificationCenterDelegate> {
   @public
     // Main thread only.
@@ -431,6 +509,7 @@ static NSString *string_of(const uint8_t *bytes, size_t len) {
     EventHandlerRef handler;
     NSMutableDictionary<NSNumber *, NSValue *> *hotkeys;
     OSType signature;
+    GrifPanel *overlays[OVERLAYS];
     atomic_bool shown, notices_refused;
     // Guards everything below.
     NSCondition *lock;
@@ -445,7 +524,14 @@ static NSString *string_of(const uint8_t *bytes, size_t len) {
 // Drops the event when nobody has read the last 64.
 static void shell_push(GrifShell *s, ShellEvent event) {
     [s->lock lock];
-    if (s->queued < SHELL_QUEUE) s->queue[(s->head + s->queued++) % SHELL_QUEUE] = event;
+    ShellEvent *last = s->queued == 0 ? NULL : &s->queue[(s->head + s->queued - 1) % SHELL_QUEUE];
+    // Only the latest of successive pointer moves matters.
+    if (last != NULL && last->kind == SHELL_POINTER && event.kind == SHELL_POINTER && last->data[1] == POINTER_MOVE &&
+        event.data[1] == POINTER_MOVE && last->data[0] == event.data[0]) {
+        *last = event;
+    } else if (s->queued < SHELL_QUEUE) {
+        s->queue[(s->head + s->queued++) % SHELL_QUEUE] = event;
+    }
     [s->lock signal];
     [s->lock unlock];
 }
@@ -534,7 +620,10 @@ static void show_icon(GrifShell *s, NSImage *image, NSString *tip) {
     atomic_store(&s->shown, s->item.button != nil);
 }
 
+static void close_overlay(GrifShell *s, uint32_t slot);
+
 static void close_shell(GrifShell *s) {
+    for (uint32_t i = 0; i < OVERLAYS; i++) close_overlay(s, i);
     for (NSValue *key in s->hotkeys.allValues) UnregisterEventHotKey(key.pointerValue);
     [s->hotkeys removeAllObjects];
     if (s->handler != NULL) RemoveEventHandler(s->handler);
@@ -686,7 +775,7 @@ uint32_t grif_shell_unregister(uint64_t handle, uint32_t id) {
 }
 
 // Waits for the next event: 0 none, 2 menu item (`out` gets its id and `info` its length), 3 hotkey
-// (`info` gets its id), 6 notice clicked.
+// (`info` gets its id), 4 pointer and 5 key (as `ShellEvent` describes), 6 notice clicked.
 int32_t grif_shell_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, size_t len, int32_t *info, size_t info_len) {
     @autoreleasepool {
         GrifShell *s = shell_of(handle);
@@ -741,5 +830,472 @@ uint32_t grif_shell_notice(uint64_t handle, const uint8_t *title, size_t title_l
             else fprintf(stderr, "%s: %s (no notice: %s)\n", head.UTF8String, body.UTF8String, refusal.localizedDescription.UTF8String ?: "refused in System Settings");
         }];
         return 0;
+    }
+}
+
+// ---- Overlays ----------------------------------------------------------------------------
+
+// The selector and the recording controls: borderless panels that take the keyboard without making
+// Grif the active app, so the program below keeps its look and its open menus. Drawings and pointer
+// positions are in pixels of the overlay; AppKit wants points.
+
+// Inter, as `scripts/make-fonts.py` cuts it (SIL Open Font License, assets/fonts/Inter-LICENSE.txt).
+static const uint8_t INTER_REGULAR[] = {
+#embed "../assets/fonts/inter-regular.ttf"
+};
+static const uint8_t INTER_MEDIUM[] = {
+#embed "../assets/fonts/inter-medium.ttf"
+};
+static const uint8_t INTER_SEMIBOLD[] = {
+#embed "../assets/fonts/inter-semibold.ttf"
+};
+
+static CTFontRef overlay_font(int64_t height, int64_t weight) CF_RETURNS_RETAINED {
+    static CTFontDescriptorRef faces[3];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const struct { const uint8_t *data; size_t size; } files[] = {
+            {INTER_REGULAR, sizeof INTER_REGULAR}, {INTER_MEDIUM, sizeof INTER_MEDIUM}, {INTER_SEMIBOLD, sizeof INTER_SEMIBOLD}};
+        for (size_t i = 0; i < 3; i++) {
+            CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, files[i].data, (CFIndex)files[i].size, kCFAllocatorNull);
+            faces[i] = CTFontManagerCreateFontDescriptorFromData(data);
+            CFRelease(data);
+        }
+    });
+    CTFontDescriptorRef face = faces[weight >= 600 ? 2 : weight >= 500 ? 1 : 0];
+    return face != NULL ? CTFontCreateWithFontDescriptor(face, (CGFloat)height, NULL)
+                        : CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, (CGFloat)height, NULL);
+}
+
+// One line of overlay text; `NULL` when the text is malformed.
+static CTLineRef overlay_line(const uint8_t *text, size_t len, int64_t height, int64_t weight, CGColorRef color) CF_RETURNS_RETAINED {
+    NSString *string = string_of(text, len);
+    if (string == nil) return NULL;
+    CTFontRef font = overlay_font(height, weight);
+    NSMutableDictionary *look = [NSMutableDictionary dictionaryWithObject:(__bridge id)font forKey:(id)kCTFontAttributeName];
+    if (color != NULL) look[(id)kCTForegroundColorAttributeName] = (__bridge id)color;
+    CFRelease(font);
+    return CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)[[NSAttributedString alloc] initWithString:string attributes:look]);
+}
+
+// Width in pixels of one line of overlay text.
+int32_t grif_text_width(const uint8_t *text, size_t len, uint32_t height, uint32_t weight) {
+    @autoreleasepool {
+        if (height == 0 || height > 1000 || weight > 1000) return 0;
+        CTLineRef line = overlay_line(text, len, height, weight, NULL);
+        if (line == NULL) return 0;
+        double width = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+        CFRelease(line);
+        return (int32_t)ceil(width);
+    }
+}
+
+// One line of a drawing, in pixels of its overlay. Colors are straight 0xAARRGGBB.
+enum { SHAPE_FILL = 0, SHAPE_REPLACE = 1, SHAPE_BORDER = 2, SHAPE_TEXT = 3, SHAPE_BUTTON = 4 };
+typedef struct {
+    int64_t kind, x, y, w, h;
+    int64_t color;
+    // Corner radius, border width or font height.
+    int64_t size;
+    // Text only: weight, 1 to center it, and its place in the text block. A button is not painted:
+    // its text is its name for screen readers and its weight 1 while it is switched on.
+    int64_t weight, centered, text, text_len;
+} Shape;
+enum { SHAPE_WORDS = 11, SHAPES_MAX = 256, OVERLAY_SIDE_MAX = 16384 };
+static_assert(sizeof(Shape) == SHAPE_WORDS * sizeof(int64_t));
+
+@interface GrifPanel : NSPanel {
+  @public
+    bool takes_keys;
+}
+@end
+
+@implementation GrifPanel
+- (BOOL)canBecomeKeyWindow { return takes_keys; }
+- (BOOL)canBecomeMainWindow { return NO; }
+// The selector also covers the menu bar.
+- (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen { return frame; }
+@end
+
+@interface GrifOverlay : NSView {
+  @public
+    // `nil` once closed: a window on its way out no longer speaks for its slot.
+    GrifShell *shell;
+    uint32_t slot;
+    // Pixels per point, and the overlay's place inside the window, whose frame has whole points.
+    CGFloat scale;
+    NSPoint inset;
+    NSData *shapes, *text;
+    NSCursor *cursor;
+    bool pressed;
+}
+- (void)press:(NSPoint)at phase:(int32_t)phase flags:(NSEventModifierFlags)flags;
+@end
+
+// What screen readers get for a line of text or a button. Pressing is a click in its middle.
+@interface GrifOverlayElement : NSAccessibilityElement {
+  @public
+    __weak GrifOverlay *overlay;
+    NSPoint middle;
+}
+@end
+
+@implementation GrifOverlayElement
+- (BOOL)accessibilityPerformPress {
+    GrifOverlay *o = overlay;
+    if (o == nil || o->shell == nil || ![self.accessibilityRole isEqual:NSAccessibilityButtonRole]) return NO;
+    [o press:middle phase:POINTER_DOWN flags:0];
+    [o press:middle phase:POINTER_UP flags:0];
+    return YES;
+}
+@end
+
+static CGColorRef color_of(int64_t argb) CF_RETURNS_RETAINED {
+    return CGColorCreateSRGB((argb >> 16 & 255) / 255.0, (argb >> 8 & 255) / 255.0, (argb & 255) / 255.0, (argb >> 24 & 255) / 255.0);
+}
+
+static CGRect shape_box(const Shape *s) { return CGRectMake(s->x, s->y, s->w, s->h); }
+
+static void paint_shape(CGContextRef c, const Shape *s, const uint8_t *text) {
+    CGRect box = shape_box(s);
+    CGColorRef color = color_of(s->color);
+    CGContextSaveGState(c);
+    CGContextSetFillColorWithColor(c, color);
+    CGContextSetShouldAntialias(c, false);
+    switch (s->kind) {
+    case SHAPE_FILL:
+        if (s->size > 0) {
+            CGFloat radius = fmin(s->size, fmin(s->w, s->h) / 2.0);
+            CGPathRef path = CGPathCreateWithRoundedRect(box, radius, radius, NULL);
+            CGContextSetShouldAntialias(c, true);
+            CGContextAddPath(c, path);
+            CGContextFillPath(c);
+            CGPathRelease(path);
+        } else {
+            CGContextFillRect(c, box);
+        }
+        break;
+    case SHAPE_REPLACE:
+        CGContextSetBlendMode(c, kCGBlendModeCopy);
+        CGContextFillRect(c, box);
+        break;
+    case SHAPE_BORDER: {
+        CGFloat x = MIN(s->size, (s->w + 1) / 2), y = MIN(s->size, (s->h + 1) / 2);
+        CGRect sides[] = {CGRectMake(s->x, s->y, s->w, y), CGRectMake(s->x, s->y + s->h - y, s->w, y),
+                          CGRectMake(s->x, s->y + y, x, s->h - 2 * y), CGRectMake(s->x + s->w - x, s->y + y, x, s->h - 2 * y)};
+        CGContextSetBlendMode(c, kCGBlendModeCopy);
+        for (size_t i = 0; i < 4; i++) if (sides[i].size.width > 0 && sides[i].size.height > 0) CGContextFillRect(c, sides[i]);
+        break;
+    }
+    case SHAPE_TEXT: {
+        CTLineRef line = overlay_line(text + s->text, (size_t)s->text_len, s->size, s->weight, color);
+        if (line == NULL) break;
+        CGFloat ascent, descent, width = CTLineGetTypographicBounds(line, &ascent, &descent, NULL);
+        CGContextSetShouldAntialias(c, true);
+        CGContextSetShouldSmoothFonts(c, false);
+        CGContextClipToRect(c, box);
+        // The view counts downwards, glyphs upwards.
+        CGContextSetTextMatrix(c, CGAffineTransformMakeScale(1, -1));
+        CGContextSetTextPosition(c, s->centered != 0 ? s->x + (s->w - width) / 2 : s->x, round(s->y + (s->h - ascent - descent) / 2 + ascent));
+        CTLineDraw(line, c);
+        CFRelease(line);
+        break;
+    }
+    default:
+        break;
+    }
+    CGContextRestoreGState(c);
+    CGColorRelease(color);
+}
+
+static size_t shape_count(NSData *shapes) { return shapes.length / sizeof(Shape); }
+
+static bool same_shape(const Shape *a, const uint8_t *a_text, const Shape *b, const uint8_t *b_text) {
+    Shape moved = *a;
+    moved.text = b->text;
+    return memcmp(&moved, b, sizeof moved) == 0 && memcmp(a_text + a->text, b_text + b->text, (size_t)a->text_len) == 0;
+}
+
+// The key as Windows numbers it, which is what `Selector.key` reads; 0 for one it has no use for.
+static int32_t virtual_key(NSEvent *event) {
+    static const struct { uint16_t key; int32_t number; } NUMBERS[] = {
+        {kVK_Escape, 0x1b}, {kVK_Return, 0x0d}, {kVK_ANSI_KeypadEnter, 0x0d}, {kVK_LeftArrow, 0x25}, {kVK_UpArrow, 0x26},
+        {kVK_RightArrow, 0x27}, {kVK_DownArrow, 0x28}, {kVK_ANSI_1, 0x31}, {kVK_ANSI_2, 0x32}, {kVK_ANSI_3, 0x33},
+        {kVK_ANSI_Keypad1, 0x61}, {kVK_ANSI_Keypad2, 0x62}, {kVK_ANSI_Keypad3, 0x63}};
+    for (size_t i = 0; i < sizeof NUMBERS / sizeof *NUMBERS; i++) if (NUMBERS[i].key == event.keyCode) return NUMBERS[i].number;
+    // Letters go by the layout. With Command, a layout without Latin letters answers in them.
+    for (NSString *typed in @[[event charactersByApplyingModifiers:0] ?: @"", [event charactersByApplyingModifiers:NSEventModifierFlagCommand] ?: @""]) {
+        unichar c = typed.length == 1 ? [typed.uppercaseString characterAtIndex:0] : 0;
+        if (c >= 'A' && c <= 'Z') return c;
+    }
+    return 0;
+}
+
+// `MOD_*` flags. Command counts as Ctrl: it is the key for commands here.
+static int32_t held_keys(NSEventModifierFlags flags) {
+    return (flags & NSEventModifierFlagOption ? 1 : 0) | (flags & (NSEventModifierFlagControl | NSEventModifierFlagCommand) ? 2 : 0) |
+           (flags & NSEventModifierFlagShift ? 4 : 0);
+}
+
+@implementation GrifOverlay
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return NO; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *area in self.trackingAreas) [self removeTrackingArea:area];
+    NSTrackingAreaOptions options = NSTrackingMouseMoved | NSTrackingCursorUpdate | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect;
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil]];
+}
+
+- (void)drawRect:(NSRect)dirty {
+    CGContextRef c = NSGraphicsContext.currentContext.CGContext;
+    CGContextClearRect(c, dirty);
+    CGContextScaleCTM(c, 1 / scale, 1 / scale);
+    CGContextTranslateCTM(c, inset.x, inset.y);
+    CGRect wanted = CGContextGetClipBoundingBox(c);
+    const Shape *s = shapes.bytes;
+    for (size_t i = 0; i < shape_count(shapes); i++) if (CGRectIntersectsRect(shape_box(&s[i]), wanted)) paint_shape(c, &s[i], text.bytes);
+}
+
+- (NSRect)pointsOf:(CGRect)box {
+    return NSMakeRect((box.origin.x + inset.x) / scale, (box.origin.y + inset.y) / scale, box.size.width / scale, box.size.height / scale);
+}
+
+// Repaints only what differs from the previous drawing.
+- (void)show:(NSData *)next text:(NSData *)words {
+    const Shape *a = shapes.bytes, *b = next.bytes;
+    size_t old = shape_count(shapes), now = shape_count(next);
+    CGRect dirty = CGRectNull;
+    for (size_t i = 0; i < MAX(old, now); i++) {
+        if (i < old && i < now && same_shape(&a[i], text.bytes, &b[i], words.bytes)) continue;
+        if (i < old) dirty = CGRectUnion(dirty, shape_box(&a[i]));
+        if (i < now) dirty = CGRectUnion(dirty, shape_box(&b[i]));
+    }
+    shapes = next;
+    text = words;
+    if (CGRectIsNull(dirty)) return;
+    [self setNeedsDisplayInRect:NSIntegralRect([self pointsOf:dirty])];
+    NSAccessibilityPostNotification(self, NSAccessibilityLayoutChangedNotification);
+}
+
+- (void)press:(NSPoint)at phase:(int32_t)phase flags:(NSEventModifierFlags)flags {
+    if (shell == nil) return;
+    shell_push(shell, (ShellEvent){.kind = SHELL_POINTER, .data = {(int32_t)slot, phase, (int32_t)at.x, (int32_t)at.y, held_keys(flags)}});
+}
+
+- (void)pointer:(NSEvent *)event phase:(int32_t)phase {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    [self press:NSMakePoint(floor(p.x * scale - inset.x), floor(p.y * scale - inset.y)) phase:phase flags:event.modifierFlags];
+}
+
+- (void)cursorUpdate:(NSEvent *)event { [cursor set]; }
+- (void)mouseEntered:(NSEvent *)event { [cursor set]; }
+- (void)mouseExited:(NSEvent *)event { [NSCursor.arrowCursor set]; }
+- (void)mouseMoved:(NSEvent *)event {
+    [cursor set];
+    [self pointer:event phase:POINTER_MOVE];
+}
+- (void)mouseDragged:(NSEvent *)event { [self pointer:event phase:POINTER_MOVE]; }
+- (void)mouseDown:(NSEvent *)event {
+    // Control and a click ask for a menu, and there is none.
+    pressed = true;
+    [self pointer:event phase:POINTER_DOWN];
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (!pressed) return;
+    pressed = false;
+    [self pointer:event phase:POINTER_UP];
+}
+
+- (void)keyDown:(NSEvent *)event {
+    int32_t key = virtual_key(event), held = held_keys(event.modifierFlags);
+    // Command+W closes a window, and here that is Esc.
+    if (key == 'W' && (event.modifierFlags & NSEventModifierFlagCommand) != 0) key = 0x1b;
+    if (key != 0 && shell != nil) shell_push(shell, (ShellEvent){.kind = SHELL_KEY, .data = {(int32_t)slot, key, held, event.isARepeat}});
+}
+// Before the menus: with the selector open, Command+Z undoes a mask.
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (event.type != NSEventTypeKeyDown || !self.window.isKeyWindow) return NO;
+    [self keyDown:event];
+    return YES;
+}
+
+- (BOOL)isAccessibilityElement { return NO; }
+- (NSArray *)accessibilityChildren {
+    NSMutableArray *children = [NSMutableArray new];
+    const Shape *all = shapes.bytes;
+    size_t count = shape_count(shapes);
+    for (size_t i = 0; i < count; i++) {
+        const Shape *s = &all[i];
+        bool button = s->kind == SHAPE_BUTTON, wanted = button || s->kind == SHAPE_TEXT;
+        // The caption on a button is not a line of its own.
+        for (size_t j = 0; j < count && wanted && !button; j++) {
+            wanted = all[j].kind != SHAPE_BUTTON || !CGRectEqualToRect(shape_box(&all[j]), shape_box(s));
+        }
+        if (!wanted) continue;
+        GrifOverlayElement *e = [GrifOverlayElement new];
+        e->overlay = self;
+        e->middle = NSMakePoint(s->x + s->w / 2, s->y + s->h / 2);
+        NSString *name = string_of((const uint8_t *)text.bytes + s->text, (size_t)s->text_len);
+        e.accessibilityRole = button ? NSAccessibilityButtonRole : NSAccessibilityStaticTextRole;
+        e.accessibilityLabel = name;
+        e.accessibilityValue = button ? (s->weight != 0 ? @1 : nil) : name;
+        e.accessibilityParent = self;
+        e.accessibilityFrame = [self.window convertRectToScreen:[self convertRect:[self pointsOf:shape_box(s)] toView:nil]];
+        [children addObject:e];
+    }
+    return children;
+}
+@end
+
+static void close_overlay(GrifShell *s, uint32_t slot) {
+    GrifPanel *panel = s->overlays[slot];
+    if (panel == nil) return;
+    ((GrifOverlay *)panel.contentView)->shell = nil;
+    s->overlays[slot] = nil;
+    [panel orderOut:nil];
+    [panel close];
+}
+
+// The display an overlay is on: the one that shows most of it.
+static CGDirectDisplayID display_under(CGRect box, Geometry *out) {
+    CGDirectDisplayID ids[32], best = 0;
+    uint32_t n = 0;
+    CGFloat most = 0;
+    if (CGGetActiveDisplayList(32, ids, &n) != kCGErrorSuccess) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        Geometry g;
+        if (!display_geometry(ids[i], &g)) continue;
+        CGRect shared = CGRectIntersection(box, CGRectMake(g.x, g.y, g.w, g.h));
+        CGFloat area = CGRectIsNull(shared) ? 0 : shared.size.width * shared.size.height;
+        if (area > most) {
+            most = area;
+            best = ids[i];
+            *out = g;
+        }
+    }
+    return best;
+}
+
+static uint32_t open_overlay(GrifShell *s, uint32_t slot, CGRect box, uint32_t flags) {
+    close_overlay(s, slot);
+    // Input still queued for the previous window must not reach this one.
+    [s->lock lock];
+    size_t kept = 0;
+    for (size_t i = 0; i < s->queued; i++) {
+        ShellEvent event = s->queue[(s->head + i) % SHELL_QUEUE];
+        bool stale = (event.kind == SHELL_POINTER || event.kind == SHELL_KEY) && event.data[0] == (int32_t)slot;
+        if (!stale) s->queue[(s->head + kept++) % SHELL_QUEUE] = event;
+    }
+    s->queued = kept;
+    [s->lock unlock];
+
+    Geometry g;
+    CGDirectDisplayID display = display_under(box, &g);
+    if (display == 0) return ENODEV;
+    CGRect screen = CGDisplayBounds(display);
+    CGRect exact = CGRectMake(screen.origin.x + (box.origin.x - g.x) / g.scale, screen.origin.y + (box.origin.y - g.y) / g.scale,
+                              box.size.width / g.scale, box.size.height / g.scale);
+    CGRect frame = CGRectIntegral(exact);
+    // AppKit counts upwards from the bottom of the main display.
+    NSRect place = NSMakeRect(frame.origin.x, CGDisplayBounds(CGMainDisplayID()).size.height - CGRectGetMaxY(frame), frame.size.width, frame.size.height);
+    [GrifApplication sharedApplication];
+    GrifPanel *panel = [[GrifPanel alloc] initWithContentRect:place
+                                                    styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+    if (panel == nil) return ENOMEM;
+    panel->takes_keys = (flags & OVERLAY_FOCUS) != 0;
+    panel.title = @"Grif";
+    panel.level = NSScreenSaverWindowLevel;
+    panel.opaque = NO;
+    panel.backgroundColor = NSColor.clearColor;
+    panel.hasShadow = NO;
+    panel.hidesOnDeactivate = NO;
+    panel.releasedWhenClosed = NO;
+    panel.animationBehavior = NSWindowAnimationBehaviorNone;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary |
+                               NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
+    // Said outright, or macOS lets clicks through where the overlay is transparent.
+    panel.ignoresMouseEvents = (flags & OVERLAY_CLICK_THROUGH) != 0;
+    // The capture filter leaves all of Grif out; this is for other recorders.
+    if ((flags & OVERLAY_PRIVATE) != 0) panel.sharingType = NSWindowSharingNone;
+    GrifOverlay *view = [[GrifOverlay alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+    view->shell = s;
+    view->slot = slot;
+    view->scale = g.scale;
+    view->inset = NSMakePoint(round((exact.origin.x - frame.origin.x) * g.scale), round((exact.origin.y - frame.origin.y) * g.scale));
+    view->cursor = NSCursor.arrowCursor;
+    panel.contentView = view;
+    [panel setFrame:place display:NO];
+    s->overlays[slot] = panel;
+    return 0;
+}
+
+// Creates overlay `slot` (0 to 2) at physical desktop pixels; the first drawing shows it.
+// `flags`: 1 takes the keyboard focus, 2 lets every click through, 4 stays out of recordings.
+uint32_t grif_overlay_open(uint64_t handle, uint32_t slot, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t flags) {
+    @autoreleasepool {
+        GrifShell *s = shell_of(handle);
+        if (slot >= OVERLAYS || w <= 0 || h <= 0 || w > OVERLAY_SIDE_MAX || h > OVERLAY_SIDE_MAX) return EINVAL;
+        __block uint32_t error = 0;
+        return on_main(^{ error = open_overlay(s, slot, CGRectMake(x, y, w, h), flags); }) ? error : ETIMEDOUT;
+    }
+}
+
+void grif_overlay_close(uint64_t handle, uint32_t slot) {
+    @autoreleasepool {
+        GrifShell *s = shell_of(handle);
+        if (slot < OVERLAYS) later_on_main(^{ close_overlay(s, slot); });
+    }
+}
+
+// Replaces the drawing: 11 numbers per shape, as in `Shape`, and the text they point into.
+uint32_t grif_overlay_draw(uint64_t handle, uint32_t slot, const int64_t *words, size_t count, const uint8_t *text, size_t text_len) {
+    @autoreleasepool {
+        GrifShell *s = shell_of(handle);
+        if (slot >= OVERLAYS || count % SHAPE_WORDS != 0 || count / SHAPE_WORDS > SHAPES_MAX) return EINVAL;
+        const Shape *all = (const Shape *)words;
+        for (size_t i = 0; i < count / SHAPE_WORDS; i++) {
+            const Shape *n = &all[i];
+            const int64_t limit = 1 << 20;
+            if (n->x < -limit || n->x > limit || n->y < -limit || n->y > limit || n->w < 0 || n->w > OVERLAY_SIDE_MAX || n->h < 0 ||
+                n->h > OVERLAY_SIDE_MAX || n->size < 0 || n->size > 1000 || n->text < 0 || n->text_len < 0 ||
+                (uint64_t)n->text + (uint64_t)n->text_len > text_len) {
+                return EINVAL;
+            }
+        }
+        NSData *shapes = [NSData dataWithBytes:words length:count * sizeof *words], *block = [NSData dataWithBytes:text length:text_len];
+        later_on_main(^{
+            GrifPanel *panel = s->overlays[slot];
+            if (panel == nil) return;
+            [(GrifOverlay *)panel.contentView show:shapes text:block];
+            if (panel.visible) return;
+            [panel orderFrontRegardless];
+            if (panel->takes_keys) {
+                [panel makeKeyWindow];
+                [panel makeFirstResponder:panel.contentView];
+            }
+            if (NSPointInRect(NSEvent.mouseLocation, panel.frame)) [((GrifOverlay *)panel.contentView)->cursor set];
+        });
+        return 0;
+    }
+}
+
+// 0 arrow, 1 crosshair, 2 hand.
+void grif_overlay_cursor(uint64_t handle, uint32_t slot, uint32_t cursor) {
+    @autoreleasepool {
+        GrifShell *s = shell_of(handle);
+        if (slot >= OVERLAYS) return;
+        later_on_main(^{
+            GrifPanel *panel = s->overlays[slot];
+            if (panel == nil) return;
+            NSCursor *next = cursor == 1 ? NSCursor.crosshairCursor : cursor == 2 ? NSCursor.pointingHandCursor : NSCursor.arrowCursor;
+            ((GrifOverlay *)panel.contentView)->cursor = next;
+            if (panel.visible && NSPointInRect(NSEvent.mouseLocation, panel.frame)) [next set];
+        });
     }
 }

@@ -17,7 +17,7 @@ Package {
         macos: Link {
             c_sources: ["native/grif_mac.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-unused-parameter"]
-            frameworks: ["AppKit", "Carbon", "CoreGraphics", "CoreMedia", "CoreVideo", "ScreenCaptureKit", "UserNotifications"]
+            frameworks: ["AppKit", "Carbon", "CoreGraphics", "CoreMedia", "CoreText", "CoreVideo", "ScreenCaptureKit", "UserNotifications"]
         }
         windows: Link {
             c_sources: ["native/grif_win.c"]

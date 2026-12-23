@@ -74,12 +74,12 @@ all of them as `Native`.
 
 | Port | What it does | macOS |
 | --- | --- | --- |
-| `DisplaySys` | Displays, the pointer and the window under it | Yes, except the window |
+| `DisplaySys` | Displays, the pointer and the window under it | Yes |
 | `CaptureSys` | Frames of one display's crop | Yes |
-| `FileSys` | Rename without replacing, open, reveal, recycle, copy and drag | Only the rename |
+| `FileSys` | Rename without replacing, open, reveal, recycle, copy and drag | Rename, open and copy |
 | `HostSys` | Local time, environment, log, error texts, single instance, launching a program | The first four |
 | `InputSys` | Presses and wheel turns, for the demo effects | No: refuses to start |
-| `OverlaySys` | The selector and the recording controls | No |
+| `OverlaySys` | The selector and the recording controls | Yes |
 | `ShellSys` | Tray icon, menu, notices and global shortcuts | Yes, in the menu bar |
 | `WindowSys` | Theme, icon, fonts, focus, folder dialog and key recorder for ordinary windows | No |
 | `HttpSys` | HTTPS for the update check | No |
@@ -98,6 +98,10 @@ window is open, `wait_letter` keeps taking system events instead of blocking on 
 icon opens the menu; on Windows a left click starts a selection. Grif never gets a Dock icon:
 `GrifApplication` refuses the one `pkg/ui` asks for. Two programs may hold the same shortcut there, so a
 conflict is reported only when macOS refuses the shortcut.
+
+macOS places displays in points. With different scales their pixels would overlap, so Grif spreads the
+origins of all displays by the largest scale; positions inside a display stay plain pixels. The selector
+is a panel that takes the keyboard without making Grif the active app. Command counts as Ctrl in it.
 
 ## Session lifecycle
 
