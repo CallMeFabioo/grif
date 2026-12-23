@@ -90,7 +90,7 @@ pub fn Feed.is_web(f: Feed) -> bool {
 }
 
 /// Reads one small feed file whole, refusing more than `limit` bytes.
-pub fn Feed.read(f: Feed, name: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { UpdateError } {
+pub fn Feed.read(f: Feed, name: str, limit: u64) -> Vec<u8> needs { std.sys.Fs, WebGet } fails { UpdateError } {
     match f {
         .Folder { path } => {
             let full = host_join(path, name)
@@ -101,8 +101,10 @@ pub fn Feed.read(f: Feed, name: str, limit: u64) -> Vec<u8> needs { std.sys.Fs }
             if bytes.len() > limit { fail UpdateError.Manifest }
             bytes
         }
-        // HTTPS retrieval is part of the Windows platform port.
-        .Web { base } => fail UpdateError.Io,
+        .Web { base } => WebGet.get("${base}${name}", limit) catch {
+            WebError.TooLarge => fail UpdateError.Manifest,
+            _ => fail UpdateError.Io,
+        },
     }
 }
 
@@ -198,12 +200,12 @@ pub fn Release.label(r: Release) -> str {
 }
 
 /// What the feed offers, newer or not, once its signature checks out.
-pub fn latest(feed: Feed) -> Release needs { std.sys.Fs } fails { UpdateError } {
+pub fn latest(feed: Feed) -> Release needs { std.sys.Fs, WebGet } fails { UpdateError } {
     latest_with(feed, RELEASE_PUBLIC_KEY)?
 }
 
 /// `latest` with an explicit key, so tests can use their own pair.
-pub fn latest_with(feed: Feed, key: [u8; 32]) -> Release needs { std.sys.Fs } fails { UpdateError } {
+pub fn latest_with(feed: Feed, key: [u8; 32]) -> Release needs { std.sys.Fs, WebGet } fails { UpdateError } {
     let manifest = feed.read(UPDATE_MANIFEST, UPDATE_MANIFEST_LIMIT)?
     let signature = feed.read(UPDATE_SIGNATURE, UPDATE_SIGNATURE_LIMIT)?
     verify_with(key, manifest, signature)?
@@ -212,12 +214,12 @@ pub fn latest_with(feed: Feed, key: [u8; 32]) -> Release needs { std.sys.Fs } fa
 }
 
 /// The feed's release when its SemVer version is strictly newer than `current`.
-pub fn check(feed: Feed, current: semver.Version) -> Option<Release> needs { std.sys.Fs } fails { UpdateError } {
+pub fn check(feed: Feed, current: semver.Version) -> Option<Release> needs { std.sys.Fs, WebGet } fails { UpdateError } {
     check_with(feed, current, RELEASE_PUBLIC_KEY)?
 }
 
 /// `check` with an explicit key, so tests can use their own pair.
-pub fn check_with(feed: Feed, current: semver.Version, key: [u8; 32]) -> Option<Release> needs { std.sys.Fs } fails { UpdateError } {
+pub fn check_with(feed: Feed, current: semver.Version, key: [u8; 32]) -> Option<Release> needs { std.sys.Fs, WebGet } fails { UpdateError } {
     let release = latest_with(feed, key)?
     if release.is_newer_than(current) { .Some(release) } else { .None }
 }
@@ -258,6 +260,13 @@ priv const TEST_SHA: str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d
 
 priv fn test_manifest(version: str) -> str {
     "{\"version\":\"${version}\",\"installer\":\"Grif-${version}-windows-x64-setup.exe\",\"size\":4,\"sha256\":\"9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08\",\"notes\":\"App icon\"}"
+}
+
+/// A network that is never reached, for folder feeds in tests.
+priv layer WebGet.Refuse: WebGet {
+    fn get(url: str, limit: u64) -> Vec<u8> fails { WebError } {
+        fail WebError.Status { status: 404u32 }
+    }
 }
 
 test "the manifest reads and refuses what is missing or invalid" {
@@ -330,7 +339,7 @@ priv fn write_feed_file(dir: str, name: str, text: str) needs { std.sys.Fs } fai
 }
 
 test "check offers only a strictly newer release" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, WebGet.Refuse } {
         let d = std.r#test.TempDir.with_prefix("grif-feed")?
         defer d.close_quiet()
         let dir = d.path()
@@ -351,7 +360,7 @@ test "check offers only a strictly newer release" {
 }
 
 test "a manifest without a valid signature is refused" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, WebGet.Refuse } {
         let d = std.r#test.TempDir.with_prefix("grif-unsigned")?
         defer d.close_quiet()
         let dir = d.path()

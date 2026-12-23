@@ -1,0 +1,23 @@
+//! Entry point. Only the command-line recorder is ported so far; the window UI still lives in
+//! the Rust app.
+namespace grif
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+        let args = std.os.args()
+        if arg_value(args, "--record-region") is .Some(area) {
+            return try {
+                std.sys.Stdio.write_out("${record_command(args, area)?}\n")?
+                0u8
+            } catch {
+                CliError { message } => {
+                    std.sys.Stdio.eprintln("error: $message")
+                    1u8
+                }
+                std.sys.IoError { .. } => 1u8
+            }
+        }
+        std.sys.Stdio.eprintln(CLI_USAGE)
+        2u8
+    }
+}

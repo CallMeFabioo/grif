@@ -41,6 +41,77 @@ pub fn has_flag(args: [str], name: str) -> bool {
     false
 }
 
+/// Shown when no known mode was requested.
+pub const CLI_USAGE: str = "usage: grif --record-region X,Y,W,H [--seconds SECONDS] [--output-dir FOLDER] [--no-cursor] [--fps N] [--replay 10|20|30]"
+
+/// A failed command, with the message for the user.
+@derive(Eq, std.Show)
+pub struct CliError {
+    pub message: str
+}
+
+/// Whole and fractional seconds as microseconds; `None` unless positive and under a day.
+pub fn parse_seconds(text: str) -> Option<u64> {
+    let value = std.num.parse_f64(text) ?? return .None
+    if value > 0.0 && value < 86_400.0 { .Some((value * 1_000_000.0).to_u64()) } else { .None }
+}
+
+/// Records `area` for `--seconds` (3 by default) and returns a JSON summary.
+pub fn record_command(args: [str], area: str) -> str needs {
+    WinSys,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Clock,
+    std.tasks.Tasks,
+} fails { CliError } {
+    WinSys.enable_dpi_awareness()
+    let .Some((x, y, w, h)) = parse_rect(area) else { fail CliError { message: "invalid region; use X,Y,W,H" } }
+    let limit = if arg_value(args, "--seconds") is .Some(text) {
+        let .Some(us) = parse_seconds(text) else { fail CliError { message: "invalid --seconds" } }
+        us
+    } else {
+        3_000_000u64
+    }
+    let fps = cli_number(args, "--fps")? ?? 15u32
+    let replay_secs = cli_number(args, "--replay")?
+    let dir = arg_value(args, "--output-dir") ?? default_output_dir()
+    let .Some(hmonitor) = monitor_at(x, y) else { fail CliError { message: "no monitor at this point" } }
+    let .Some(monitor) = monitor_geometry(hmonitor) else { fail CliError { message: "monitor unavailable" } }
+    let rect = MonitorRect { x: (x - monitor.origin.0).to_u32(), y: (y - monitor.origin.1).to_u32(), w, h }
+    if !rect.fits(monitor.size) { fail CliError { message: "the region must fit within a single monitor" } }
+    let opts = CaptureOptions { fps, cursor: !has_flag(args, "--no-cursor"), masks: [], replay_secs }
+    let control = RecordControl.new(limit)
+    let result: Result<Option<Captured>, CaptureError> = try {
+        .Ok(record_screen(Target { hmonitor, monitor, rect }, opts, dir, 1u64, control)?)
+    } catch { e => .Err(e) }
+    control.release()
+    match move result {
+        .Ok(.Some(done)) => {
+            let file = std.json.encode<str>(done.finished.path)
+            let stats = done.finished.stats
+            "{\"file\":$file,\"frames_received\":${done.frames_seen},\"gif_frames\":${stats.frames},\"duration_cs\":${stats.total_cs},\"coalesced\":${done.finished.coalesced}}"
+        }
+        .Ok(.None) => fail CliError { message: "the recording was discarded" },
+        .Err(e) => fail CliError { message: e.message() },
+    }
+}
+
+/// A positive number option, or `None` when it is absent.
+priv fn cli_number(args: [str], name: str) -> Option<u32> fails { CliError } {
+    let .Some(text) = arg_value(args, name) else { return .None }
+    let n = std.num.parse_u64(text) ?? 0u64
+    if n == 0u64 || n > 1000u64 { fail CliError { message: "invalid $name" } }
+    .Some(n.to_u32())
+}
+
+test "seconds accept fractions and refuse nonsense" {
+    assert parse_seconds("2.5") == .Some(2_500_000u64)
+    assert parse_seconds("0") is .None
+    assert parse_seconds("-1") is .None
+    assert parse_seconds("x") is .None
+    assert parse_seconds("1e9") is .None
+}
+
 test "region is parsed" {
     assert parse_rect("-10, 20,300,40") == .Some((-10i32, 20i32, 300u32, 40u32))
     assert parse_rect("1,2,0,4") is .None

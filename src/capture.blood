@@ -1,0 +1,375 @@
+//! Live screen recording: Windows Graphics Capture into a GIF or an instant replay.
+//!
+//! - Only the selection's pixels leave the native layer, as an owned `RgbaFrame`.
+//! - Masks are applied before a frame reaches the encoder or the replay history.
+//! - Stopping does not depend on a new frame: the stop instant is read from the clock and the
+//!   last pending frame lasts until then.
+namespace grif
+
+/// How long one wait for a frame may last; also the reaction time to stop and discard.
+const CAPTURE_POLL_MS: u32 = 20u32
+
+/// What to record besides the target.
+@derive(Eq, std.Show)
+pub struct CaptureOptions {
+    pub fps: u32
+    pub cursor: bool
+    pub masks: Vec<MonitorRect>
+    /// `Some(10 | 20 | 30)` arms an instant replay instead of a plain recording.
+    pub replay_secs: Option<u32>
+}
+
+/// Why a recording failed.
+@derive(Copy, Eq, std.Show)
+pub enum CaptureError {
+    MonitorGone
+    MonitorChanged
+    OutsideMonitor
+    InvalidMasks
+    /// Windows refused to start; carries the HRESULT.
+    Start { code: i32 }
+    ResolutionChanged
+    /// The system ended the capture, for example because the monitor was disconnected.
+    Closed
+    Read
+    Record { error: RecordError }
+}
+
+/// The message shown to the user.
+pub fn CaptureError.message(e: CaptureError) -> str {
+    match e {
+        .MonitorGone => "the selected monitor is no longer available",
+        .MonitorChanged => "monitor configuration changed; select again",
+        .OutsideMonitor => "the selection is outside the monitor",
+        .InvalidMasks => "the private areas must be inside the selection",
+        .Start { code } => "could not start capture (error $code)",
+        .ResolutionChanged => "the monitor resolution changed during recording",
+        .Closed => "capture was stopped by the system (monitor disconnected?)",
+        .Read => "failed to read a frame",
+        .Record { error } => error.message(),
+    }
+}
+
+/// Shared between the recording task and whoever pauses, stops or discards it.
+pub linear struct RecordControl {
+    priv timing: std.sync.Mutex<Timing>
+    priv discarded: std.sync.Atomic<bool>
+}
+
+/// A control for one recording of at most `limit_us` active microseconds.
+pub fn RecordControl.new(limit_us: u64) -> RecordControl needs { std.sys.Clock } {
+    RecordControl {
+        timing: std.sync.Mutex.new<Timing>(Timing.new(clock_ticks(), limit_us)),
+        discarded: std.sync.Atomic.new<bool>(false),
+    }
+}
+
+/// Frees the control after the recording ended.
+pub fn RecordControl.release(move c: RecordControl) {
+    let RecordControl { timing, discarded: _ } = move c
+    let _ = std.sync.Mutex.into_inner(move timing)
+}
+
+/// Pauses or resumes the recording.
+pub fn RecordControl.set_paused(c: RecordControl, paused: bool) needs { std.sys.Clock } {
+    let now = clock_ticks()
+    c.timing.with { mut t => t.set_paused(paused, now) }
+}
+
+/// Freezes the clock now and returns the active microseconds; the recording task then saves.
+pub fn RecordControl.stop(c: RecordControl) -> u64 needs { std.sys.Clock } {
+    let now = clock_ticks()
+    c.timing.with { mut t => t.stop(now) }
+}
+
+/// Stops without saving anything.
+pub fn RecordControl.discard(c: RecordControl) needs { std.sys.Clock } {
+    c.discarded.store(true, std.sync.Ordering.Release)
+    let _ = c.stop()
+}
+
+/// Active microseconds and whether the recording is paused.
+pub fn RecordControl.progress(c: RecordControl) -> (u64, bool) needs { std.sys.Clock } {
+    let now = clock_ticks()
+    c.timing.with { mut t => (t.elapsed(now), t.interval == Interval.Paused) }
+}
+
+priv fn RecordControl.is_discarded(c: RecordControl) -> bool {
+    c.discarded.load(std.sync.Ordering.Acquire)
+}
+
+/// The clock starts when capture is actually active; frames composed before that (the initial
+/// frame) appear from zero.
+priv fn RecordControl.begin(c: RecordControl) needs { std.sys.Clock } {
+    let now = clock_ticks()
+    c.timing.with { mut t =>
+        if t.interval is .Initial { .. } {
+            t.interval = Interval.Initial { start: now }
+        }
+    }
+}
+
+/// A saved recording and how many frames Windows delivered for it.
+@derive(Eq, std.Show)
+pub struct Captured {
+    pub finished: Finished
+    pub frames_seen: u64
+}
+
+/// Blacks out every mask. Masks were already checked against the crop.
+pub fn redact(mut frame: RgbaFrame, masks: [MonitorRect]) {
+    let black = [0u8, 0u8, 0u8, 255u8]
+    for mask in masks {
+        for y in mask.y..mask.bottom() {
+            for x in mask.x..mask.right() {
+                frame.set_pixel(x, y, black)
+            }
+        }
+    }
+}
+
+priv enum CaptureStep {
+    Idle
+    Stopped
+    Frame { frame: RgbaFrame, at_us: u64 }
+}
+
+/// Waits briefly for the next frame that belongs to the recording. `buf` is reused while no
+/// frame arrives.
+priv fn capture_step(
+    handle: u64,
+    rect: MonitorRect,
+    masks: [MonitorRect],
+    control: RecordControl,
+    mut buf: Vec<u8>,
+) -> CaptureStep needs { WinSys, std.sys.Clock } fails { CaptureError } {
+    let now = clock_ticks()
+    let running = control.timing.with { mut t =>
+        if t.elapsed(now) >= t.limit_us { let _ = t.stop(now) }
+        t.interval != Interval.Stopped
+    }
+    if !running { return .Stopped }
+    let size = rect.w.to_u64() * rect.h.to_u64() * 4u64
+    if buf.len() != size { buf = Vec.filled(size, 0u8) }
+    let ticks = 0i64
+    let result = WinSys.capture_next(handle, CAPTURE_POLL_MS, mut buf, mut ticks)
+    if result == 0i32 { return .Idle }
+    if result == -1i32 { fail CaptureError.Closed }
+    if result == -2i32 { fail CaptureError.ResolutionChanged }
+    if result != 1i32 { fail CaptureError.Read }
+    let delivered = clock_ticks()
+    let time = control.timing.with { mut t => t.frame_time(.Some(ticks), delivered) }
+    let .Some(at_us) = time else { return .Idle }
+    let frame = RgbaFrame { width: rect.w, height: rect.h, data: std.mem.take(mut buf) }
+    redact(mut frame, masks)
+    .Frame { frame: move frame, at_us }
+}
+
+/// Checks the target again and starts the native capture.
+priv fn capture_open(target: Target, opts: CaptureOptions) -> u64 needs { WinSys } fails { CaptureError } {
+    let .Some(current) = monitor_geometry(target.hmonitor) else { fail CaptureError.MonitorGone }
+    if current != target.monitor { fail CaptureError.MonitorChanged }
+    let r = target.rect
+    if !r.fits(current.size) { fail CaptureError.OutsideMonitor }
+    if !validate_masks(r, opts.masks) { fail CaptureError.InvalidMasks }
+    let handle = 0u64
+    let code = WinSys.capture_start(target.hmonitor, r.x, r.y, r.w, r.h, if opts.cursor { 1u32 } else { 0u32 }, mut handle)
+    if code < 0i32 || handle == 0u64 { fail CaptureError.Start { code } }
+    handle
+}
+
+/// Records `target` until `control` is stopped or reaches its limit, then publishes the GIF in
+/// `dir`. Returns `None` when the recording was discarded. Blocks: run it in its own task.
+pub fn record_screen(
+    target: Target,
+    opts: CaptureOptions,
+    dir: str,
+    unique: u64,
+    control: RecordControl,
+) -> Option<Captured> needs { WinSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { CaptureError } {
+    let cfg = PipelineConfig.new(target.rect.w, target.rect.h, opts.fps)
+    if cfg.frame_bytes() > cfg.queue_budget { fail CaptureError.Record { error: RecordError.OverBudget } }
+    if opts.replay_secs is .Some(seconds) {
+        return record_replay(target, opts, cfg, seconds, dir, unique, control, control.timing, control.discarded)?
+    }
+    record_gif(target, opts, cfg, dir, unique, control)?
+}
+
+priv fn record_gif(
+    target: Target,
+    opts: CaptureOptions,
+    cfg: PipelineConfig,
+    dir: str,
+    unique: u64,
+    control: RecordControl,
+) -> Option<Captured> needs { WinSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { CaptureError } {
+    let handle = capture_open(target, opts)?
+    let created: Result<(TempGif, std.os.Fd), std.sys.IoError> = try { .Ok(TempGif.create(dir, unique)?) } catch { e => .Err(e) }
+    let (temp, fd) = match move created {
+        .Ok((temp, fd)) => (move temp, move fd),
+        .Err(_) => {
+            WinSys.capture_stop(handle)
+            fail CaptureError.Record { error: RecordError.Create }
+        }
+    }
+    control.begin()
+    let queue: std.sync.Channel<Timed<RgbaFrame>> = std.sync.Channel.new<Timed<RgbaFrame>>(cfg.capacity())
+    let (encoded, pumped) = scope {
+        let worker: std.tasks.Task<EncodeStats, RecordError> = fork {
+            encode_queue(queue, fd, cfg.width, cfg.height)?
+        }
+        let pumped: Result<(u64, u64), CaptureError> = try {
+            .Ok(pump_gif(handle, target.rect, opts.masks, control, cfg, queue)?)
+        } catch { e => .Err(e) }
+        queue.close()
+        WinSys.capture_stop(handle)
+        (std.tasks.Task.join(move worker), pumped)
+    }
+    std.sync.Channel.release(move queue)
+    let closed = try {
+        std.sys.Fs.close(move fd)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let error: Option<CaptureError> = match (encoded, pumped) {
+        // An encoder failure also stops the producer: report the cause, not the symptom.
+        (.Err(e), _) => .Some(CaptureError.Record { error: e }),
+        (_, .Err(e)) => .Some(e),
+        _ => if closed { .None } else { .Some(CaptureError.Record { error: RecordError.Write }) },
+    }
+    if control.is_discarded() {
+        temp.abandon()
+        return .None
+    }
+    if error is .Some(e) {
+        temp.abandon()
+        fail e
+    }
+    let .Ok(stats) = encoded else { return .None }
+    let .Ok((coalesced, seen)) = pumped else { return .None }
+    if stats.frames == 0u64 {
+        temp.abandon()
+        fail CaptureError.Record { error: RecordError.NoFrames }
+    }
+    let path = temp.publish(local_stamp()) catch {
+        std.sys.IoError { .. } => fail CaptureError.Record { error: RecordError.Publish }
+    }
+    .Some(Captured { finished: Finished { path, stats, coalesced }, frames_seen: seen })
+}
+
+/// Feeds the encoder queue until the recording stops; returns the coalesced and seen counts.
+priv fn pump_gif(
+    handle: u64,
+    rect: MonitorRect,
+    masks: [MonitorRect],
+    control: RecordControl,
+    cfg: PipelineConfig,
+    queue: std.sync.Channel<Timed<RgbaFrame>>,
+) -> (u64, u64) needs { WinSys, std.sys.Clock } fails { CaptureError } {
+    let p = Pipeline.new(cfg)
+    let buf: Vec<u8> = Vec.new()
+    let seen = 0u64
+    loop {
+        match capture_step(handle, rect, masks, control, mut buf)? {
+            .Idle => {},
+            .Stopped => break,
+            .Frame { frame, at_us } => {
+                seen += 1u64
+                p.push(queue, move frame, at_us) catch { e => fail CaptureError.Record { error: e } }
+            }
+        }
+    }
+    let coalesced = p.finish(queue, control.stop()) catch { e => fail CaptureError.Record { error: e } }
+    (coalesced, seen)
+}
+
+/// `timing` and `discarded` are the control's own cells: the collector task borrows them alone.
+priv fn record_replay(
+    target: Target,
+    opts: CaptureOptions,
+    cfg: PipelineConfig,
+    seconds: u32,
+    dir: str,
+    unique: u64,
+    control: RecordControl,
+    timing: std.sync.Mutex<Timing>,
+    discarded: std.sync.Atomic<bool>,
+) -> Option<Captured> needs { WinSys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { CaptureError } {
+    let r = Replay.new(cfg, seconds) catch { e => fail CaptureError.Record { error: e } }
+    let window = r.window_us
+    let handle = capture_open(target, opts)?
+    control.begin()
+    let queue: std.sync.Channel<ReplaySegment> = std.sync.Channel.new<ReplaySegment>(r.capacity())
+    let (collected, pumped) = scope {
+        let worker: std.tasks.Task<ReplayHistory, RecordError> = fork {
+            replay_collect(queue, discarded, timing, window)?
+        }
+        let pumped: Result<u64, CaptureError> = try {
+            .Ok(pump_replay(handle, target.rect, opts.masks, control, mut r, queue)?)
+        } catch { e => .Err(e) }
+        queue.close()
+        WinSys.capture_stop(handle)
+        (std.tasks.Task.join(move worker), pumped)
+    }
+    std.sync.Channel.release(move queue)
+    if control.is_discarded() { return .None }
+    let history = match move collected {
+        .Ok(history) => history,
+        .Err(e) => fail CaptureError.Record { error: e },
+    }
+    let seen = pumped?
+    let finished = r.finish(move history, control.stop(), dir, unique, local_stamp()) catch {
+        e => fail CaptureError.Record { error: e }
+    }
+    .Some(Captured { finished, frames_seen: seen })
+}
+
+/// Feeds the replay queue until the recording stops; returns the seen count.
+priv fn pump_replay(
+    handle: u64,
+    rect: MonitorRect,
+    masks: [MonitorRect],
+    control: RecordControl,
+    mut r: Replay,
+    queue: std.sync.Channel<ReplaySegment>,
+) -> u64 needs { WinSys, std.sys.Clock } fails { CaptureError } {
+    let buf: Vec<u8> = Vec.new()
+    let seen = 0u64
+    loop {
+        match capture_step(handle, rect, masks, control, mut buf)? {
+            .Idle => {},
+            .Stopped => break,
+            .Frame { frame, at_us } => {
+                seen += 1u64
+                r.push(queue, move frame, at_us) catch { e => fail CaptureError.Record { error: e } }
+            }
+        }
+    }
+    seen
+}
+
+test "masks black out exactly their pixels" {
+    let data: Vec<u8> = Vec.filled(6u64 * 4u64 * 4u64, 200u8)
+    let frame = RgbaFrame { width: 6u32, height: 4u32, data }
+    redact(mut frame, [MonitorRect { x: 4u32, y: 1u32, w: 2u32, h: 3u32 }])
+    for y in 0u32..4u32 {
+        for x in 0u32..6u32 {
+            let expected = if x >= 4u32 && y >= 1u32 { [0u8, 0u8, 0u8, 255u8] } else { [200u8, 200u8, 200u8, 200u8] }
+            assert frame.pixel(x, y) == expected
+        }
+    }
+}
+
+test "a control freezes its time when stopped and remembers a discard" {
+    provide { std.sys.Clock.Fixed } {
+        let control = RecordControl.new(5_000_000u64)
+        control.begin()
+        control.set_paused(true)
+        let (elapsed, paused) = control.progress()
+        assert elapsed == 0u64 && paused
+        assert !control.is_discarded()
+        control.discard()
+        assert control.is_discarded()
+        assert control.stop() == 0u64
+        control.release()
+    }
+}

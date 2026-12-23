@@ -10,4 +10,13 @@ Package {
         Dep { name: "semver", source: .Blood }
         Dep { name: "image", source: .Blood }
     ]
+    // Windows services: monitors, Windows Graphics Capture and WinHTTP.
+    ffi: Ffi {
+        symbols: ["grif_win_*"]
+        windows: Link {
+            c_sources: ["native/grif_win.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
+            libs: ["user32", "shcore", "d3d11", "dxgi", "dxguid", "runtimeobject", "ole32", "winhttp"]
+        }
+    }
 }

@@ -1,0 +1,86 @@
+//! Windows desktop queries over `native/grif_win.c`.
+namespace grif
+
+/// The C ABI of `native/grif_win.c`. Capture and HTTP handles are opaque non-zero words.
+pub extern service WinSys {
+    fn enable_dpi_awareness() = "grif_win_enable_dpi_awareness"
+    fn monitor_at(x: i32, y: i32) -> i64 = "grif_win_monitor_at"
+    fn monitor_geometry(monitor: i64, mut out: [i32]) -> i32 = "grif_win_monitor_geometry"
+    fn cursor(mut out: [i32]) = "grif_win_cursor"
+    fn local_time(mut out: [u16]) = "grif_win_local_time"
+    fn ticks() -> i64 = "grif_win_ticks"
+    fn capture_start(monitor: i64, x: u32, y: u32, w: u32, h: u32, cursor: u32, mut handle: u64) -> i32 =
+        "grif_win_capture_start"
+    fn capture_next(handle: u64, timeout_ms: u32, mut out: [u8], mut ticks: i64) -> i32 = "grif_win_capture_next"
+    fn capture_stop(handle: u64) = "grif_win_capture_stop"
+    fn http_get(
+        host: [u8],
+        port: u16,
+        path: [u8],
+        agent: [u8],
+        mut handle: u64,
+        mut status: u32,
+        mut length: i64,
+    ) -> u32 = "grif_win_http_get"
+    fn http_read(handle: u64, mut out: [u8], mut read: u32) -> u32 = "grif_win_http_read"
+    fn http_close(handle: u64) = "grif_win_http_close"
+}
+
+/// Monitor containing the point in global physical pixels.
+pub fn monitor_at(x: i32, y: i32) -> Option<i64> needs { WinSys } {
+    let monitor = WinSys.monitor_at(x, y)
+    if monitor == 0i64 { .None } else { .Some(monitor) }
+}
+
+/// Physical geometry of a monitor by its `HMONITOR`; `None` if it no longer exists.
+pub fn monitor_geometry(monitor: i64) -> Option<MonitorGeometry> needs { WinSys } {
+    let out = [0i32; 5]
+    if WinSys.monitor_geometry(monitor, mut out) == 0i32 || out[2u64] <= 0i32 || out[3u64] <= 0i32 { return .None }
+    .Some(MonitorGeometry {
+        origin: (out[0u64], out[1u64]),
+        size: (out[2u64].to_u32(), out[3u64].to_u32()),
+        scale: out[4u64].to_f64() / 96.0,
+    })
+}
+
+/// Cursor position in global physical pixels.
+pub fn cursor_pos() -> (i32, i32) needs { WinSys } {
+    let out = [0i32; 2]
+    WinSys.cursor(mut out)
+    (out[0u64], out[1u64])
+}
+
+/// Local date and time for the file name.
+pub fn local_stamp() -> Stamp needs { WinSys } {
+    let t = [0u16; 6]
+    WinSys.local_time(mut t)
+    Stamp {
+        year: t[0u64],
+        month: t[1u64].to_u8(),
+        day: t[2u64].to_u8(),
+        hour: t[3u64].to_u8(),
+        minute: t[4u64].to_u8(),
+        second: t[5u64].to_u8(),
+    }
+}
+
+test "the program clock and the capture timestamps share one time base" {
+    provide { std.sys.Host, WinSys } {
+        let before = WinSys.ticks()
+        let now = clock_ticks()
+        let after = WinSys.ticks()
+        // One tick of slack for rounding to 100 ns.
+        assert before - 1i64 <= now && now <= after + 1i64
+    }
+}
+
+test "the primary monitor contains the origin" {
+    provide { WinSys } {
+        let .Some(monitor) = monitor_at(0i32, 0i32) else { assert false; return }
+        let .Some(geometry) = monitor_geometry(monitor) else { assert false; return }
+        assert geometry.origin == (0i32, 0i32)
+        assert geometry.scale >= 1.0
+        assert monitor_geometry(0i64) is .None
+        assert local_stamp().year >= 2026u16
+    }
+}

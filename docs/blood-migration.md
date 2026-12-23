@@ -17,8 +17,9 @@ app replaces every module.
 | 0 | Scaffold and pure session core: `geometry`, `timeline`, `session`, `controller` | Done (25 Blood tests) |
 | 0b | Application icon drawing (`icon.blood`) | Done (1 Blood test) |
 | 0c | `settings`, `favorites`, `recent`, `output`, `cli`, `frame`, `version`, `update` (feed/manifest/signature), `demo/paint`, `demo/zoom`, `demo/effects`, `gif_writer`, `encoder` (delta), `edit`, `optimize`, `paths` | Done (73 Blood tests) |
-| 1 | Remaining runtime logic: worker-thread encoder queue, `pipeline`, `replay`, `net` | In progress |
-| 2 | Windows platform via FFI: capture (Windows Graphics Capture), DPI, tray, hotkeys, selector/indicator windows, clipboard/OLE, file actions, WinHTTP | Pending |
+| 1 | Runtime logic: `pipeline`, `replay`, `clock`, `neuquant` (same palettes and indices as the Rust encoder), `net` | Done, except parallel encoding: Blood uses one encoder task |
+| 2a | Windows base in `native/grif_win.c` and `win`: monitors, DPI, local time, Windows Graphics Capture (`capture`), WinHTTP (`WebGet`), and the `--record-region` command (`cli`, `main`) | Done, verified with live recordings and the signed release feed |
+| 2b | Demo input hooks and effects during capture, tray, hotkeys, selector/indicator windows, clipboard/OLE, file actions, start with Windows | Pending |
 | 3 | UI in `pkg/ui` (native windows, text, controls) replacing Rune | Pending |
 | 4 | Packaging, installer, CI and Windows release flow on Blood; then delete Rust | Pending |
 
@@ -31,6 +32,16 @@ app replaces every module.
 - `Timeline` tracks `pending_frame: Option<F>` and `pending_start: u64` separately so taking the
   pending frame with `std.mem.take` does not borrow the timeline.
 
+- `native/grif_win.c` holds only COM/WinRT and Win32 calls; policy (timing, masks, limits) stays in Blood.
+- Tasks are scoped, so `record_screen` blocks its own task and `RecordControl` pauses, stops or discards it.
+
+## Try it
+
+```sh
+blood build grif.main -o grif-blood.exe
+./grif-blood.exe --record-region 0,0,640,400 --seconds 3 --output-dir .
+```
+
 ## Verify
 
 ```sh
@@ -39,5 +50,6 @@ blood test
 blood lint
 ```
 
-All three run against the Blood package in the repository root. The Rust suite remains
+`blood lint` exits 1 with `unwired_export` warnings until the UI calls the ported modules; any other
+warning is a regression. All three run against the Blood package in the repository root. The Rust suite remains
 `cargo test --locked`.
