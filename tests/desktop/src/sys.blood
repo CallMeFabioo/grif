@@ -1,0 +1,31 @@
+//! Windows, through `native/desktop.c`.
+namespace desktop
+
+/// Windows and processes are opaque words; 0 is none.
+pub shareable extern service Sys {
+    fn prepare() = "desktop_prepare"
+    fn start(command: [u8], config: [u8], log: [u8]) -> i64 = "desktop_start"
+    fn pid(process: i64) -> u32 = "desktop_pid"
+    fn exit(process: i64, ms: u32) -> i64 = "desktop_exit"
+    fn end(process: i64) = "desktop_end"
+    fn memory(process: i64) -> u64 = "desktop_memory"
+    fn sleep(ms: u32) = "desktop_sleep"
+    fn window(pid: u32, kind: u32, title: [u8]) -> i64 = "desktop_window"
+    fn post(window: i64, message: u32, w: u64, l: i64) = "desktop_post"
+    fn taskbar_created(window: i64) = "desktop_taskbar_created"
+    fn menu(mut out: [u8]) -> u64 = "desktop_menu"
+    fn frame(window: i64, mut out: [i32]) = "desktop_frame"
+    fn to_screen(window: i64, mut x: i32, mut y: i32) = "desktop_to_screen"
+    fn window_at(x: i32, y: i32) -> i64 = "desktop_window_at"
+    fn topmost(window: i64) -> i32 = "desktop_topmost"
+    fn foreground() -> i64 = "desktop_foreground"
+    fn screen(mut out: [i32]) = "desktop_screen"
+    fn read(window: i64, press: [u8], mut out: [u8]) -> u64 = "desktop_read"
+    fn own_window(which: u32, shown: u32) = "desktop_own_window"
+    fn dropped(mut out: [u8], mut written: u64) -> u32 = "desktop_dropped"
+    fn idle() -> u32 = "desktop_idle"
+    fn pointer(mut x: i32, mut y: i32) = "desktop_pointer"
+    fn move_to(x: i32, y: i32) = "desktop_move"
+    fn button(down: u32) = "desktop_button"
+    fn key(key: u32, down: u32) = "desktop_key"
+}

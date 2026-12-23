@@ -1,0 +1,396 @@
+//! What Grif must do on a real desktop.
+namespace desktop
+
+// Where the controls are, in pixels from the corner of what Grif draws, at 100% scale.
+const BAR_PAUSE: At = At { x: 147, y: 20 }
+/// Cancel during the countdown.
+const BAR_STOP: At = At { x: 225, y: 20 }
+const RESULT_AGAIN: At = At { x: 459, y: 277 }
+const RESULT_EDIT: At = At { x: 187, y: 398 }
+const RESULT_FILE: At = At { x: 263, y: 398 }
+const RESULT_OPTIMIZE: At = At { x: 353, y: 398 }
+const RESULT_CLOSE: At = At { x: 474, y: 398 }
+const RESULT_PREVIEW: At = At { x: 200, y: 90 }
+const EDIT_TWICE_AS_FAST: At = At { x: 298, y: 258 }
+const EDIT_SAVE: At = At { x: 446, y: 392 }
+const OPTIMIZE_SAVE: At = At { x: 420, y: 398 }
+const FILE_RENAME: At = At { x: 320, y: 398 }
+const FILE_SAVE_NAME: At = At { x: 465, y: 398 }
+const FILE_DELETE: At = At { x: 465, y: 398 }
+const FILE_RECYCLE: At = At { x: 430, y: 398 }
+const SETTINGS_SHORTCUT: At = At { x: 462, y: 166 }
+const SETTINGS_20_FPS: At = At { x: 513, y: 227 }
+
+const KEY_E: u64 = 0x45u64
+const KEY_F: u64 = 0x46u64
+const KEY_M: u64 = 0x4Du64
+const KEY_R: u64 = 0x52u64
+
+@derive(Copy, Eq)
+pub enum Needs {
+    /// Any desktop: records nothing and clicks nowhere.
+    Desktop
+    /// The checkered backdrop and controls at known places.
+    Backdrop
+    /// The mouse and keyboard themselves.
+    Input
+}
+
+pub struct Case {
+    pub name: str
+    pub needs: Needs
+    /// Command line and settings Grif starts with.
+    pub args: str = ""
+    pub settings: str = ""
+}
+
+pub fn cases() -> Vec<Case> {
+    [
+        Case { name: "starts and quits", needs: .Desktop, args: "--settings" },
+        Case { name: "records the area for as long as it ran", needs: .Backdrop },
+        Case { name: "a clicked window is recorded whole", needs: .Backdrop },
+        Case { name: "masked pixels are black", needs: .Backdrop },
+        Case { name: "five recordings in a row do not pile up memory", needs: .Backdrop },
+        Case { name: "a pause is left out", needs: .Backdrop },
+        Case { name: "a cancelled countdown records nothing", needs: .Backdrop, settings: "\"countdown_secs\":3" },
+        Case { name: "the countdown is not recorded", needs: .Backdrop, settings: "\"countdown_secs\":3" },
+        Case { name: "discarding leaves no file", needs: .Backdrop },
+        Case { name: "a replay is saved", needs: .Backdrop },
+        Case { name: "the favorite and the last region come back", needs: .Backdrop },
+        Case { name: "quits while recording", needs: .Backdrop },
+        Case { name: "edits, optimizes, renames and recycles", needs: .Backdrop },
+        Case { name: "records again and closes", needs: .Backdrop },
+        Case { name: "a folder that cannot be used is reported", needs: .Backdrop },
+        Case { name: "settings work while recording", needs: .Backdrop, args: "--settings --about" },
+        Case { name: "windows open in front", needs: .Desktop, args: "--settings" },
+        Case { name: "a broken settings file is kept", needs: .Backdrop },
+        Case { name: "the tray icon survives a restart of Explorer", needs: .Desktop },
+        Case { name: "a screen reader can record", needs: .Backdrop },
+        Case { name: "a new shortcut works at once", needs: .Input, args: "--settings" },
+        Case { name: "esc discards a recording", needs: .Input },
+        Case { name: "the GIF can be dragged into another program", needs: .Input },
+    ]
+}
+
+pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
+    match c.name {
+        "starts and quits" => {
+            let _ = g.need_window("Grif — Settings")?
+            check(g.find(.Ordinary, "Grif — Settings", 0u32) != 0, "Settings closed by itself")?
+            g.quit()?
+        }
+        "records the area for as long as it ran" => {
+            let result = g.record(1_500u32)?
+            let (width, height, ms) = g.length(g.need_saved(1u64)?[0u64])?
+            check(width == 400u32 && height == 240u32, "recorded $width × $height")?
+            check(ms > 1_000u64 && ms < 2_600u64, "lasts $ms ms")?
+            g.check_colors(g.need_saved(1u64)?[0u64], .None)?
+            check(Sys.topmost(result) != 0, "the result is not always on top")?
+            g.quit()?
+        }
+        "a clicked window is recorded whole" => {
+            tap(g.open_selector()?, At { x: 900, y: 600 })
+            let _ = g.need(.Bar)?
+            Sys.sleep(700u32)
+            g.click_tray()
+            let (width, height, _) = g.length(g.need_saved(1u64)?[0u64])?
+            check(width == 1400u32 && height == 800u32, "recorded $width × $height")?
+        }
+        "masked pixels are black" => {
+            let selector = g.open_selector()?
+            press(selector, KEY_E)
+            drag_area(selector)
+            press(selector, KEY_M)
+            drag(selector, At { x: 400, y: 330 }, At { x: 560, y: 430 })
+            press(selector, KEY_ENTER)
+            // Clicks go through the frame to the window below.
+            let frame = g.need(.Frame)?
+            check(Sys.window_at(500, 380) != frame, "the frame takes the clicks")?
+            Sys.sleep(700u32)
+            g.click_tray()
+            g.check_colors(g.need_saved(1u64)?[0u64], .Some((At { x: 100, y: 70 }, At { x: 260, y: 170 })))?
+        }
+        "five recordings in a row do not pile up memory" => {
+            let first = 0u64
+            for n in 1u64..6u64 {
+                let result = g.record(600u32)?
+                let _ = g.need_saved(n)?
+                tap(result, RESULT_CLOSE)
+                g.need_gone(.Ordinary, "Grif")?
+                Sys.sleep(500u32)
+                if n == 2u64 { first = g.memory() }
+            }
+            let last = g.memory()
+            check(last < first + 40_000u64, "memory went from $first to $last KiB")?
+        }
+        "a pause is left out" => {
+            let bar = g.select()?
+            Sys.sleep(800u32)
+            tap(bar, BAR_PAUSE)
+            Sys.sleep(2_000u32)
+            tap(bar, BAR_PAUSE)
+            Sys.sleep(500u32)
+            tap(bar, BAR_STOP)
+            let (_, _, ms) = g.length(g.need_saved(1u64)?[0u64])?
+            check(ms > 700u64 && ms < 2_400u64, "lasts $ms ms")?
+        }
+        "a cancelled countdown records nothing" => {
+            tap(g.select()?, BAR_STOP)
+            g.need_gone(.Bar, "")?
+            Sys.sleep(3_300u32)
+            check(g.find(.Bar, "", 0u32) == 0, "it recorded anyway")?
+            check(g.files().is_empty(), "it left a file")?
+        }
+        "the countdown is not recorded" => {
+            let countdown = g.select()?
+            // A new bar takes its place when the recording starts.
+            for _ in 0u64..250u64 {
+                if g.find(.Bar, "", 1_000u32) != countdown { break }
+                Sys.sleep(20u32)
+            }
+            let bar = g.need(.Bar)?
+            check(bar != countdown, "the countdown did not end")?
+            Sys.sleep(700u32)
+            tap(bar, BAR_STOP)
+            let (_, _, ms) = g.length(g.need_saved(1u64)?[0u64])?
+            check(ms > 400u64 && ms < 2_000u64, "lasts $ms ms")?
+        }
+        "discarding leaves no file" => {
+            let _ = g.select()?
+            Sys.sleep(500u32)
+            let _ = g.menu("Discard")?
+            g.need_gone(.Bar, "")?
+            Sys.sleep(400u32)
+            check(g.files().is_empty(), "it left a file")?
+        }
+        "a replay is saved" => {
+            let selector = g.open_selector()?
+            press(selector, KEY_R)
+            drag_area(selector)
+            let bar = g.need(.Bar)?
+            Sys.sleep(2_000u32)
+            tap(bar, BAR_STOP)
+            let _ = g.need_saved(1u64)?
+        }
+        "the favorite and the last region come back" => {
+            let selector = g.open_selector()?
+            press(selector, KEY_E)
+            drag_area(selector)
+            press(selector, KEY_F)
+            press(selector, KEY_ENTER)
+            let area = frame_of(g.need(.Frame)?)
+            Sys.sleep(300u32)
+            let _ = g.menu("Discard")?
+            g.need_gone(.Bar, "")?
+            let _ = g.menu("400 × 240")?
+            press(g.need(.Selector)?, KEY_ENTER)
+            check(frame_of(g.need(.Frame)?) == area, "the favorite is elsewhere")?
+            Sys.sleep(800u32)
+            g.click_tray()
+            let _ = g.need_window("Grif")?
+            let _ = g.menu("last region")?
+            check(frame_of(g.need(.Frame)?) == area, "the last region is elsewhere")?
+        }
+        "quits while recording" => {
+            let _ = g.select()?
+            Sys.sleep(500u32)
+            g.quit()?
+        }
+        "edits, optimizes, renames and recycles" => g.edit_and_recycle()?,
+        "records again and closes" => {
+            tap(g.record(1_200u32)?, RESULT_AGAIN)
+            let _ = g.need(.Bar)?
+            check(g.find(.Ordinary, "Grif", 0u32) == 0, "the result stayed open")?
+            Sys.sleep(1_000u32)
+            g.click_tray()
+            tap(g.need_window("Grif")?, RESULT_CLOSE)
+            g.need_gone(.Ordinary, "Grif")?
+            let _ = g.need_saved(2u64)?
+        }
+        "a folder that cannot be used is reported" => {
+            // A file where the folder was.
+            std.sys.Fs.remove_tree(g.gifs) catch { _ => fail Failed { why: "could not remove the folder" } }
+            write_text(g.gifs, "x")?
+            drag_area(g.open_selector()?)
+            if g.find(.Bar, "", 2_000u32) != 0 {
+                Sys.sleep(1_000u32)
+                g.click_tray()
+            }
+            let _ = g.need_window("Grif — Attention")?
+            g.quit()?
+        }
+        "settings work while recording" => {
+            let settings = g.need_window("Grif — Settings")?
+            let _ = g.need_window("Grif — About")?
+            let _ = g.select()?
+            tap(settings, SETTINGS_20_FPS)
+            g.need_setting("\"fps\":20")?
+            g.click_tray()
+            let _ = g.need_window("Grif")?
+        }
+        "windows open in front" => {
+            let settings = g.need_window("Grif — Settings")?
+            check(is_uncovered(settings, SETTINGS_SHORTCUT), "another window covers Settings")?
+        }
+        "a broken settings file is kept" => {
+            write_text(g.config, "{ broken")?
+            press(g.open_selector()?, KEY_ESC)
+            g.need_gone(.Selector, "")?
+            check(read_text(g.config) == "{ broken", "it was replaced")?
+        }
+        "the tray icon survives a restart of Explorer" => {
+            Sys.taskbar_created(g.shell)
+            Sys.sleep(400u32)
+            check(g.menu("")?.len() > 3u64, "the menu is short")?
+        }
+        "a screen reader can record" => {
+            let selector = g.open_selector()?
+            press(selector, KEY_E)
+            drag_area(selector)
+            Sys.sleep(300u32)
+            let _ = read_window(selector, "Mask")?
+            Sys.sleep(300u32)
+            check(read_window(selector, "Record")?.contains("Mask on"), "the mask is not on")?
+            let bar = g.need(.Bar)?
+            Sys.sleep(500u32)
+            let _ = read_window(bar, "Pause")?
+            Sys.sleep(300u32)
+            check(read_window(bar, "Stop")?.contains("Resume recording"), "it is not paused")?
+            check(read_window(g.need_window("Grif")?, "")?.contains("Copy"), "the result has no Copy")?
+        }
+        "a new shortcut works at once" => g.new_shortcut()?,
+        "esc discards a recording" => {
+            let _ = g.select()?
+            Sys.sleep(700u32)
+            type_keys([KEY_ESC])
+            g.need_gone(.Bar, "")?
+            Sys.sleep(400u32)
+            check(g.files().is_empty(), "it left a file")?
+        }
+        "the GIF can be dragged into another program" => g.drag_out()?,
+        other => fail Failed { why: "no test called $other" },
+    }
+}
+
+fn Grif.edit_and_recycle(g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
+    let result = g.record(1_500u32)?
+    let first = g.need_saved(1u64)?[0u64].clone()
+    tap(result, RESULT_EDIT)
+    tap(result, EDIT_TWICE_AS_FAST)
+    tap(result, EDIT_SAVE)
+    let two = g.need_saved(2u64)?
+    let edited = if two[0u64] == first { two[1u64].clone() } else { two[0u64].clone() }
+    let ((_, _, before), (_, _, after)) = (g.length(first)?, g.length(edited)?)
+    check(after < before, "the faster copy lasts $after ms, the first $before")?
+    Sys.sleep(800u32)
+
+    tap(result, RESULT_OPTIMIZE)
+    tap(result, OPTIMIZE_SAVE)
+    let _ = g.need_saved(3u64)?
+    Sys.sleep(800u32)
+
+    tap(result, RESULT_FILE)
+    tap(result, FILE_RENAME)
+    write(result, "zz")
+    tap(result, FILE_SAVE_NAME)
+    Sys.sleep(500u32)
+    check(std.text.join(g.need_saved(3u64)?, " ").contains("zz"), "it was not renamed")?
+
+    tap(result, RESULT_FILE)
+    tap(result, FILE_DELETE)
+    tap(result, FILE_RECYCLE)
+    let _ = g.need_saved(2u64)?
+    g.need_gone(.Ordinary, "Grif")?
+    let items = g.menu("")?
+    check(std.text.join(items, " ").contains(first), "the menu forgot the first recording")?
+}
+
+// The actual mouse and keyboard
+
+const KEY_CTRL: u64 = 0x11u64
+const KEY_SHIFT: u64 = 0x10u64
+const KEY_ALT: u64 = 0x12u64
+const KEY_F22: u64 = 0x85u64
+
+fn type_keys(keys: [u64]) needs { Sys } {
+    for key in keys {
+        Sys.key(key.to_u32(), 1u32)
+        Sys.sleep(40u32)
+    }
+    for i in 0u64..keys.len() {
+        Sys.key(keys[keys.len() - 1u64 - i].to_u32(), 0u32)
+        Sys.sleep(40u32)
+    }
+}
+
+/// Clicks inside one of Grif's windows, and nowhere else.
+fn click(window: i64, at: At) needs { Sys } fails { Failed } {
+    check(is_uncovered(window, at), "another window covers Grif")?
+    let place = on_screen(window, at)
+    Sys.move_to(place.x, place.y)
+    Sys.sleep(50u32)
+    Sys.button(1u32)
+    Sys.sleep(80u32)
+    Sys.button(0u32)
+    Sys.sleep(300u32)
+}
+
+fn Grif.new_shortcut(g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
+    // Nothing is recorded here, and the backdrop would cover Settings.
+    Sys.own_window(0u32, 0u32)
+    let settings = g.need_window("Grif — Settings")?
+    click(settings, SETTINGS_SHORTCUT)?
+    check(Sys.foreground() == settings, "Settings does not have the keyboard")?
+    type_keys([KEY_CTRL, KEY_ALT, KEY_SHIFT, KEY_F22])
+    g.need_setting("f22\"")?
+    Sys.sleep(300u32)
+    type_keys([KEY_CTRL, KEY_ALT, KEY_SHIFT, KEY_F22])
+    press(g.need(.Selector)?, KEY_ESC)
+    g.need_gone(.Selector, "")?
+    // Esc leaves the shortcut as it was and the window open.
+    click(settings, SETTINGS_SHORTCUT)?
+    type_keys([KEY_ESC])
+    Sys.sleep(300u32)
+    g.need_setting("f22\"")?
+    check(g.find(.Ordinary, "Grif — Settings", 0u32) == settings, "Esc closed Settings")?
+}
+
+fn dropped() -> (u32, str) needs { Sys } {
+    let out: Vec<u8> = Vec.filled(4_096u64, 0u8)
+    let n = 0u64
+    let count = Sys.dropped(mut out, mut n)
+    (count, std.text.from_utf8_slice(out.view_of()[0u64..n]) catch { _ => "" })
+}
+
+/// Drags the preview onto the other window, with Esc before letting go when `cancel`.
+fn drag_preview(window: i64, cancel: bool) needs { Sys } fails { Failed } {
+    check(is_uncovered(window, RESULT_PREVIEW), "another window covers the preview")?
+    let start = on_screen(window, RESULT_PREVIEW)
+    Sys.move_to(start.x, start.y)
+    Sys.sleep(50u32)
+    Sys.button(1u32)
+    Sys.sleep(80u32)
+    for step in 1i32..13i32 {
+        Sys.move_to(start.x + (500 - start.x) * step / 12, start.y + (350 - start.y) * step / 12)
+        Sys.sleep(50u32)
+    }
+    Sys.sleep(300u32)
+    if cancel { type_keys([KEY_ESC]) }
+    Sys.button(0u32)
+    Sys.sleep(800u32)
+}
+
+fn Grif.drag_out(g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
+    let result = g.record(1_200u32)?
+    let name = g.need_saved(1u64)?[0u64].clone()
+    Sys.own_window(1u32, 1u32)
+    defer Sys.own_window(1u32, 0u32)
+    let before = dropped().0
+    drag_preview(result, false)?
+    let (count, path) = dropped()
+    check(count == before + 1u32 && path.ends_with(name), "dropped ${count - before} files, last $path")?
+    drag_preview(result, true)?
+    check(dropped().0 == before + 1u32, "a cancelled drag dropped the file")?
+    drag_preview(result, false)?
+    check(dropped().0 == before + 2u32, "the second drag did not work")?
+}

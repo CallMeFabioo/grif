@@ -23,4 +23,5 @@ Package {
             libs: ["libvcruntime", "user32", "shcore", "d3d11", "dxgi", "dxguid", "runtimeobject", "ole32", "winhttp", "shell32", "advapi32", "gdi32", "dwmapi", "imm32", "oleacc", "oleaut32", "comctl32", "uuid"]
         }
     }
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

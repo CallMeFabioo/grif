@@ -1,0 +1,134 @@
+/// Whole recordings made of random frames, written as real files.
+///
+/// Each trial makes a few recordings in one folder: changing and repeated content, bursts, long still
+/// stretches, small queues, no frames at all, and names that are already taken. The files are decoded
+/// to check how long they last and what they show.
+namespace grif
+
+/// One second, so every recording of a trial wants the same name.
+const SAME_SECOND: Stamp = Stamp { year: 2026u16, month: 12u8, day: 11u8, hour: 10u8, minute: 20u8, second: 30u8 }
+/// Far enough apart to survive the palette.
+const SHADES: [u8; 4] = [0u8, 80u8, 160u8, 250u8]
+
+fn shade_of(red: u8) -> u64 {
+    for i in 0u64..4u64 {
+        let (a, b) = (std.num.max<u8>(red, SHADES[i]), std.num.min<u8>(red, SHADES[i]))
+        if a - b < 30u8 { return i }
+    }
+    99u64
+}
+
+/// One recording: what is wrong with it, or "".
+fn random_recording(mut t: std.Tape, dir: str, unique: u64) -> str needs { std.sys.Fs, std.tasks.Tasks, WinSys } fails { std.sys.IoError, image.Error } {
+    let cfg = PipelineConfig.new(16u32, 8u32, [5u32, 15u32, 30u32, 50u32][t.pick(4u64)])
+    cfg.queue_max_frames = 1u64 + t.pick(3u64)
+    let frames: Vec<(RgbaFrame, u64)> = []
+    let pushed: Vec<u64> = []
+    let now = 0u64
+    for _ in 0u64..t.pick(14u64) {
+        let shade = t.pick(4u64)
+        now += [0u64, 3_000u64, 20_000u64, 70_000u64, 1_234_567u64, 400_000_000u64][t.pick(6u64)]
+        // The longest recording is ten minutes.
+        now = std.num.min<u64>(now, 598_000_000u64)
+        frames.push((pipe_frame(SHADES[shade]), now))
+        if pushed.is_empty() || pushed[pushed.len() - 1u64] != shade { pushed.push(shade) }
+    }
+    let last_cs = (now + 5_000u64) / 10_000u64
+    now += [0u64, 8_000u64, 50_000u64, 2_000_000u64][t.pick(4u64)]
+    let stop_cs = (now + 5_000u64) / 10_000u64
+    let before = std.sys.Fs.list(dir)?.len()
+
+    let made: Result<Finished, RecordError> = try { .Ok(record_frames(dir, unique, cfg, frames.view_of(), now, SAME_SECOND)?) } catch { e => .Err(e) }
+    let after = std.sys.Fs.list(dir)?.len()
+    let done = match made {
+        .Ok(done) => done,
+        .Err(_) => {
+            if !pushed.is_empty() { return "failed" }
+            return if after == before { "" } else { "a failed recording left a file" }
+        }
+    }
+    if pushed.is_empty() { return "published without frames" }
+    if after != before + 1u64 { return "extra files" }
+
+    let shown = pipe_decode(done.path)?
+    let total = 0u64
+    let at = 0u64
+    for (delay, red) in shown {
+        total += delay.to_u64()
+        if delay < 2u32 { return "a frame is too short" }
+        // Frames may be merged, never reordered or invented.
+        while at < pushed.len() && pushed[at] != shade_of(red) { at += 1u64 }
+        if at == pushed.len() { return "wrong content or order" }
+    }
+    if at != pushed.len() - 1u64 && pushed[at] != pushed[pushed.len() - 1u64] { return "the last frame is missing" }
+    if total != done.stats.total_cs || shown.len() != done.stats.frames { return "wrong statistics" }
+    // The last frame needs two hundredths of a second to show.
+    if total < stop_cs || total > stop_cs + 2u64 { return "lasts $total, not $stop_cs" }
+    if stop_cs >= last_cs + 2u64 && total != stop_cs { return "lasts $total, not exactly $stop_cs" }
+    ""
+}
+
+test "random recordings keep their time, order and files" {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+        verify.property(seed: 11, trials: 300) { mut t =>
+            let wrong = try {
+                let d = std.r#test.TempDir.with_prefix("grif-any")?
+                defer d.close_quiet()
+                let base = SAME_SECOND.base_name()
+                // The user's own files have some of the names.
+                let taken: Vec<str> = []
+                for name in ["$base.gif", "$base-2.gif", "$base-4.gif"] {
+                    if t.bool() {
+                        std.sys.write_text(host_join(d.path(), name), "mine")?
+                        taken.push(name.clone())
+                    }
+                }
+                let wrong = ""
+                for n in 0u64..(1u64 + t.pick(3u64)) {
+                    if wrong.len() == 0u64 { wrong = random_recording(mut t, d.path(), n + 1u64)? }
+                }
+                for name in taken {
+                    if std.sys.Fs.read_text(host_join(d.path(), name))? != "mine" { wrong = "a user's file was changed" }
+                }
+                wrong
+            } catch {
+                std.sys.IoError { .. } | std.Malformed { .. } => "a file could not be read or written"
+                e => "$e"
+            }
+            t.show("wrong", wrong)
+            wrong.len() == 0u64
+        }
+    }
+}
+
+test "a file that cannot be written fails the recording" {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-read-only")?
+        defer d.close_quiet()
+        let path = host_join(d.path(), "x")
+        std.sys.write_text(path, "")?
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        let queue = std.sync.Channel.new<Timed<RgbaFrame>>(2u64)
+        let written = std.sync.Atomic.new<u64>(0u64)
+        let _ = queue.try_send(Timed { frame: pipe_frame(9u8), delay_cs: 5u16, start_cs: 0u64 })
+        queue.close()
+        let encoded = try { Result<EncodeStats, RecordError>.Ok(encode_queue(queue, fd, 16u32, 8u32, 1u64, written)?) } catch { e => Result<EncodeStats, RecordError>.Err(e) }
+        queue.release()
+        std.sys.Fs.close(move fd)?
+        assert encoded == Result<EncodeStats, RecordError>.Err(RecordError.Write)
+    }
+}
+
+test "a folder that cannot be made fails the recording" {
+    provide { std.sys.Host, std.tasks.PoolTasks, WinSys } {
+        let d = std.r#test.TempDir.with_prefix("grif-no-folder")?
+        defer d.close_quiet()
+        std.sys.write_text(host_join(d.path(), "file"), "")?
+        let dir = host_join(host_join(d.path(), "file"), "gifs")
+        let failed = try {
+            let _ = record_frames(dir, 1u64, PipelineConfig.new(16u32, 8u32, 15u32), [(pipe_frame(1u8), 0u64)], 500_000u64, SAME_SECOND)?
+            false
+        } catch { e => e == RecordError.Create }
+        assert failed
+    }
+}

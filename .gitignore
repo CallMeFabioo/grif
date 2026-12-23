@@ -1,6 +1,6 @@
 /target
 /dist/
-/.blood/
+.blood/
 *.gif
 !/docs/**/*.gif
 /proof/
@@ -8,3 +8,4 @@
 # Failures saved by tear-pbt (local replay database)
 /.tear-failures/
 /*.exe
+/tests/desktop/*.exe

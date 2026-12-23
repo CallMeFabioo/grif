@@ -320,5 +320,13 @@ jobs:
       - name: Build the installer
         run: ./scripts/package-windows.ps1
 
-      - name: Start the program and open a window
-        run: ./scripts/smoke-test.ps1 -Exe dist/build/grif.exe
+      # Those that need a larger screen or the mouse and keyboard are skipped here.
+      - name: Run the desktop tests
+        working-directory: tests/desktop
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          blood pkg fetch
+          blood check
+          blood build desktop.main -o desktop-tests.exe
+          ./desktop-tests.exe ../../dist/build/grif.exe

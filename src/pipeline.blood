@@ -388,6 +388,10 @@ pub fn record_frames(
         temp.abandon()
         fail RecordError.Write
     }
+    if stats.frames == 0u64 {
+        temp.abandon()
+        fail RecordError.NoFrames
+    }
     let path = temp.publish(stamp) catch { std.sys.IoError { .. } => fail RecordError.Publish }
     Finished { path, stats, coalesced }
 }
