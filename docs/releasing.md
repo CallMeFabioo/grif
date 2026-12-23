@@ -8,16 +8,14 @@ Use PowerShell in a clean checkout on Windows. Follow [Contributing](../CONTRIBU
 the build tools. Packaging also needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 Publishing uses the GitHub CLI (`gh`) with access to the project. Stop if a command fails.
 
-The packaging script builds the Blood version and needs `blood` on `PATH`. CI and the end-to-end suite
-still test the Rust version. Until they have a Blood counterpart, run `blood check` and `blood test`, and
-try the packaged app by hand. See the [migration notes](blood-migration.md).
+The packaging script needs `blood` on `PATH`.
 
 ## Prepare the candidate
 
 Write the user-facing changes under `[Unreleased]` in [CHANGELOG.md](../CHANGELOG.md).
 Review the diff and commit those notes. Choose `patch`, `minor`, `major` or an explicit
 `MAJOR.MINOR.PATCH` version. The [bump script](../scripts/bump-version.ps1) updates the manifest,
-lockfile and changelog. Leave the tag until the candidate passes validation.
+the version the app shows and the changelog. Leave the tag until the candidate passes validation.
 
 ```powershell
 .\scripts\bump-version.ps1 patch -DryRun
@@ -28,22 +26,21 @@ git push origin main
 
 ## Validate the exact commit
 
-Check the [Windows workflow](../.github/workflows/ci.yml) on the candidate commit. It runs formatting,
-Cargo checks, Clippy, tests, both Tear models (2,000 runs each) and a release build.
-The native desktop test runs locally. **It takes over the mouse and keyboard.** Quit other copies
-of Grif and follow the [native test instructions](testing.md#native-windows-end-to-end-test).
+Check the [Windows workflow](../.github/workflows/ci.yml) on the candidate commit. It runs the
+[required checks](testing.md#required-checks), builds the installer and starts the program.
+The rest of the [desktop tests](testing.md#desktop-tests) run locally, against the packaged program.
+**They take over the mouse and keyboard.**
 
 ```powershell
-cargo build --locked --release
-cargo build --locked --examples
-target\debug\examples\e2e.exe --release
-Get-Content proof\e2e\REPORT.md
+.\scripts\package-windows.ps1
+Push-Location tests\desktop
+blood build desktop.main -o desktop-tests.exe
+.\desktop-tests.exe ..\..\dist\build\grif.exe --input
+Pop-Location
 ```
 
-Require passing CI and a fresh release report with `Result: 0 failure(s).` before tagging,
-packaging or publishing. A missing secondary display may be skipped unless the changes touch
-monitor selection, DPI, overlay placement or native capture. Those changes need a passing
-secondary-display run. A `--primary-only` report is diagnostic. Keep local proof files private.
+Require passing CI and `0 failed, 0 skipped` before tagging or publishing. Changes to monitor selection,
+DPI, overlay placement or native capture also need a run by hand on a second monitor.
 
 ## Stage and review the signed assets
 

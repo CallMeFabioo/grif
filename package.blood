@@ -1,7 +1,4 @@
 /// Grif: selects a screen region, records, and generates a GIF.
-///
-/// Migrated from Rust to Blood incrementally. `src/*.blood` is the Blood implementation;
-/// the Rust implementation remains until the port replaces every module.
 Package {
     name: "grif"
     version: "0.6.1"

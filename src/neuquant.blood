@@ -311,7 +311,7 @@ priv fn palette_image(count: u64, holes: bool) -> Vec<u8> {
     out
 }
 
-// Expected values come from the Rust encoder (`encoder/palette.rs`, speed 10) on the same pixels.
+// Expected values come from Grif 0.6.1, the last version in Rust (`src/encoder/palette.rs`, speed 10), on the same pixels.
 test "palettes and indices match the Rust encoder byte for byte" {
     let cases = [
         (20u64, false, 0xf538_dd0f_93d6_04a2u64, 999u32),

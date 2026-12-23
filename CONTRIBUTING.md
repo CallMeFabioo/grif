@@ -1,6 +1,6 @@
 # Contributing to Grif
 
-Grif is a Windows desktop application. It has been [ported from Rust to Blood](docs/blood-migration.md), and both versions are in this repository for now. A global shortcut opens a region selector, the selected area is recorded locally, and the result is written as a GIF.
+Grif is a Windows desktop application. It is written in [Blood](https://github.com/anomalyco/blood), with its Windows calls in `native/grif_win.c`. A global shortcut opens a region selector, the selected area is recorded locally, and the result is written as a GIF.
 
 Start with the project map and the current evidence before changing code.
 
@@ -17,7 +17,7 @@ Windows 11 x64 is the validated platform. The installer accepts Windows 10 versi
 
 Grif works locally. Do not add uploads, telemetry, accounts, a remote backend, or new network calls. The authorized update check uses HTTPS for the project's GitHub release manifest, signature, and installer when enabled. Keep the update signing secret outside the repository.
 
-Keep Rune and its related crates on the same pinned Git revision. Review licenses before adding dependencies. `gifski` is AGPL-licensed and is not the default encoder.
+Review licenses before adding dependencies. `gifski` is AGPL-licensed and is not the default encoder.
 
 ## Before changing code
 
@@ -31,37 +31,32 @@ Keep Rune and its related crates on the same pinned Git revision. Review license
 
 ## Local setup
 
-Install [Rust through rustup](https://rustup.rs/) and Visual Studio Build Tools with Desktop development with C++ and a Windows SDK. The repository pins Rust in `rust-toolchain.toml`.
+Install LLVM and the Visual Studio Build Tools with Desktop development with C++, then follow Blood's
+[Windows guide](https://github.com/anomalyco/blood/blob/HEAD/docs/windows-bootstrap.md). Blood has no
+ready-made Windows download yet, so the guide builds it from source. Grif is developed with Blood 0.0.19;
+[CI](.github/workflows/ci.yml) names the exact commit.
 
 Use PowerShell to build and launch a checkout. Quit any running copy of Grif first.
 
 ```powershell
 git clone https://github.com/CallMeFabioo/grif.git
 cd grif
-cargo run --locked --release
-```
-
-The release executable is `target\release\grif.exe`. A source build does not update itself. The statically linked C runtime means a Visual C++ Redistributable is not required.
-
-### The Blood version
-
-Install LLVM and the Visual Studio Build Tools, then follow Blood's
-[Windows guide](https://github.com/anomalyco/blood/blob/HEAD/docs/windows-bootstrap.md). Blood has no
-ready-made Windows download yet, so the guide builds it from source. Grif is developed with Blood 0.0.19.
-
-```powershell
+blood pkg fetch
 blood check
 blood test
 blood build grif.main --release -o grif-blood.exe
+.\grif-blood.exe
 ```
 
-`scripts/package-windows.ps1` packages this version and also needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+A build from a checkout does not update itself. It needs no Visual C++ Redistributable.
+
+`scripts/package-windows.ps1` builds the installer and also needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
 ## Validation and handoff
 
-Run the checks required by the change in [Testing](docs/testing.md). Report the exact commands, their results, and any blocked native validation. Static analysis and Cargo metadata do not establish graphical or capture behavior.
+Run the checks required by the change in [Testing](docs/testing.md). Report the exact commands, their results, and any blocked native validation. A passing `blood check` does not establish graphical or capture behavior.
 
-Changes to monitor selection, DPI, overlay placement or native capture need a successful secondary-display run in addition to the main native suite. A missing secondary display is recorded as a skip. Releases require the release-build E2E report with zero failures and passing CI.
+Changes to monitor selection, DPI, overlay placement or native capture also need a run by hand on a second monitor. Releases require passing CI and the desktop tests, with `--input`, against the packaged program.
 
 ## Pull requests
 

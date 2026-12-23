@@ -30,7 +30,7 @@ impl std.Default for AfterSave {
 /// Persisted user settings. Missing JSON keys take the declared defaults below.
 @derive(Eq, std.Show, std.Json)
 pub struct Settings {
-    /// Global shortcut in Rune format, for example `ctrl+alt+g`.
+    /// Global shortcut, for example `ctrl+alt+g`.
     pub shortcut: str = "ctrl+alt+g"
     pub fps: u32 = 15u32
     pub cursor: bool = true

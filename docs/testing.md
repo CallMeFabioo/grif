@@ -1,180 +1,97 @@
 # Testing Grif
 
 Use PowerShell from the repository root. Start with the [test matrix](#test-matrix).
-[CI](../.github/workflows/ci.yml) checks both versions: the Rust checks, both Tear models and a release
-build, and for Blood the commands below, the installer and a start of the built program. Only the local native suite drives a real Windows desktop.
-
-## Blood version
-
-Run these for any change in `src/*.blood`, `native/` or `package.blood`.
-
-```powershell
-blood check
-blood test
-blood lint
-.\scripts\smoke-test.ps1 -Exe grif-blood.exe
-```
-
-The last one starts a built program, waits for its Settings window and closes it.
-
-`blood lint` exits 1 because of `unwired_export` warnings and style advice. Any other warning is a
-regression, and CI fails on it. The tests
-use synthetic frames, folders of their own and windows without a screen. They do not replace a native run:
-the end-to-end suite below drives only the Rust build, so check a Blood build by hand on a real desktop.
 
 ## Required checks
 
-These are the checks used by Windows CI. They cover the Rust version.
+Run these for any change in `src`, `native/` or `package.blood`. [CI](../.github/workflows/ci.yml) runs
+them too, then builds the installer and runs the desktop tests that its small screen allows.
 
 ```powershell
-cargo fmt --all -- --check
-cargo check --locked --all-targets
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+blood pkg fetch     # once, and after package.lock changes
+blood check
+blood test
+blood lint
 ```
 
-`cargo test --locked` covers the state machine, geometry and coordinate conversion, timeline duration, queue limits, output files, GIF encoding and decoding, settings and headless Rune interactions, update manifests, and Tear property tests.
+`blood test` covers the state machine, geometry, timing, queue limits, output files, GIF encoding and
+decoding, settings, update manifests, and windows without a screen. It uses synthetic frames and folders of
+its own. Two files try random cases and shrink a failure to its shortest form:
 
-## Visual snapshots
+- `src/controller_tests.blood` sends clicks, keys and late or failed background answers to the controller in
+  any order, and checks that the windows and the live capture always match the session.
+- `src/pipeline_tests.blood` records random frames into real files, with small queues, long still stretches
+  and names already in use, then decodes each GIF to check its time, order and files.
 
-The snapshot example uses Rune's real renderer. Set `GRIF_SNAP` to `settings`, `files`, `demo`, `profiles`, `about`, `about-update`, `result`, `actions`, `editor`, `optimize` or `failed`.
+A failure prints a `bt1_...` replay token. Keep it when reporting the failure.
+
+`blood lint` exits 1 because of `unwired_export` warnings and style advice. Any other warning is a
+regression, and CI fails on it.
+
+## Desktop tests
+
+The package in [`tests/desktop`](../tests/desktop) starts a built `grif.exe`, uses its windows and decodes
+the GIFs it saves. It needs Windows 11 with a main screen of 1920 × 1080 or more at 100%. Grif records a
+checkered window that the tests open, never your screen, and runs with settings, a folder and a shortcut of
+its own. An installed Grif can stay open, but do not run `blood test` at the same time: both register the
+same kind of shortcut.
 
 ```powershell
-$env:GRIF_SNAP = "about"
-New-Item -ItemType Directory -Force proof/ui | Out-Null
-cargo run --locked --example snap -- --snap proof/ui/about.png
+blood build grif.main --release -o grif-blood.exe
+Push-Location tests\desktop
+blood pkg fetch
+blood build desktop.main -o desktop-tests.exe
+.\desktop-tests.exe ..\..\grif-blood.exe                 # about a minute and a half
+.\desktop-tests.exe ..\..\grif-blood.exe --input         # also the tests that use the mouse and keyboard
+.\desktop-tests.exe ..\..\grif-blood.exe -k "countdown"  # only the tests whose name has this
+Pop-Location
 ```
 
-The `proof` directory is local test output. Do not commit it or upload screenshots from a personal desktop.
+Without `--input`, clicks are posted to Grif's own windows, so you can keep the mouse. With it, each of the
+last three tests waits until nobody has used the computer for five seconds, then **takes over the mouse and
+keyboard** for a few seconds. Leave the computer alone until it ends.
 
-## GIF benchmark
+The program prints one line a test and exits 1 when one failed, 2 when it was called wrongly. A skipped test
+says why. After changing the layout of a window, update the positions at the top of `src/cases.blood`.
 
-Run `cargo run --locked --example bench_gif` for a synthetic comparison of full-frame encoding
-and changed rectangles. It measures byte size and RGB error on text with a cursor, a gradient
-with a cursor and a continuously changing gradient. It uses no desktop pixels.
+### What they do not cover
 
-## Icon verification
+Check these by hand when a change touches them, and say in the pull request what you tried:
 
-The tray and About icons use the drawing in `src/icon.rs`. The same drawing produces `assets/grif.ico`.
+- a second monitor, a negative monitor origin, and scales other than 100%;
+- click and zoom effects from real clicks;
+- a real restart of Explorer (the tests send its message), Windows 10, Narrator and NVDA.
+
+## Icon
+
+The tray and About icons use the drawing in `src/icon.blood`, and `blood test` compares it with
+`assets/grif.ico`. After changing the drawing, write the file again. Refresh the 128 px PNG in
+`docs/grif.png` from it as well.
 
 ```powershell
-$env:GRIF_WRITE_ICO = "1"
-cargo test --locked icon
-Remove-Item Env:GRIF_WRITE_ICO
+blood build grif.release.main -o release-tool.exe
+.\release-tool.exe icon assets\grif.ico
 ```
 
-Run this after changing the icon drawing. This rewrites the committed ICO and checks the embedded sizes. If the artwork changes, refresh the 128 px PNG in `docs/grif.png` from the ICO as well.
+## Pictures in the documentation
 
-## Tear model tests
-
-CI installs [Tear CLI 0.3.1](https://github.com/anomalyco/tear/releases/tag/v0.3.1) from the pinned Windows release asset [tear-0.3.1-x86_64-pc-windows-msvc.tar.gz](https://github.com/anomalyco/tear/releases/download/v0.3.1/tear-0.3.1-x86_64-pc-windows-msvc.tar.gz). It verifies this SHA-256 before adding the extracted folder to `PATH`.
-
-The following PowerShell block follows the CI pin and updates `PATH` for the current session.
-
-```powershell
-$tearVersion = "0.3.1"
-$tearArchive = "tear-0.3.1-x86_64-pc-windows-msvc.tar.gz"
-$tearSha256 = "f5ed93465fff01d8d3cae553d5777047f1b65674e38fb05ba70c96ad769217fc"
-$tearDir = Join-Path $env:TEMP "grif-tear-$tearVersion"
-$tearArchivePath = Join-Path $tearDir $tearArchive
-$tearUrl = "https://github.com/anomalyco/tear/releases/download/v$tearVersion/$tearArchive"
-
-New-Item -ItemType Directory -Force -Path $tearDir | Out-Null
-Invoke-WebRequest -Uri $tearUrl -OutFile $tearArchivePath
-$tearActual = (Get-FileHash -Algorithm SHA256 -LiteralPath $tearArchivePath).Hash.ToLowerInvariant()
-if ($tearActual -ne $tearSha256) {
-    throw "Tear archive hash mismatch: expected $tearSha256, got $tearActual"
-}
-
-tar -xzf $tearArchivePath -C $tearDir --strip-components=1
-$tearExe = Join-Path $tearDir "tear.exe"
-if (-not (Test-Path -LiteralPath $tearExe -PathType Leaf)) {
-    throw "The verified Tear archive did not contain $tearExe"
-}
-$env:Path = "$tearDir;$env:Path"
-tear --version
-```
-
-Build the real model hosts and run both models with the same 2,000-run count used by CI.
-
-```powershell
-cargo build --locked --example tear_controller --example tear_pipeline
-tear test --host target\debug\examples\tear_controller.exe --runs 2000
-tear test --host target\debug\examples\tear_pipeline.exe --runs 2000
-```
-
-`tear_controller` holds captures, finalization, and duration-limit responses pending while it drives the real `Controller`. Its invariants cover session ownership, late events, capture lifetime, and selector, indicator, and result consistency.
-
-`tear_pipeline` drives the real `Pipeline` with synthetic frames and controlled encoder progress. It covers changing and repeated content, long static stretches, full bounded queues, Stop, cancel, write failures, deleted folders, and names already in use. Each generated GIF is decoded to check duration through Stop, frame order, publication rules, cleanup, and byte and frame limits.
-
-The in-process Tear properties add coverage for negative monitor origins, scales from 100% through 200%, reversed drags, selector reuse across sessions, indicator placement, and signed update manifests.
-
-When Tear reports a `tpbt1_...` replay token, replay it against the same host.
-
-```powershell
-$tearReplayToken = "tpbt1_paste-the-token-here"
-tear test --host target\debug\examples\tear_pipeline.exe --replay $tearReplayToken
-```
-
-Tear failures and replay data live under `.tear-failures`, which is ignored by Git. Keep the token, seed, run count, and host when reporting a failure. `PBT_SEED`, `PBT_MAX_RUNS`, and `PBT_REPLAY` can control property-test runs.
-
-## Native Windows end-to-end test
-
-The E2E example drives the application with `SendInput` over a fixture window with known colors. It decodes each GIF and checks dimensions, color segments, duration, static pauses, control exclusion, click-through behavior, temporary-file cleanup, unique names, repeated sessions, memory growth, and the Settings flow. It also checks native window selection, countdown cancellation, favorite geometry, masks through zoom, pause and resume, repeating a masked region, saving a 2× edited copy, and an explicit ten-second replay save.
-
-**This test takes over the mouse and keyboard for about two minutes.** Quit other Grif instances
-from the tray before starting and leave the desktop idle during the test. If another copy is
-running, the harness exits with code 2 before sending input. Exit code 1 means a test failed.
-
-To exercise the debug build, run the following commands.
-
-```powershell
-cargo build --locked
-cargo build --locked --examples
-target\debug\examples\e2e.exe
-```
-
-For release validation, switch the application under test to the release build.
-
-```powershell
-cargo build --locked --release
-cargo build --locked --examples
-target\debug\examples\e2e.exe --release
-```
-
-A connected display that fails a check fails the suite. The main suite runs on the primary display and repeats the Stop and capture-exclusion case on each connected display. A missing secondary display is recorded as a skip. Use the following diagnostic when other displays cannot be used.
-
-```powershell
-target\debug\examples\e2e.exe --primary-only
-target\debug\examples\e2e.exe --release --primary-only
-```
-
-The normal run writes `proof/e2e/REPORT.md`. The diagnostic run writes `proof/e2e-primary/` and leaves the normal report untouched. A successful release run ends with `**Result: 0 failure(s).**` and includes `Build under test: **release**`.
-
-### What the two GIFs show
-
-[`demo.gif`](demo.gif) is the 480 × 320 output of Grif recording the [color fixture](../examples/fixture.rs)
-in a native test. The 5.77-second GIF preserves the final pause and excludes the selector and recording controls.
+[`demo.gif`](demo.gif) is the 480 × 320 output of Grif recording a window of known colors in a native
+test. The 5.77-second GIF preserves the final pause and excludes the selector and recording controls.
 
 ![Native recording of the color fixture](demo.gif)
 
-The [README walkthrough](walkthrough.gif) is an illustration. It combines a fictional checklist
-with Rune renders of Grif's selector, recording indicator and result window. Grif's pipeline
-encoded the four-second checklist animation inside the preview. The surrounding illustration
-shows controls that Grif excludes from recordings.
+The [README walkthrough](walkthrough.gif) is an illustration. It combines a fictional checklist with
+drawings of Grif's selector, recording indicator and result window. The surrounding illustration shows
+controls that Grif excludes from recordings. Both were made with the Rust version.
 
 ## Test matrix
 
 | Change area | Required evidence |
 | --- | --- |
-| Session flow in `src/session.rs` or `src/controller.rs`, with no `Backend` trait change | `cargo test --locked` and the 2,000-run `tear_controller` model |
-| Capture or GIF path in `src/capture.rs`, `src/pipeline.rs`, `src/timeline.rs`, `src/encoder.rs`, or `src/output.rs` | `cargo test --locked`, the 2,000-run `tear_pipeline` model except for a capture-only change, and the native E2E |
-| Windows or input behavior in `src/ui/*`, `src/platform.rs`, the shortcut, the tray, or the `Shell` in `src/app.rs` | `cargo test --locked` and the native E2E. Add `tear_controller` when the `Backend` trait changes |
-| Rune, `windows-capture`, or another dependency used by these layers | `cargo test --locked`, both Tear models, and the native E2E |
-| Icon drawing or `assets/grif.ico` | The icon command above and the relevant checks above |
-| Documentation, packaging scripts, or in-process tests only | The relevant checks. Native E2E and Tear hosts are optional unless the change affects their behavior |
-| A release | Passing CI, both Tear models, and the native E2E against the release binary. Require a successful secondary-display run for monitor, DPI, overlay, or native-capture changes |
-
-## Release gate
-
-Before tagging, packaging, or publishing, all required checks for the change must pass. The release E2E must produce `proof/e2e/REPORT.md` from the release binary with `Result: 0 failure(s).` CI must also pass its formatting, locked check, Clippy, test, two 2,000-run Tear models, and release-build jobs. See [Releasing](releasing.md) for the packaging and publication workflow.
+| Session flow in `session` or `controller` | The required checks |
+| Capture or GIF path in `capture`, `pipeline`, `timeline`, `encoder`, `gif_writer`, `replay` or `output` | The required checks and the desktop tests |
+| Windows, input, tray or shortcut, in `app`, `tray`, `selector`, `indicator`, `ui_*`, `*_view` or `native/` | The required checks and the desktop tests with `--input` |
+| Monitor selection, DPI or overlay placement | The same, and a run by hand on a second monitor |
+| Another version of Blood or of a package | The required checks and the desktop tests with `--input` |
+| Documentation or packaging scripts | The relevant checks |
+| A release | Passing CI and the desktop tests with `--input` against the packaged `dist\build\grif.exe` |

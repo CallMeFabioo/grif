@@ -1,14 +1,15 @@
 # Blood migration
 
-Grif has been ported from Rust to [Blood](https://github.com/anomalyco/blood) on the branch
-`t3/migrate-to-blood`. The Blood app does everything the Rust one does. The Rust sources are still
-in the repository, and the published 0.6.1 was built from them.
+Grif was written in Rust until 0.6.1 and is now written in [Blood](https://github.com/anomalyco/blood). This
+page records what changed and what the port taught. The Rust sources are at the tag
+[`v0.6.1`](https://github.com/CallMeFabioo/grif/tree/v0.6.1).
 
 ## Layout
 
 - `package.blood` at the repository root defines the Blood package `grif` with `src: "src"`.
-- Blood sources live beside the Rust sources as `src/*.blood` (namespace `grif`).
+- The sources are in `src` (namespace `grif`).
 - `native/grif_win.c` holds only COM, WinRT and Win32 calls. Policy, layout and drawing are in Blood.
+- `tests/desktop` is a package of its own that drives a built `grif.exe`. See [Testing](testing.md).
 - `.blood/` is the local Blood store and is ignored by Git.
 
 | Area | Blood sources |
@@ -24,8 +25,6 @@ in the repository, and the published 0.6.1 was built from them.
 
 ## What is left
 
-- **Deleting the Rust sources.** This waits for the maintainer's decision. It also means replacing the
-  Rust end-to-end test, the Tear models and the snapshot example, which have no Blood version yet.
 - **Blood in continuous integration.** Blood has no Windows download (checked up to v0.0.20), so CI builds
   the compiler from a pinned commit and caches it. Use the official download once there is one.
 - **Not tried yet with the Blood app:** a second monitor, scales other than 100%, a real Explorer restart, Windows 10, and Narrator or NVDA
@@ -78,24 +77,13 @@ blood build grif.main --release -o grif-blood.exe
 ```
 
 Use `--release`: at 1920×1080 a frame with zoom takes about 14 ms, against 56 ms in a development build.
-The app uses the same settings as the Rust one. Quit that one first, or point `GRIF_CONFIG` to another
+The app uses the same settings as an installed Grif. Quit that one first, or point `GRIF_CONFIG` to another
 `config.json` with a different shortcut.
-
-## Verify
-
-```powershell
-blood check
-blood test
-blood lint
-```
-
-`blood lint` exits 1 because of `unwired_export` advice. Any other warning is a regression. The Rust
-suite remains `cargo test --locked`.
 
 ## Package
 
 `scripts/package-windows.ps1` builds the installer from the Blood sources; [Releasing](releasing.md) has
-the whole procedure. The release tool replaces the Rust examples `release_sign` and `update_check`:
+the whole procedure. It uses the release tool:
 
 ```powershell
 blood build grif.release.main -o release-tool.exe

@@ -1,7 +1,7 @@
 /// Session controller: runs events through the `Session` state machine and executes the
 /// effects through a `Backend`, keeping the active recording keyed by its `SessionId`.
 ///
-/// Independent of Rune and Windows: the app's backend opens windows and starts real captures,
+/// Independent of the windows and of Windows: the app's backend opens windows and starts real captures,
 /// tests use a fake one. The backend's asynchronous work (capture start, finalization, the
 /// duration limit) comes back later as calls to `Controller.capture_ready` and
 /// `Controller.dispatch`, in any order.

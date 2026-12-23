@@ -15,7 +15,7 @@ releases and [technical findings](FINDINGS.md#14-decision-status) for evidence a
 | Editing | Trim, retime, repeat, shorten holds, freeze the last frame, export PNGs and fit a GIF to a size limit. |
 | Settings | Save recording and demo profiles, choose a clipboard policy and configure system integration. |
 | Distribution | Per-user x64 setup, About window and public GitHub Releases with Ed25519-signed update manifests. |
-| Validation | Windows CI runs Rust checks, Tear models and a release build. The local native suite exercises the desktop from shortcut to decoded GIF. |
+| Validation | Windows CI runs the checks, builds the installer and starts the program. The desktop tests exercise Grif from shortcut to decoded GIF. |
 
 ## Validation still needed
 

@@ -6,12 +6,9 @@
   Reads the version from package.blood and updates it to the next patch, minor, major, or an
   explicit MAJOR.MINOR.PATCH version, there and in src\version.blood, which the app shows. Moves
   the [Unreleased] section in CHANGELOG.md under the new version heading with today's date.
-  While the Rust sources remain, Cargo.toml and Cargo.lock follow.
 
-  The end-to-end test on real Windows is the release gate (docs/testing.md, "Test matrix").
-  run `target\debug\examples\e2e.exe --release` before tagging or packaging. This script does not
-  run it, since it takes over the mouse and keyboard, but it warns when proof\e2e\REPORT.md is
-  missing, failed, or came from a debug build.
+  The desktop tests are the release gate (docs/testing.md, "Test matrix"). This script does not run
+  them, since they take over the mouse and keyboard.
 
 .PARAMETER Target
   One of: patch, minor, major, or an explicit strict SemVer version (e.g. 0.2.0).
@@ -50,8 +47,6 @@ $versionFiles = [ordered]@{
     'package.blood'     = '(?m)(^\s*version:\s*")([^"]+)(")'
     'src\version.blood' = '(GRIF_VERSION: str = ")([^"]+)(")'
 }
-$hasRust = Test-Path (Join-Path $root 'Cargo.toml')
-if ($hasRust) { $versionFiles['Cargo.toml'] = '(?ms)(\[package\][^\[]*?version\s*=\s*")([^"]+)(")' }
 $changelog = Join-Path $root 'CHANGELOG.md'
 
 function Parse-StrictSemVer([string]$v) {
@@ -99,21 +94,7 @@ if (-not $Force -and (Compare-SemVer $nextParts $curParts) -le 0) {
 
 $today = (Get-Date).ToString('yyyy-MM-dd')
 
-# Release gate reminder: the end-to-end report must come from the release build with no failures.
-$e2eReport = Join-Path $root 'proof\e2e\REPORT.md'
-if (-not (Test-Path $e2eReport)) {
-    Write-Warning "No end-to-end report ($e2eReport). Run target\debug\examples\e2e.exe --release before publishing."
-} else {
-    $e2eText = [IO.File]::ReadAllText($e2eReport)
-    $e2eAge = (Get-Date) - (Get-Item $e2eReport).LastWriteTime
-    if ($e2eText -notmatch 'Build under test: \*\*release\*\*') {
-        Write-Warning "The end-to-end report is not from the release build. Run target\debug\examples\e2e.exe --release before publishing."
-    } elseif ($e2eText -notmatch '\*\*Result: 0 failure\(s\)\.\*\*') {
-        Write-Warning "The last end-to-end run did not pass ($e2eReport). Fix it before publishing."
-    } else {
-        Write-Host ("End-to-end report: release build, 0 failures, written {0:N0} h ago. Make sure it tested this commit." -f $e2eAge.TotalHours)
-    }
-}
+Write-Host "Before publishing, run the desktop tests with --input against the packaged program (docs\testing.md)."
 Write-Host "Grif version: $current -> $next ($today)" -ForegroundColor Cyan
 
 if ($DryRun) {
@@ -130,17 +111,7 @@ foreach ($file in $found.Keys) {
     [IO.File]::WriteAllText((Join-Path $root $file), $text, [Text.UTF8Encoding]::new($false))
 }
 
-# 2. Sync Cargo.lock without hitting the network
-if ($hasRust) {
-    $cargoToml = Join-Path $root 'Cargo.toml'
-    & cargo metadata --format-version 1 --manifest-path $cargoToml --offline > $null
-    if ($LASTEXITCODE -ne 0) {
-        & cargo metadata --format-version 1 --manifest-path $cargoToml > $null
-        if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed while syncing Cargo.lock" }
-    }
-}
-
-# 3. Update CHANGELOG.md (promote [Unreleased] -> [X.Y.Z] - YYYY-MM-DD)
+# 2. Update CHANGELOG.md (promote [Unreleased] -> [X.Y.Z] - YYYY-MM-DD)
 if (Test-Path $changelog) {
     $clText = [IO.File]::ReadAllText($changelog)
     $nl = if ($clText.Contains("`r`n")) { "`r`n" } else { "`n" }
@@ -163,7 +134,6 @@ if ($Tag -and -not $Commit) {
 
 if ($Commit) {
     $files = @($versionFiles.Keys)
-    if ($hasRust) { $files += 'Cargo.lock' }
     if (Test-Path $changelog) { $files += 'CHANGELOG.md' }
     & git -C $root add -- @files
     if ($LASTEXITCODE -ne 0) { throw "git add failed" }

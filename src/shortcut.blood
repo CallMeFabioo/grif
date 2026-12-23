@@ -1,4 +1,4 @@
-//! Global shortcut text such as `ctrl+alt+g`, compatible with the Rust app's settings.
+//! Global shortcut text such as `ctrl+alt+g`, as the settings file keeps it.
 //!
 //! Keys are physical US positions: the native layer resolves them in the current keyboard
 //! layout when it registers the shortcut.
