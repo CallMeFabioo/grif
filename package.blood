@@ -6,4 +6,7 @@ Package {
     name: "grif"
     version: "0.6.1"
     src: "src"
+    deps: [
+        Dep { name: "semver", source: .Blood }
+    ]
 }
