@@ -7,9 +7,12 @@ pub struct FileActionError {
     pub message: str
 }
 
-const BAD_FILE_NAME: str = "Enter a valid Windows file name without a folder."
+const BAD_FILE_NAME: str = "Enter a valid file name without a folder."
 
-/// The system's text for a Win32 error, or its number when Windows has none.
+/// Where deleted files go.
+pub fn trash_name() -> str { if on_mac() { "Trash" } else { "Recycle Bin" } }
+
+/// The system's text for a Win32 error, or an errno on macOS; its number when there is none.
 pub fn win_error_text(code: u32) -> str needs { HostSys } {
     let buf = [0u8; 1024]
     let n = HostSys.error_text(code, mut buf)
@@ -20,7 +23,9 @@ pub fn win_error_text(code: u32) -> str needs { HostSys } {
 /// `COPYENGINE_E_SHARING_VIOLATION_SRC`: the Shell's "file in use", which has no system text.
 const SHELL_FILE_IN_USE: u32 = 0x8027_0027u32
 
+/// The text for a failed file call: an `HRESULT`, or a negative errno on macOS.
 priv fn hresult_text(code: i32) -> str needs { HostSys } {
+    if on_mac() { return win_error_text((0i64 - code.to_i64()).to_u32()) }
     let word = (code.to_i64() & 0xffff_ffffi64).to_u32()
     if word == SHELL_FILE_IN_USE { return "the file is open in another program" }
     win_error_text(word)
@@ -111,20 +116,20 @@ pub fn rename_gif(path: str, new_name: str) -> str needs { FileSys, HostSys, std
     target
 }
 
-/// Moves a recording to the Recycle Bin; the caller confirms first. Nothing is deleted when
+/// Moves a recording to the Recycle Bin or the Trash; the caller confirms first. Nothing is deleted when
 /// recycling is unavailable.
 pub fn recycle_gif(path: str) -> () needs { FileSys, HostSys, std.sys.Fs } fails { FileActionError } {
     check_gif(path)?
     let code = FileSys.recycle(path)
     if code < 0i32 {
-        fail FileActionError { message: "Could not move the GIF to the Recycle Bin: ${hresult_text(code)}" }
+        fail FileActionError { message: "Could not move the GIF to the ${trash_name()}: ${hresult_text(code)}" }
     }
     // The Shell also has success codes for skipped files.
     let kept = try {
         let _ = std.sys.Fs.lstat(path)?
         true
     } catch { std.sys.IoError { .. } => false }
-    if kept { fail FileActionError { message: "Could not move the GIF to the Recycle Bin." } }
+    if kept { fail FileActionError { message: "Could not move the GIF to the ${trash_name()}." } }
 }
 
 /// Puts the file on the clipboard; paste keeps working after Grif closes.
@@ -142,13 +147,13 @@ pub fn drag_gif(path: str) -> () needs { FileSys, HostSys, std.sys.Fs } fails { 
     if code < 0i32 { fail FileActionError { message: "Could not drag the GIF: ${hresult_text(code)}" } }
 }
 
-/// Opens a file with its default application or a folder in Explorer.
+/// Opens a file with its default application or a folder in Explorer or Finder.
 pub fn open_path(path: str) -> () needs { FileSys, HostSys } fails { FileActionError } {
     let code = FileSys.open(path)
     if code != 0u32 { fail FileActionError { message: "Could not open $path: ${win_error_text(code)}" } }
 }
 
-/// Opens the folder in Explorer with the file selected.
+/// Opens the folder in Explorer or Finder with the file selected.
 pub fn reveal_path(path: str) -> () needs { FileSys, HostSys } fails { FileActionError } {
     let code = FileSys.reveal(path)
     if code != 0u32 { fail FileActionError { message: "Could not show $path: ${win_error_text(code)}" } }
@@ -251,6 +256,10 @@ test "system errors have a readable text" {
     provide { Native } {
         assert win_error_text(2u32).len() > 8u64
         assert win_error_text(0x2fff_ffffu32) == "error 805306367"
-        assert hresult_text(-2144927705i32) == "the file is open in another program"
+        if on_mac() {
+            assert hresult_text(-2i32) == win_error_text(2u32)
+        } else {
+            assert hresult_text(-2144927705i32) == "the file is open in another program"
+        }
     }
 }

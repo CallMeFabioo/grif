@@ -425,7 +425,7 @@ priv fn Selector.toolbar(s: Selector) -> Vec<ToolbarLine> {
             (SelectorButton.Mask, if masking { "Mask on · M" } else { "Mask · M" }, masking),
             (SelectorButton.Favorite, if s.favorite { "★ Favorite · F" } else { "☆ Favorite · F" }, s.favorite),
         ]
-        if s.masks.len() > 0u64 { items.push((SelectorButton.Undo, if std.os.target() is .MacOs { "Undo · ⌘Z" } else { "Undo · Ctrl+Z" }, false)) }
+        if s.masks.len() > 0u64 { items.push((SelectorButton.Undo, if on_mac() { "Undo · ⌘Z" } else { "Undo · Ctrl+Z" }, false)) }
         items.push((SelectorButton.Record, if s.replay_secs is .Some(_) { "Arm · Enter" } else { "Record · Enter" }, true))
         lines.push(ToolbarLine.Buttons { items })
         if masking {

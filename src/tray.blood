@@ -63,6 +63,9 @@ pub fn shorten(text: str, max: u64) -> str {
     out
 }
 
+/// The recording shortcut as the menu and the tooltip show it. A Mac has no key called "super".
+pub fn menu_shortcut(shortcut: str) -> str { if on_mac() { pretty_shortcut(shortcut) } else { shortcut.clone() } }
+
 /// The menu while a session is active, `None` otherwise.
 priv fn session_items(shortcut: str, phase: Phase) -> Option<Vec<TrayItem>> {
     let items: Vec<TrayItem> = match phase {
@@ -185,7 +188,7 @@ pub linear struct Tray {
 /// Shows the icon. If the taskbar is not there yet, Windows adds the icon once it is.
 pub fn Tray.open(tooltip: str) -> Tray needs { ShellSys } fails { TrayError } {
     // macOS draws it 18 points wide, which is 36 pixels on a Retina display.
-    let (size, pixels) = app_icon(if std.os.target() is .MacOs { 36u32 } else { 32u32 })
+    let (size, pixels) = app_icon(if on_mac() { 36u32 } else { 32u32 })
     Tray.start(pixels, size, tooltip)?
 }
 
@@ -362,7 +365,7 @@ pub fn Tray.notify(t: Tray, title: str, text: str, error: bool) -> () needs { Sh
 }
 /// The message for a recording shortcut that could not be registered.
 pub fn shortcut_failure(shortcut: str, e: ShortcutError) -> str needs { HostSys } {
-    "could not register shortcut $shortcut (${e.message()}). Choose another in Settings (tray icon)."
+    "could not register shortcut $shortcut (${e.message()}). Choose another in Settings (${if on_mac() { "menu bar" } else { "tray" }} icon)."
 }
 
 priv fn tray_test_target() -> Target {

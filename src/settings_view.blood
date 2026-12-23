@@ -192,7 +192,7 @@ pub fn SettingsForm.key(mut f: SettingsForm, mods: u32, scan: u32, mut out: Vec<
     } else if name.len() == 0u64 {
         f.refuse("", "That key can't be part of a shortcut.")
     } else {
-        if chord.lacks_modifier() { f.refuse(text, "Add Ctrl, Alt or Super.") } else { f.try_shortcut(text, mut out) }
+        if chord.lacks_modifier() { f.refuse(text, if on_mac() { "Add Control, Option or Command." } else { "Add Ctrl, Alt or Super." }) } else { f.try_shortcut(text, mut out) }
     }
 }
 
@@ -325,8 +325,9 @@ priv fn files_tab(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
         setting_row(mut v, k, "row-output-folder", "GIF folder", f.folder_error ?? shorten(s.output_dir, 44u64)) { mut v => folder_buttons(mut v, k) }
     }
     section(mut v, k, "system", "System") { mut v =>
-        setting_row(mut v, k, "row-autostart", "Start with Windows", f.autostart_error ?? "Grif waits in the tray after you sign in") { mut v =>
-            toggle(mut v, k, "autostart", "Start with Windows", f.start_with_windows, sets(.Autostart))
+        let waits = if on_mac() { "Grif waits in the menu bar after you log in" } else { "Grif waits in the tray after you sign in" }
+        setting_row(mut v, k, "row-autostart", autostart_name(), f.autostart_error ?? waits) { mut v =>
+            toggle(mut v, k, "autostart", autostart_name(), f.start_with_windows, sets(.Autostart))
         }
         separator(mut v, k, "sep1")
         setting_row(mut v, k, "row-updates", "Check for updates", "Asks GitHub for a newer release every few hours") { mut v =>

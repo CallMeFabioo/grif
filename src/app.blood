@@ -202,7 +202,7 @@ pub fn run_app(launch: Launch) -> () needs {
     let settings = loaded.settings
     let removed = clean_orphans(settings.output_dir)
     if removed > 0u64 { HostSys.log("removed $removed temporary files from previous runs") }
-    let shell = Tray.detach(Tray.open(tray_tooltip(settings.shortcut, .None))?)
+    let shell = Tray.detach(Tray.open(tray_tooltip(menu_shortcut(settings.shortcut), .None))?)
 
     let mail = std.sync.Channel.unbounded<UiMail>()
     let inbox = std.sync.Channel.unbounded<AppMail>()
@@ -635,11 +635,11 @@ priv fn App.replay_for(a: App, id: SessionId) -> Option<u32> {
 priv fn App.refresh_tray(mut a: App, tray: Tray) needs { ShellSys, HostSys } {
     let shortcut = a.settings.shortcut.clone()
     let release: Option<Release> = match a.update { .Some(u) => .Some(u.1.clone()), .None => .None }
-    let menu = tray_menu(shortcut, release, a.last is .Some(_), a.recent.paths(), a.favorites.items, a.phase())
+    let menu = tray_menu(menu_shortcut(shortcut), release, a.last is .Some(_), a.recent.paths(), a.favorites.items, a.phase())
     if menu == a.menu { return }
     try {
         tray.set_menu(menu)?
-        tray.set_tooltip(tray_tooltip(shortcut, release))?
+        tray.set_tooltip(tray_tooltip(menu_shortcut(shortcut), release))?
         a.menu = menu.clone()
     } catch { TrayError { code } => HostSys.log("could not update the tray: ${win_error_text(code)}") }
 }

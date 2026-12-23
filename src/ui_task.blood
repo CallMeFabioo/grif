@@ -87,7 +87,7 @@ pub fn nap(ms: i64) needs { std.sys.Clock, std.tasks.Tasks } {
 /// Waits for a letter while no window is open; `None` once the mailbox closed. On macOS the icon,
 /// its menu and the shortcuts only work while this, the main thread, takes their events.
 pub fn wait_letter(mail: std.sync.Channel<UiMail>) -> Option<UiMail> needs { ui.WindowHost } {
-    if std.os.target() is .MacOs {
+    if on_mac() {
         loop {
             try { return .Some(mail.try_recv()?) } catch {
                 std.sync.TryRecvError.Closed => return .None,
@@ -232,8 +232,8 @@ pub fn ui_task(
     r.set_idle_wait_ms(1u64)
     for index in 0u32..3u32 {
         let face = FACE_REGULAR + index.to_u8()
-        // Without the file, Windows' own font.
-        if inter_file(index) is .Some(path) { r.font(face, path) } else { r.font(face, "Segoe UI", index.to_u8()) }
+        // Without the file, the system's own font.
+        if inter_file(index) is .Some(path) { r.font(face, path) } else { r.font(face, if on_mac() { "Helvetica Neue" } else { "Segoe UI" }, index.to_u8()) }
     }
     let quiet = 0u64
     let turns = 0u64

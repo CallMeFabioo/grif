@@ -179,10 +179,11 @@ pub fn Shortcut.lacks_modifier(s: Shortcut) -> bool {
 /// Keycaps for the modifiers held.
 pub fn modifier_caps(mods: u32) -> Vec<str> {
     let caps: Vec<str> = []
-    if mods & MOD_CTRL != 0u32 { caps.push("Ctrl") }
-    if mods & MOD_ALT != 0u32 { caps.push("Alt") }
+    let (ctrl, alt, command) = if on_mac() { ("Control", "Option", "Command") } else { ("Ctrl", "Alt", "Super") }
+    if mods & MOD_CTRL != 0u32 { caps.push(ctrl) }
+    if mods & MOD_ALT != 0u32 { caps.push(alt) }
     if mods & MOD_SHIFT != 0u32 { caps.push("Shift") }
-    if mods & MOD_SUPER != 0u32 { caps.push("Super") }
+    if mods & MOD_SUPER != 0u32 { caps.push(command) }
     caps
 }
 
@@ -245,9 +246,14 @@ pub fn pretty_shortcut(text: str) -> str {
 }
 
 test "a shortcut reads as keycaps" {
-    assert pretty_shortcut("ctrl+alt+g") == "Ctrl+Alt+G"
-    assert pretty_shortcut("super+shift+pageup") == "Shift+Super+Page Up"
-    assert pretty_shortcut("ctrl+f13") == "Ctrl+F13"
+    let (record, page, f13) = if on_mac() {
+        ("Control+Option+G", "Shift+Command+Page Up", "Control+F13")
+    } else {
+        ("Ctrl+Alt+G", "Shift+Super+Page Up", "Ctrl+F13")
+    }
+    assert pretty_shortcut("ctrl+alt+g") == record
+    assert pretty_shortcut("super+shift+pageup") == page
+    assert pretty_shortcut("ctrl+f13") == f13
     assert pretty_shortcut("not a shortcut") == "not a shortcut"
     assert pretty_shortcut("") == ""
 }

@@ -1,5 +1,6 @@
 //! Start with Windows through `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing at
-//! the running executable. Per user, so no administrator rights.
+//! the running executable. Per user, so no administrator rights. macOS keeps one entry for the app
+//! itself, and shows it in System Settings.
 namespace grif
 
 /// The value the installer's "Start Grif with Windows" task writes
@@ -8,6 +9,9 @@ pub const RUN_VALUE: str = "Grif"
 
 /// The per-user key Windows reads at sign-in.
 priv const RUN_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+
+/// What the setting is called.
+pub fn autostart_name() -> str { if on_mac() { "Open at login" } else { "Start with Windows" } }
 
 /// The `Run` command for `exe`: its path in quotes, as the installer writes it.
 pub fn run_command(exe: str) -> str {
@@ -38,7 +42,7 @@ priv fn set_run_value(key: str, name: str, on: bool) -> () needs { AutostartSys,
     if !on {
         let code = AutostartSys.delete(key, name)
         if code != 0u32 {
-            fail FileActionError { message: "Could not turn off Start with Windows: ${win_error_text(code)}" }
+            fail FileActionError { message: "Could not turn off ${autostart_name()}: ${win_error_text(code)}" }
         }
         return
     }
@@ -47,7 +51,7 @@ priv fn set_run_value(key: str, name: str, on: bool) -> () needs { AutostartSys,
     }
     let code = AutostartSys.set(key, name, run_command(exe))
     if code != 0u32 {
-        fail FileActionError { message: "Could not turn on Start with Windows: ${win_error_text(code)}" }
+        fail FileActionError { message: "Could not turn on ${autostart_name()}: ${win_error_text(code)}" }
     }
 }
 
@@ -57,6 +61,8 @@ test "the run command quotes the path like the installer" {
 }
 
 test "a sign-in value can be set and removed" {
+    // macOS has only the real entry, which a test must not touch.
+    if on_mac() { return }
     provide { std.sys.Host, Native } {
         // Its own key: a test program must not add itself to what Windows starts.
         let key = "Software\\GrifTest-${std.os.current_pid()}"

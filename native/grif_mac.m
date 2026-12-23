@@ -1,5 +1,5 @@
-// The macOS side of the ports in `src/native.blood`. So far it has what `--record-region`
-// needs, the menu bar icon and the overlays: a program that uses another function does not link.
+// The macOS side of the ports in `src/native.blood`. Demo effects and updates are not there yet:
+// their functions refuse, with a reason.
 //
 // Desktop coordinates are pixels. macOS places displays in points, so with different scales their
 // pixels have no common plane: Grif spreads the origins by the largest scale, and then no two
@@ -9,8 +9,10 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <ServiceManagement/ServiceManagement.h>
 #import <UserNotifications/UserNotifications.h>
 #include <errno.h>
+#include <os/lock.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -402,7 +404,7 @@ void grif_input_stop(uint64_t handle) { (void)handle; }
 // app task calls from another. Only what needs an answer waits for the main thread. What the user
 // does is queued for `grif_shell_next`.
 
-enum { SHELL_MENU = 2, SHELL_HOTKEY = 3, SHELL_POINTER = 4, SHELL_KEY = 5, SHELL_NOTICE = 6 };
+enum { SHELL_MENU = 2, SHELL_HOTKEY = 3, SHELL_POINTER = 4, SHELL_KEY = 5, SHELL_NOTICE = 6, SHELL_LAUNCH = 7 };
 enum { POINTER_MOVE = 0, POINTER_DOWN = 1, POINTER_UP = 2 };
 enum { OVERLAY_FOCUS = 1, OVERLAY_CLICK_THROUGH = 2, OVERLAY_PRIVATE = 4 };
 enum { MENU_ACTION = 0, MENU_DISABLED = 1, MENU_SEPARATOR = 2 };
@@ -411,7 +413,7 @@ enum { SHELL_ID_CAP = 64, SHELL_QUEUE = 64, SHELL_DATA = 5, OVERLAYS = 3, ICON_P
 enum { HOTKEY_NO_KEY = 1168, HOTKEY_TAKEN = 1409 };
 
 // `data` by kind: menu [id length]; hotkey [id]; pointer [overlay, phase, x, y, MOD_* flags];
-// key [overlay, Windows virtual key, MOD_* flags, 1 when repeated].
+// key [overlay, Windows virtual key, MOD_* flags, 1 when repeated]; launch [1 to quit].
 typedef struct {
     int32_t kind;
     int32_t data[SHELL_DATA];
@@ -451,6 +453,14 @@ static NSString *string_of(const uint8_t *bytes, size_t len) {
     return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
 }
 
+// Copies `text` as UTF-8 and returns its length; 0 when it does not fit.
+static size_t put_text(NSString *text, uint8_t *out, size_t len) {
+    size_t n = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if (n == 0 || n > len) return 0;
+    memcpy(out, text.UTF8String, n);
+    return n;
+}
+
 static NSURL *file_url(const uint8_t *path, size_t len) {
     NSString *text = string_of(path, len);
     return text.length != 0 ? [NSURL fileURLWithPath:text] : nil;
@@ -480,15 +490,42 @@ int32_t grif_copy_file(const uint8_t *path, size_t len) {
     }
 }
 
-// `pkg/ui` asks for a Dock icon when its first window opens. Grif lives in the menu bar only.
+static bool take_key(NSEvent *event);
+static bool tell_launch(bool quit);
+
 @interface GrifApplication : NSApplication
 @end
 
 @implementation GrifApplication
+// `pkg/ui` asks for a Dock icon when its first window opens. Grif lives in the menu bar only.
 - (BOOL)setActivationPolicy:(NSApplicationActivationPolicy)policy {
     return policy != NSApplicationActivationPolicyRegular && [super setActivationPolicy:policy];
 }
+
+- (NSEvent *)nextEventMatchingMask:(NSEventMask)mask untilDate:(NSDate *)until inMode:(NSRunLoopMode)mode dequeue:(BOOL)dequeue {
+    for (;;) {
+        NSEvent *event = [super nextEventMatchingMask:mask untilDate:until inMode:mode dequeue:dequeue];
+        if (event == nil || !dequeue || !take_key(event)) return event;
+    }
+}
+
+// Logging out, or "Quit" from another program. Grif ends by itself, after closing its recording.
+- (void)quitAsked:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
+    if (!tell_launch(true)) [self terminate:nil];
+}
+
+// Opened again, from Finder for example.
+- (void)openAsked:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
+    (void)tell_launch(false);
+}
 @end
+
+// AppKit's own answers go through a delegate that is `pkg/ui`'s, and only while it has a window.
+static void answer_system(void) {
+    NSAppleEventManager *events = NSAppleEventManager.sharedAppleEventManager;
+    [events setEventHandler:NSApp andSelector:@selector(quitAsked:reply:) forEventClass:kCoreEventClass andEventID:kAEQuitApplication];
+    [events setEventHandler:NSApp andSelector:@selector(openAsked:reply:) forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
+}
 
 @interface GrifMenuItem : NSObject {
   @public
@@ -534,6 +571,17 @@ static void shell_push(GrifShell *s, ShellEvent event) {
     }
     [s->lock signal];
     [s->lock unlock];
+}
+
+// The shell with the icon. Main thread only.
+static __weak GrifShell *resident;
+
+// Another launch, or the system, wants Grif in front or closed. False when no icon is there to hear it.
+static bool tell_launch(bool quit) {
+    GrifShell *s = resident;
+    if (s == nil) return false;
+    shell_push(s, (ShellEvent){.kind = SHELL_LAUNCH, .data = {quit}});
+    return true;
 }
 
 @implementation GrifShell
@@ -610,6 +658,7 @@ static void show_icon(GrifShell *s, NSImage *image, NSString *tip) {
     [GrifApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     [NSApp finishLaunching];
+    answer_system();
     s->item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     s->item.button.image = image;
     s->item.button.toolTip = tip;
@@ -618,11 +667,13 @@ static void show_icon(GrifShell *s, NSImage *image, NSString *tip) {
     menu.delegate = s;
     s->item.menu = menu;
     atomic_store(&s->shown, s->item.button != nil);
+    resident = s;
 }
 
 static void close_overlay(GrifShell *s, uint32_t slot);
 
 static void close_shell(GrifShell *s) {
+    if (resident == s) resident = nil;
     for (uint32_t i = 0; i < OVERLAYS; i++) close_overlay(s, i);
     for (NSValue *key in s->hotkeys.allValues) UnregisterEventHotKey(key.pointerValue);
     [s->hotkeys removeAllObjects];
@@ -775,7 +826,7 @@ uint32_t grif_shell_unregister(uint64_t handle, uint32_t id) {
 }
 
 // Waits for the next event: 0 none, 2 menu item (`out` gets its id and `info` its length), 3 hotkey
-// (`info` gets its id), 4 pointer and 5 key (as `ShellEvent` describes), 6 notice clicked.
+// (`info` gets its id), 4 pointer, 5 key and 7 launch (as `ShellEvent` describes), 6 notice clicked.
 int32_t grif_shell_next(uint64_t handle, uint32_t timeout_ms, uint8_t *out, size_t len, int32_t *info, size_t info_len) {
     @autoreleasepool {
         GrifShell *s = shell_of(handle);
@@ -1298,4 +1349,432 @@ void grif_overlay_cursor(uint64_t handle, uint32_t slot, uint32_t cursor) {
             if (panel.visible && NSPointInRect(NSEvent.mouseLocation, panel.frame)) [next set];
         });
     }
+}
+
+// ---- Windows -----------------------------------------------------------------------------
+
+// `pkg/ui` makes the ordinary windows; these functions finish them. Main thread, unless said.
+
+// pkg/ui takes fonts from files only, so weight `index` of Inter goes to the user's folder for
+// temporary files, unless it is there already. Returns the length of its UTF-8 path, or 0.
+size_t grif_font_file(uint32_t index, uint8_t *out, size_t len) {
+    @autoreleasepool {
+        const struct { const uint8_t *data; size_t size; NSString *name; } files[] = {
+            {INTER_REGULAR, sizeof INTER_REGULAR, @"inter-regular.ttf"},
+            {INTER_MEDIUM, sizeof INTER_MEDIUM, @"inter-medium.ttf"},
+            {INTER_SEMIBOLD, sizeof INTER_SEMIBOLD, @"inter-semibold.ttf"}};
+        if (index >= sizeof files / sizeof *files) return 0;
+        NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:@"Grif"];
+        NSString *path = [folder stringByAppendingPathComponent:files[index].name];
+        NSData *font = [NSData dataWithBytesNoCopy:(void *)files[index].data length:files[index].size freeWhenDone:NO];
+        if (![[NSData dataWithContentsOfFile:path] isEqualToData:font]) {
+            [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:NULL];
+            if (![font writeToFile:path atomically:YES]) return 0;
+        }
+        return put_text(path, out, len);
+    }
+}
+
+// 1 when the system is dark. `pkg/ui` fixes the look of its windows, not the application's.
+int32_t grif_dark_mode(void) {
+    @autoreleasepool {
+        NSAppearanceName name = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+        return [name isEqual:NSAppearanceNameDarkAqua];
+    }
+}
+
+static NSWindow *window_titled(const uint8_t *title, size_t len) {
+    NSString *text = string_of(title, len);
+    for (NSWindow *window in NSApp.windows) {
+        if (![window isKindOfClass:[GrifPanel class]] && (window.styleMask & NSWindowStyleMaskTitled) != 0 && [window.title isEqual:text]) return window;
+    }
+    return nil;
+}
+
+static NSScreen *pointed_screen(void) {
+    for (NSScreen *screen in NSScreen.screens) if (NSMouseInRect(NSEvent.mouseLocation, screen.frame, NO)) return screen;
+    return NSScreen.mainScreen;
+}
+
+// Gives the hidden window `title` a title bar above its `w` x `h` points and a fixed size, and
+// puts it on the display under the pointer: in the middle, or bottom right for `corner`. macOS
+// shows no window icon. 0 when there is no such window.
+int32_t grif_dress(const uint8_t *title, size_t title_len, int32_t w, int32_t h, uint32_t corner, const uint8_t *rgba, size_t rgba_len, uint32_t size) {
+    (void)rgba, (void)rgba_len, (void)size;
+    @autoreleasepool {
+        enum { MARGIN = 24 };
+        NSWindow *window = window_titled(title, title_len);
+        if (window == nil) return 0;
+        window.styleMask &= ~(NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView);
+        window.titlebarAppearsTransparent = NO;
+        window.titleVisibility = NSWindowTitleVisible;
+        window.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        [window setContentSize:NSMakeSize(w, h)];
+        NSRect room = pointed_screen().visibleFrame;
+        NSSize all = window.frame.size;
+        NSPoint at = corner != 0 ? NSMakePoint(NSMaxX(room) - all.width - MARGIN, NSMinY(room) + MARGIN)
+                                 : NSMakePoint(NSMidX(room) - all.width / 2, NSMidY(room) - all.height / 2);
+        // On a display that is too small, the title bar is what has to stay in reach.
+        at.x = fmax(NSMinX(room), at.x);
+        at.y = fmin(NSMaxY(room) - all.height, at.y);
+        [window setFrameOrigin:NSMakePoint(round(at.x), round(at.y))];
+        // `pkg/ui` let AppKit take these back when it made its first window.
+        answer_system();
+        return 1;
+    }
+}
+
+// An app without a Dock icon stays active after its last window closes, so Grif gives the keyboard
+// back itself: to the app in the menu bar, which Grif never takes over.
+static void give_back_keyboard(void) {
+    // Front to back. Another window of Grif comes first.
+    for (NSWindow *window in NSApp.orderedWindows) {
+        if ([window isKindOfClass:[GrifPanel class]] || (window.styleMask & NSWindowStyleMaskTitled) == 0 || !window.visible) continue;
+        if (NSApp.active && NSApp.keyWindow == nil) [window makeKeyWindow];
+        return;
+    }
+    NSRunningApplication *other = NSWorkspace.sharedWorkspace.menuBarOwningApplication;
+    if (!NSApp.active || other == nil || other.processIdentifier == getpid()) return;
+    [NSApp yieldActivationToApplication:other];
+    [other activateWithOptions:0];
+}
+
+// Brings a window to the front, above every other for `above`, with the keyboard.
+void grif_front(const uint8_t *title, size_t len, uint32_t above) {
+    @autoreleasepool {
+        NSWindow *window = window_titled(title, len);
+        if (window == nil) return;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            // The window is still there when this comes.
+            [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+                dispatch_async(dispatch_get_main_queue(), ^{ give_back_keyboard(); });
+            }];
+        });
+        if (window.miniaturized) [window deminiaturize:nil];
+        window.level = above != 0 ? NSFloatingWindowLevel : NSNormalWindowLevel;
+        [NSApp activateIgnoringOtherApps:YES];
+        [window makeKeyAndOrderFront:nil];
+    }
+}
+
+// Keys for the shortcut recorder, which must not act in the window meanwhile.
+enum { RECORDED_KEYS = 16, UNKNOWN_KEY = 0xffff };
+static struct { uint32_t mods, scan; } recorded[RECORDED_KEYS];
+static size_t recorded_count;
+static bool keys_watched;
+
+static bool window_has_keyboard(void) {
+    return NSApp.active && NSApp.keyWindow != nil && ![NSApp.keyWindow isKindOfClass:[GrifPanel class]];
+}
+
+// Whether the event is Grif's and must go no further.
+static bool take_key(NSEvent *event) {
+    bool pressed = event.type == NSEventTypeKeyDown;
+    if ((!pressed && event.type != NSEventTypeFlagsChanged) || !window_has_keyboard()) return false;
+    NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    if (!keys_watched) {
+        // `pkg/ui` would only close a window.
+        NSEventModifierFlags held = flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagControl | NSEventModifierFlagShift);
+        return pressed && held == NSEventModifierFlagCommand &&
+               [[event charactersByApplyingModifiers:NSEventModifierFlagCommand] isEqual:@"q"] && tell_launch(true);
+    }
+    if ((pressed && event.ARepeat) || recorded_count == RECORDED_KEYS) return true;
+    uint32_t scan = 0;
+    if (pressed) {
+        scan = UNKNOWN_KEY;
+        for (size_t i = 0; i < sizeof KEYS / sizeof *KEYS; i++) if (KEYS[i].key == event.keyCode) scan = KEYS[i].scan;
+    }
+    recorded[recorded_count].mods = (flags & NSEventModifierFlagOption ? 1 : 0) | (flags & NSEventModifierFlagControl ? 2 : 0) |
+                                    (flags & NSEventModifierFlagShift ? 4 : 0) | (flags & NSEventModifierFlagCommand ? 8 : 0);
+    recorded[recorded_count++].scan = scan;
+    return true;
+}
+
+// Starts or stops taking the keys. Returns 0.
+uint32_t grif_keys_watch(uint32_t on) {
+    keys_watched = on != 0;
+    recorded_count = 0;
+    return 0;
+}
+
+// The next key: fills `[MOD_* flags held, scan code]`, the code 0 when only the modifiers changed.
+// 1 when there is one, 0 for none, -1 when none of the windows has the keyboard.
+int32_t grif_keys_next(uint32_t *out, size_t len) {
+    if (len < 2) return 0;
+    if (recorded_count == 0) return keys_watched && !window_has_keyboard() ? -1 : 0;
+    out[0] = recorded[0].mods;
+    out[1] = recorded[0].scan;
+    recorded_count--;
+    memmove(recorded, recorded + 1, recorded_count * sizeof recorded[0]);
+    return 1;
+}
+
+// The folder dialog. `folder_wait` is there while a caller waits; `folder_lock` guards the two.
+static os_unfair_lock folder_lock = OS_UNFAIR_LOCK_INIT;
+static dispatch_semaphore_t folder_wait;
+static bool folders_over;
+// Main thread only.
+static NSOpenPanel *folder_panel;
+
+// Asks for a folder, starting in `from`. Not on the main thread: it waits for the answer. 1 with
+// the path in `out`, 0 when cancelled, or a negative errno.
+int32_t grif_pick_folder(const uint8_t *title, size_t title_len, const uint8_t *from, size_t from_len, uint8_t *out, size_t len, uint32_t *written) {
+    @autoreleasepool {
+        *written = 0;
+        NSString *message = string_of(title, title_len);
+        NSURL *start = file_url(from, from_len);
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block NSString *picked = nil;
+        os_unfair_lock_lock(&folder_lock);
+        bool refused = folders_over || folder_wait != nil;
+        if (!refused) folder_wait = done;
+        os_unfair_lock_unlock(&folder_lock);
+        if (refused) return 0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            os_unfair_lock_lock(&folder_lock);
+            bool over = folders_over;
+            os_unfair_lock_unlock(&folder_lock);
+            if (over) return;
+            folder_panel = [NSOpenPanel openPanel];
+            folder_panel.canChooseFiles = NO;
+            folder_panel.canChooseDirectories = YES;
+            folder_panel.canCreateDirectories = YES;
+            folder_panel.message = message;
+            folder_panel.directoryURL = start;
+            void (^answer)(NSModalResponse) = ^(NSModalResponse response) {
+                if (response == NSModalResponseOK) picked = folder_panel.URL.path;
+                folder_panel = nil;
+                dispatch_semaphore_signal(done);
+            };
+            // Never `runModal`: inside a block it would hold up the main queue, and recording with it.
+            if (window_has_keyboard()) [folder_panel beginSheetModalForWindow:NSApp.keyWindow completionHandler:answer];
+            else [folder_panel beginWithCompletionHandler:answer];
+        });
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        os_unfair_lock_lock(&folder_lock);
+        folder_wait = nil;
+        bool over = folders_over;
+        os_unfair_lock_unlock(&folder_lock);
+        if (over || picked == nil) return 0;
+        *written = (uint32_t)put_text(picked, out, len);
+        return *written != 0 ? 1 : -ENAMETOOLONG;
+    }
+}
+
+// Cancels the folder dialog, and every later one. Returns 1 while one may still be there: never,
+// for its caller goes on without the main thread.
+uint32_t grif_cancel_dialog(void) {
+    @autoreleasepool {
+        os_unfair_lock_lock(&folder_lock);
+        folders_over = true;
+        dispatch_semaphore_t waiting = folder_wait;
+        os_unfair_lock_unlock(&folder_lock);
+        [folder_panel cancel:nil];
+        if (waiting != nil) dispatch_semaphore_signal(waiting);
+        return 0;
+    }
+}
+
+// ---- Recordings in Finder -----------------------------------------------------------------
+
+// The errno behind a Foundation error, or `EIO`.
+static int32_t errno_of(NSError *error) {
+    for (NSError *e = error; e != nil; e = e.userInfo[NSUnderlyingErrorKey]) {
+        if ([e.domain isEqual:NSPOSIXErrorDomain]) return (int32_t)e.code;
+        if ([e.domain isEqual:NSCocoaErrorDomain] && e.code == NSFeatureUnsupportedError) return ENOTSUP;
+    }
+    return EIO;
+}
+
+// Shows a file selected in Finder. Returns 0 or an errno.
+uint32_t grif_reveal(const uint8_t *path, size_t len) {
+    @autoreleasepool {
+        NSURL *url = file_url(path, len);
+        if (url == nil) return EINVAL;
+        if (![url checkResourceIsReachableAndReturnError:NULL]) return ENOENT;
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[url]];
+        return 0;
+    }
+}
+
+// Moves a file to the Trash; never deletes it. Returns 0 or a negative errno.
+int32_t grif_recycle(const uint8_t *path, size_t len) {
+    @autoreleasepool {
+        NSURL *url = file_url(path, len);
+        NSError *error = nil;
+        if (url == nil) return -EINVAL;
+        return [NSFileManager.defaultManager trashItemAtURL:url resultingItemURL:NULL error:&error] ? 0 : -errno_of(error);
+    }
+}
+
+@interface GrifDrag : NSObject <NSDraggingSource> {
+  @public
+    bool over;
+}
+@end
+@implementation GrifDrag
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    return NSDragOperationCopy;
+}
+- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
+    over = true;
+}
+@end
+
+// Drags the file until the button is released. Call on the main thread while the left button is
+// down in one of the windows; cancelling is a normal outcome. Returns 0 or a negative errno.
+int32_t grif_drag_file(const uint8_t *path, size_t len) {
+    @autoreleasepool {
+        enum { ICON = 64 };
+        NSURL *url = file_url(path, len);
+        NSWindow *window = NSApp.keyWindow;
+        if (url == nil) return -EINVAL;
+        if (window == nil || (NSEvent.pressedMouseButtons & 1) == 0) return 0;
+        NSPoint at = window.mouseLocationOutsideOfEventStream;
+        NSEvent *(^mouse)(NSEventType, NSPoint) = ^(NSEventType type, NSPoint where) {
+            return [NSEvent mouseEventWithType:type location:where modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                  windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0];
+        };
+        NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:url];
+        NSPoint in_view = [window.contentView convertPoint:at fromView:nil];
+        [item setDraggingFrame:NSMakeRect(in_view.x - ICON / 2, in_view.y - ICON / 2, ICON, ICON) contents:[NSWorkspace.sharedWorkspace iconForFile:url.path]];
+        GrifDrag *source = [GrifDrag new];
+        if ([window.contentView beginDraggingSessionWithItems:@[item] event:mouse(NSEventTypeLeftMouseDragged, at) source:source] == nil) return -EIO;
+        // The session runs in the event loop. It always ends once the button is up; the count only
+        // keeps Grif from hanging on a session that macOS lost.
+        for (int released = 0; !source->over && released < 40;) {
+            NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05] inMode:NSEventTrackingRunLoopMode dequeue:YES];
+            if (event != nil) [NSApp sendEvent:event];
+            if ((NSEvent.pressedMouseButtons & 1) == 0) released++;
+        }
+        // The session took the release that `pkg/ui` waits for.
+        [NSApp postEvent:mouse(NSEventTypeLeftMouseUp, window.mouseLocationOutsideOfEventStream) atStart:NO];
+        return 0;
+    }
+}
+
+// What a copy or drag would offer: the number of files and the first one's path. Lets tests check
+// it without touching the clipboard.
+int32_t grif_offered_file(const uint8_t *path, size_t path_len, uint8_t *out, size_t len, uint32_t *count, uint32_t *written) {
+    @autoreleasepool {
+        *count = 0;
+        *written = 0;
+        NSURL *url = file_url(path, path_len);
+        if (url == nil) return -EINVAL;
+        NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+        [board writeObjects:@[url]];
+        NSArray<NSURL *> *found = [board readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+        *count = (uint32_t)found.count;
+        // AppKit takes accents apart, as in "a" and "~"; to the file system both names are the same.
+        if (found.count != 0) *written = (uint32_t)put_text(found[0].path.precomposedStringWithCanonicalMapping, out, len);
+        [board releaseGlobally];
+        return 0;
+    }
+}
+
+// ---- Process -----------------------------------------------------------------------------
+
+size_t grif_exe_path(uint8_t *out, size_t len) {
+    @autoreleasepool {
+        return put_text(NSBundle.mainBundle.executablePath, out, len);
+    }
+}
+
+// Only Windows opens a console for a program.
+void grif_drop_own_console(void) {}
+
+#define INSTANCE_PORT CFSTR("Grif-04A7CE51-5B33-4468-B1F8-CF891D0C272B")
+enum { LAUNCH_HEARD = 0x47 };
+
+// The message port releases the answer.
+static CFDataRef launch_told(CFMessagePortRef port, SInt32 quit, CFDataRef data, void *info) CF_RETURNS_RETAINED {
+    uint8_t answer = tell_launch(quit != 0) ? LAUNCH_HEARD : 0;
+    return CFDataCreate(NULL, &answer, 1);
+}
+
+// Makes this process the only Grif of the login session: 1 when it is. Otherwise the running one
+// was told about this launch (`quit`: that it should end) and 0 comes back. A running copy that
+// does not answer within five seconds is passed over. Call it once, from the main thread.
+int32_t grif_claim_instance(uint32_t quit) {
+    @autoreleasepool {
+        int64_t deadline = grif_ticks() + 5 * 10000000ll;
+        do {
+            CFMessagePortRef running = CFMessagePortCreateRemote(NULL, INSTANCE_PORT);
+            // The system takes the name back when the process ends.
+            CFMessagePortRef own = running == NULL ? CFMessagePortCreateLocal(NULL, INSTANCE_PORT, launch_told, NULL, NULL) : NULL;
+            if (own != NULL) {
+                CFRunLoopSourceRef source = CFMessagePortCreateRunLoopSource(NULL, own, 0);
+                CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+                CFRelease(source);
+                return 1;
+            }
+            CFDataRef answer = NULL;
+            SInt32 sent = running == NULL ? kCFMessagePortIsInvalid : CFMessagePortSendRequest(running, quit != 0, NULL, 1, 1, kCFRunLoopDefaultMode, &answer);
+            bool heard = sent == kCFMessagePortSuccess && answer != NULL && CFDataGetLength(answer) == 1 && CFDataGetBytePtr(answer)[0] == LAUNCH_HEARD;
+            if (answer != NULL) CFRelease(answer);
+            if (running != NULL) CFRelease(running);
+            if (heard) return 0;
+            usleep(50000);
+        } while (grif_ticks() < deadline);
+        return 1;
+    }
+}
+
+// Opening at login. macOS keeps one entry for the app itself, which the user can turn off in
+// System Settings as well, so the key, name and command that Windows needs do not count.
+int32_t grif_run_exists(const uint8_t *key, size_t key_len, const uint8_t *name, size_t name_len) {
+    (void)key, (void)key_len, (void)name, (void)name_len;
+    @autoreleasepool {
+        return NSBundle.mainBundle.bundleIdentifier != nil && SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
+    }
+}
+
+// Returns 0 or an errno: `ENOTSUP` outside an app bundle, `EPERM` when the user turned it off in
+// System Settings, where only they can turn it on again.
+uint32_t grif_run_set(const uint8_t *key, size_t key_len, const uint8_t *name, size_t name_len, const uint8_t *command, size_t command_len) {
+    (void)key, (void)key_len, (void)name, (void)name_len, (void)command, (void)command_len;
+    @autoreleasepool {
+        if (NSBundle.mainBundle.bundleIdentifier == nil) return ENOTSUP;
+        SMAppService *app = SMAppService.mainAppService;
+        NSError *error = nil;
+        if (app.status == SMAppServiceStatusEnabled) return 0;
+        bool added = [app registerAndReturnError:&error];
+        if (app.status == SMAppServiceStatusRequiresApproval) return EPERM;
+        return added ? 0 : (uint32_t)errno_of(error);
+    }
+}
+
+uint32_t grif_run_delete(const uint8_t *key, size_t key_len, const uint8_t *name, size_t name_len) {
+    (void)key, (void)key_len, (void)name, (void)name_len;
+    @autoreleasepool {
+        NSError *error = nil;
+        SMAppService *app = SMAppService.mainAppService;
+        if (NSBundle.mainBundle.bundleIdentifier == nil || app.status != SMAppServiceStatusEnabled) return 0;
+        return [app unregisterAndReturnError:&error] ? 0 : (uint32_t)errno_of(error);
+    }
+}
+
+uint32_t grif_run_drop_empty(const uint8_t *key, size_t key_len) {
+    (void)key, (void)key_len;
+    return 0;
+}
+
+// Updates have no macOS package yet, so nothing is downloaded and no installer starts.
+uint32_t grif_http_get(const uint8_t *host, size_t host_len, uint16_t port, const uint8_t *path, size_t path_len, const uint8_t *agent, size_t agent_len, uint64_t *out, uint32_t *status, int64_t *length) {
+    (void)host, (void)host_len, (void)port, (void)path, (void)path_len, (void)agent, (void)agent_len;
+    *out = 0;
+    *status = 0;
+    *length = -1;
+    return ENOTSUP;
+}
+uint32_t grif_http_read(uint64_t handle, uint8_t *out, size_t len, uint32_t *read) {
+    (void)handle, (void)out, (void)len;
+    *read = 0;
+    return ENOTSUP;
+}
+void grif_http_close(uint64_t handle) { (void)handle; }
+uint32_t grif_run(const uint8_t *path, size_t path_len, const uint8_t *arguments, size_t arguments_len) {
+    (void)path, (void)path_len, (void)arguments, (void)arguments_len;
+    return ENOTSUP;
 }

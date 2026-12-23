@@ -63,7 +63,7 @@ for publication.
 | [`src/update.blood`](../src/update.blood) | Feed parsing, Ed25519 verification, installer hashing, and update outcome notes |
 | [`src/net.blood`](../src/net.blood) | HTTPS-only requests used by the update subsystem |
 | [`src/native.blood`](../src/native.blood) | The [ports](#ports): what Grif asks of the operating system |
-| [`src/record/main.blood`](../src/record/main.blood) | A recorder without windows, for macOS until the app has its interface there |
+| [`src/record/main.blood`](../src/record/main.blood) | A recorder without windows, to try the capture alone |
 | [`src/version.blood`](../src/version.blood) | Version and build label |
 
 ## Ports
@@ -76,17 +76,17 @@ all of them as `Native`.
 | --- | --- | --- |
 | `DisplaySys` | Displays, the pointer and the window under it | Yes |
 | `CaptureSys` | Frames of one display's crop | Yes |
-| `FileSys` | Rename without replacing, open, reveal, recycle, copy and drag | Rename, open and copy |
-| `HostSys` | Local time, environment, log, error texts, single instance, launching a program | The first four |
+| `FileSys` | Rename without replacing, open, reveal, recycle, copy and drag | Yes |
+| `HostSys` | Local time, environment, log, error texts, single instance, launching a program | Yes, but launching a program: refuses |
 | `InputSys` | Presses and wheel turns, for the demo effects | No: refuses to start |
 | `OverlaySys` | The selector and the recording controls | Yes |
 | `ShellSys` | Tray icon, menu, notices and global shortcuts | Yes, in the menu bar |
-| `WindowSys` | Theme, icon, fonts, focus, folder dialog and key recorder for ordinary windows | No |
-| `HttpSys` | HTTPS for the update check | No |
-| `AutostartSys` | Starting with the user's session | No |
+| `WindowSys` | Theme, icon, fonts, focus, folder dialog and key recorder for ordinary windows | Yes |
+| `HttpSys` | HTTPS for the update check | No: refuses, as there is no package to update |
+| `AutostartSys` | Starting with the user's session | Yes, from an app bundle |
 
 Every system implements the same C functions, named `grif_*`. A program links only the functions it
-reaches, so on macOS `grif.record.main` builds and `grif.main` does not yet.
+reaches.
 
 ScreenCaptureKit takes the crop in points, and Grif keeps pixels: `native/grif_mac.m` divides by the
 display's scale. It keeps only the latest frame, stamped with the same clock as Blood's, and leaves
@@ -102,6 +102,10 @@ conflict is reported only when macOS refuses the shortcut.
 macOS places displays in points. With different scales their pixels would overlap, so Grif spreads the
 origins of all displays by the largest scale; positions inside a display stay plain pixels. The selector
 is a panel that takes the keyboard without making Grif the active app. Command counts as Ctrl in it.
+
+`pkg/ui` draws under the title bar of a Mac window. `WindowSys.dress` moves the bar above the content, so
+both systems share one layout. `GrifApplication` sees every key first: it feeds the shortcut recorder and
+quits on Command+Q. It also answers the system when the user logs out or opens Grif again.
 
 ## Session lifecycle
 
