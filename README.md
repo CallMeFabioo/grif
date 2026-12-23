@@ -145,7 +145,11 @@ Grif has been tested on **Windows 11 x64**. Setup accepts Windows 10 version 200
 
 ## Development
 
-Grif uses Rust, [Rune](https://github.com/anomalyco/rune), Windows Graphics Capture and the `gif` crate.
+Grif has been [ported from Rust](https://github.com/CallMeFabioo/grif/blob/main/docs/blood-migration.md) to
+[Blood](https://github.com/anomalyco/blood). Both versions are in the repository for now; see
+[Contributing](https://github.com/CallMeFabioo/grif/blob/main/CONTRIBUTING.md) to build the Blood one.
+
+The Rust version uses [Rune](https://github.com/anomalyco/rune), Windows Graphics Capture and the `gif` crate.
 Install [rustup](https://rustup.rs/) and Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK.
 
 ```powershell

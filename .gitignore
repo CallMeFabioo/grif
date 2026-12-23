@@ -7,3 +7,4 @@
 *.tmp
 # Failures saved by tear-pbt (local replay database)
 /.tear-failures/
+/*.exe

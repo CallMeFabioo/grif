@@ -3,6 +3,11 @@
 Grif (GIF + Rust) records one region on one Windows monitor and saves a local animated GIF.
 The app ships as a per-user installer through [GitHub Releases](https://github.com/CallMeFabioo/grif/releases).
 
+The app has been ported to Blood in `src/*.blood` and `native/grif_win.c`; the packaging script builds
+that version. The Rust sources remain until the maintainer removes them, and the rules below about Rust
+and Rune apply to them. Read [the migration notes](docs/blood-migration.md) first, and run `blood check`,
+`blood test` and `blood lint` after changing Blood sources.
+
 ## Before editing
 
 Read [FINDINGS.md](FINDINGS.md) before implementing. Sections 1–13 record the original investigation.

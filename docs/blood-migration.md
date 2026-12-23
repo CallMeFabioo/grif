@@ -1,76 +1,97 @@
 # Blood migration
 
-Grif is migrating from Rust to [Blood](https://github.com/anomalyco/blood). The branch is
-`t3/migrate-to-blood`. The Rust implementation stays in place and keeps shipping until the Blood
-app replaces every module.
+Grif has been ported from Rust to [Blood](https://github.com/anomalyco/blood) on the branch
+`t3/migrate-to-blood`. The Blood app does everything the Rust one does. The Rust sources are still
+in the repository, and the published 0.6.1 was built from them.
 
 ## Layout
 
 - `package.blood` at the repository root defines the Blood package `grif` with `src: "src"`.
 - Blood sources live beside the Rust sources as `src/*.blood` (namespace `grif`).
+- `native/grif_win.c` holds only COM, WinRT and Win32 calls. Policy, layout and drawing are in Blood.
 - `.blood/` is the local Blood store and is ignored by Git.
 
-## Status
+| Area | Blood sources |
+| --- | --- |
+| App, tray, shortcuts, single instance, `grif://` links | `app`, `tray`, `shortcut`, `main` |
+| Session rules, geometry, timing | `session`, `controller`, `geometry`, `timeline`, `clock` |
+| Capture, demo effects, replay | `capture`, `demo/*`, `replay` |
+| GIF encoding and decoding | `pipeline`, `encoder`, `neuquant`, `gif_writer`, `gif_reader` |
+| Selector and recording controls | `selector`, `indicator`, `overlay` |
+| Result, Settings and About windows | `ui_task`, `ui_state`, `ui_kit`, `*_view`, `preview` |
+| Editing, optimizing, files | `edit`, `optimize`, `file_actions`, `output`, `recent`, `favorites` |
+| Updates and releases | `update`, `update_task`, `net`, `release`, `build_info` |
 
-| Phase | Scope | State |
-| --- | --- | --- |
-| 0 | Scaffold and pure session core: `geometry`, `timeline`, `session`, `controller` | Done (25 Blood tests) |
-| 0b | Application icon drawing (`icon.blood`) | Done (1 Blood test) |
-| 0c | `settings`, `favorites`, `recent`, `output`, `cli`, `frame`, `version`, `update` (feed/manifest/signature), `demo/paint`, `demo/zoom`, `demo/effects`, `gif_writer`, `encoder` (delta), `edit`, `optimize`, `paths` | Done (73 Blood tests) |
-| 1 | Runtime logic: `pipeline`, `replay`, `clock`, `neuquant` (same palettes and indices as the Rust encoder), `net` | Done, except parallel encoding: Blood uses one encoder task |
-| 2a | Windows base in `native/grif_win.c` and `win`: monitors, DPI, local time, Windows Graphics Capture (`capture`), WinHTTP (`WebGet`), and the `--record-region` command (`cli`, `main`) | Done, verified with live recordings and the signed release feed |
-| 2b | File actions (`file_actions`: rename, recycle, copy, drag, open, reveal) and start with Windows (`autostart`) | Done; drag, open and reveal still need a run from the UI |
-| 2c | Tray icon, menu and tooltip (`tray`) and global shortcuts (`shortcut`, Esc while recording) | Done |
-| 2d | Region selector (`selector`), recording frame and controls (`indicator`), their native windows (`overlay`) and the resident app (`app`) | Done, verified with live sessions on one 1920×1080 monitor at 100% |
-| 2e | Demo effects during capture: input observer (`demo/observe`) and painting (`Painter` in `capture`) | Done |
-| 3 | UI in `pkg/ui` (native windows, text, controls) replacing Rune | Pending |
-| 4 | Packaging, installer, CI and Windows release flow on Blood; then delete Rust | Pending |
+## What is left
+
+- **Deleting the Rust sources.** This waits for the maintainer's decision. It also means replacing the
+  Rust end-to-end test, the Tear models and the snapshot example, which have no Blood version yet.
+- **Continuous integration.** The workflow checks only the Rust sources. Blood has no Windows download
+  (checked up to v0.0.20), so a runner cannot install a pinned version. Run the checks below locally.
+- **Not tried yet with the Blood app:** a second monitor, scales other than 100%, switching Windows
+  between light and dark while Grif runs, a real Explorer restart, Windows 10, and Narrator or NVDA
+  themselves (the names, states and actions were read through UI Automation).
+
+## Differences from the Rust app
+
+- Windows use Segoe UI. The Rust app embeds Inter and IBM Plex Mono.
+- The failure window has a title of its own, "Grif — Attention".
+- The tray icon comes back when Explorer restarts. Rune's hidden window never hears about that.
+- An editor hint shows over its control. In the Rust app the Idle time hint also shows over the label.
+- `--record-region` also takes `--replay SECONDS`.
+- The installer is about 3 MB instead of 12 MB.
 
 ## Port notes
 
 - Paths are `str` in Blood (Rust used `PathBuf`); the monitor handle is `i64` (Rust `isize`).
 - Blood traits have no associated types: `Backend<R>` carries the recording type as a parameter,
   and `Controller<B, R>` bounds it with `Discard` because the struct stores and drops it.
-- The `SessionId` field is `SessionId.value`. Phase/Event/Effect strings are owned `str` copies.
-- `Timeline` tracks `pending_frame: Option<F>` and `pending_start: u64` separately so taking the
-  pending frame with `std.mem.take` does not borrow the timeline.
-
-- `native/grif_win.c` holds only COM/WinRT and Win32 calls; policy (timing, masks, limits) stays in Blood.
-- The tray and the hotkeys share one hidden top-level window on its own thread. Rune uses a message-only
-  window, which never gets `TaskbarCreated`, so its icon is lost when Explorer restarts.
 - The selector and the indicator are native layered windows drawn from a list of shapes, not `pkg/ui`: on
-  Windows its overlay never takes the keyboard and cannot let clicks through only part of itself. Unlike
-  the Rune ones, their buttons are not exposed to screen readers. The selector works from the keyboard,
-  and the tray menu can stop or discard; Pause has only its button.
-- Until the UI is ported, a tray notice replaces the result window (a click shows the file), Settings opens
-  `config.json` (reread before each session) and About is a notice with the version.
-- Not in the Blood app yet: update check, single instance, `grif://` links.
+  Windows its overlay never takes the keyboard and cannot let clicks through only part of itself. They
+  describe their buttons to screen readers themselves (`OverlayAccess` in `native/grif_win.c`).
+- `pkg/ui` ignores `WM_MOUSELEAVE`, so `leave_proc` in `native/grif_win.c` reports the pointer leaving.
+- GIF frames are encoded on up to four tasks. The file is the same, byte for byte, with any number.
 - With demo effects on, the recording task repaints the latest frame on a timer, since a static desktop
   delivers none. Only the mouse hook has a thread of its own, in C; it keeps nothing from outside the
   recorded area and asks for C, V and Z only while Ctrl is held.
-- Build with `--release` to record with the zoom: at 1920×1080 a frame takes about 14 ms, against 56 ms
-  in a development build.
-- Tasks are scoped, so `record_screen` blocks its own task and `RecordControl` pauses, stops or discards it.
+- `libvcruntime` is linked in, so `grif.exe` needs no Visual C++ runtime.
+- Tests must not write to the real `Run` registry key. A test program that did was quarantined by
+  Microsoft Defender, so the test now uses a key of its own. An unsigned build that turns on **Start with
+  Windows** may be flagged for the same reason.
 
 ## Try it
 
-```sh
+[Contributing](../CONTRIBUTING.md#the-blood-version) explains how to install Blood.
+
+```powershell
 blood build grif.main --release -o grif-blood.exe
-./grif-blood.exe                     # the app: tray icon, shortcut, selector
-./grif-blood.exe --record-region 0,0,640,400 --seconds 3 --output-dir .
+.\grif-blood.exe                     # the app: tray icon, shortcut, selector
+.\grif-blood.exe --record-region 0,0,640,400 --seconds 3 --output-dir .
 ```
 
+Use `--release`: at 1920×1080 a frame with zoom takes about 14 ms, against 56 ms in a development build.
 The app uses the same settings as the Rust one. Quit that one first, or point `GRIF_CONFIG` to another
 `config.json` with a different shortcut.
 
 ## Verify
 
-```sh
+```powershell
 blood check
 blood test
 blood lint
 ```
 
-`blood lint` exits 1 with `unwired_export` warnings until the UI calls the ported modules; any other
-warning is a regression. All three run against the Blood package in the repository root. The Rust suite remains
-`cargo test --locked`.
+`blood lint` exits 1 because of `unwired_export` advice. Any other warning is a regression. The Rust
+suite remains `cargo test --locked`.
+
+## Package
+
+`scripts/package-windows.ps1` builds the installer from the Blood sources; [Releasing](releasing.md) has
+the whole procedure. The release tool replaces the Rust examples `release_sign` and `update_check`:
+
+```powershell
+blood build grif.release.main -o release-tool.exe
+.\release-tool.exe public                 # the key the app trusts; also keygen, sign and verify
+.\release-tool.exe check dist\github      # what a feed offers; GitHub without a folder
+.\release-tool.exe icon assets\grif.ico   # after changing the drawing in src/icon.blood
+```

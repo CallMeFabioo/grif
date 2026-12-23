@@ -4,9 +4,24 @@ Use PowerShell from the repository root. Start with the [test matrix](#test-matr
 [Windows CI](../.github/workflows/ci.yml) runs the Rust checks, both Tear models and a release
 build. Only the local native suite drives a real Windows desktop.
 
+## Blood version
+
+Run these for any change in `src/*.blood`, `native/` or `package.blood`. CI cannot run them yet, because
+Blood has no Windows download.
+
+```powershell
+blood check
+blood test
+blood lint
+```
+
+`blood lint` exits 1 because of `unwired_export` advice. Any other warning is a regression. The tests
+use synthetic frames, folders of their own and windows without a screen. They do not replace a native run:
+the end-to-end suite below drives only the Rust build, so check a Blood build by hand on a real desktop.
+
 ## Required checks
 
-These are the checks used by Windows CI.
+These are the checks used by Windows CI. They cover the Rust version.
 
 ```powershell
 cargo fmt --all -- --check

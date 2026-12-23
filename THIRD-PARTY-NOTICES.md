@@ -1,7 +1,27 @@
 # Third-party notices
 
-Grif itself is distributed under the MIT License (see `LICENSE`). It depends on the following
-components, whose licenses are reproduced in their source distributions:
+Grif itself is distributed under the MIT License (see `LICENSE`).
+
+## Blood version
+
+Everything built by `scripts/package-windows.ps1`. The exact commits are pinned in `package.lock`.
+
+| Component | License | Source |
+| --- | --- | --- |
+| Blood standard library and runtime | MIT | https://github.com/anomalyco/blood |
+| ui, ui.app, ui.tokens, image, semver and the packages they use | MIT | https://github.com/anomalyco/blood |
+| Microsoft Visual C++ runtime library (`libvcruntime`, linked in) | Microsoft Visual Studio license, distributable code | https://visualstudio.microsoft.com/license-terms/ |
+
+Parts of Blood's library that end up in `grif.exe` derive from other work, such as Unicode data,
+libdeflate and Zstandard. Blood's
+[third-party notices](https://github.com/anomalyco/blood/blob/HEAD/THIRD-PARTY-NOTICES.md) name them.
+Before a public release of this version, ship those license texts with the installer.
+
+The color quantizer in `src/neuquant.blood` is ported from color_quant (MIT), listed below.
+
+## Rust version
+
+It depends on the following components, whose licenses are reproduced in their source distributions:
 
 | Component | License | Source |
 | --- | --- | --- |

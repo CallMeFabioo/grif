@@ -7,6 +7,16 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Grif is now written in Blood instead of Rust. Settings, favorites and recent files carry over.
+- The installer is about a quarter of its previous size.
+- Windows use the system font, Segoe UI.
+
+### Fixed
+
+- The tray icon comes back after Windows Explorer restarts.
+
 ## [0.6.1] - 2026-12-21
 
 ### Changed

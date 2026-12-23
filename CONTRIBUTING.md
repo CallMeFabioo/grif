@@ -1,6 +1,6 @@
 # Contributing to Grif
 
-Grif is a Windows desktop application written in Rust. A global shortcut opens a region selector, the selected area is recorded locally, and the result is written as a GIF.
+Grif is a Windows desktop application. It has been [ported from Rust to Blood](docs/blood-migration.md), and both versions are in this repository for now. A global shortcut opens a region selector, the selected area is recorded locally, and the result is written as a GIF.
 
 Start with the project map and the current evidence before changing code.
 
@@ -42,6 +42,20 @@ cargo run --locked --release
 ```
 
 The release executable is `target\release\grif.exe`. A source build does not update itself. The statically linked C runtime means a Visual C++ Redistributable is not required.
+
+### The Blood version
+
+Install LLVM and the Visual Studio Build Tools, then follow Blood's
+[Windows guide](https://github.com/anomalyco/blood/blob/HEAD/docs/windows-bootstrap.md). Blood has no
+ready-made Windows download yet, so the guide builds it from source. Grif is developed with Blood 0.0.19.
+
+```powershell
+blood check
+blood test
+blood build grif.main --release -o grif-blood.exe
+```
+
+`scripts/package-windows.ps1` packages this version and also needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
 ## Validation and handoff
 

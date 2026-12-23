@@ -8,6 +8,9 @@ captures or use a remote recording service.
 The implementation is validated on Windows 11 x64. The installer accepts Windows 10 version 2004
 or later on x64, but the Windows 10 path still needs runtime validation.
 
+This guide describes the Rust sources. The Blood port keeps the same design and mostly the same module
+names. [The migration notes](blood-migration.md) list its sources and what differs.
+
 ## Runtime map
 
 ```text

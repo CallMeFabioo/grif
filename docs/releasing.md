@@ -8,6 +8,10 @@ Use PowerShell in a clean checkout on Windows. Follow [Contributing](../CONTRIBU
 the build tools. Packaging also needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 Publishing uses the GitHub CLI (`gh`) with access to the project. Stop if a command fails.
 
+The packaging script builds the Blood version and needs `blood` on `PATH`. CI and the end-to-end suite
+still test the Rust version. Until they have a Blood counterpart, run `blood check` and `blood test`, and
+try the packaged app by hand. See the [migration notes](blood-migration.md).
+
 ## Prepare the candidate
 
 Write the user-facing changes under `[Unreleased]` in [CHANGELOG.md](../CHANGELOG.md).
@@ -45,8 +49,13 @@ secondary-display run. A `--primary-only` report is diagnostic. Keep local proof
 
 The signing key lives outside Git and CI, normally in `%APPDATA%\Grif-release\update-signing.key`.
 `GRIF_SIGNING_KEY` can point to another file. Keep a secure backup. If the key is missing, restore
-it from that backup. Existing installations trust only the public key in [src/update.rs](../src/update.rs).
-Compare it with `cargo run --locked --example release_sign -- public` before signing.
+it from that backup. Existing installations trust only the public key in [src/update.blood](../src/update.blood)
+(`RELEASE_PUBLIC_KEY`). Compare it with the output of these commands before signing.
+
+```powershell
+blood build grif.release.main -o release-tool.exe
+.\release-tool.exe public
+```
 
 Replace the example summary with a one-line description for the update notification.
 `-NoPublish` recreates `dist\github` locally, without creating a release or requiring a tag.
@@ -54,7 +63,7 @@ Replace the example summary with a one-line description for the update notificat
 ```powershell
 .\scripts\package-windows.ps1 -GitHubRelease -NoPublish -Notes "Describe the change here"
 Get-Content dist\github\notes.md
-cargo run --locked --example update_check -- dist\github
+.\release-tool.exe check dist\github
 if ($LASTEXITCODE -ne 0) { throw "Invalid update feed" }
 $manifest = Get-Content -Raw dist\github\latest.json | ConvertFrom-Json
 $setup = Join-Path 'dist\github' $manifest.installer
@@ -93,7 +102,7 @@ Use the staged commands above to publish the exact bytes you reviewed.
 
 1. Check the [latest release](https://github.com/CallMeFabioo/grif/releases/latest) without signing in.
    Confirm the notes and three assets. Compare the downloaded setup's size and SHA-256 to the manifest.
-2. Run `cargo run --locked --example update_check` with no source argument. Confirm the expected
+2. Run `.\release-tool.exe check` with no source argument. Confirm the expected
    version and a valid signature from GitHub.
 3. In an older installed copy using the GitHub feed, choose **About Grif… → Check now**. Confirm
    the offered version, install it on a test machine, then verify the relaunched version and settings.
