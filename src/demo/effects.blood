@@ -1,0 +1,172 @@
+//! Animation state for the demo overlays: click rings, scroll arrow, shortcut badge and zoom.
+//! Input observation (Windows hooks) feeds events in; rendering stays pure pixel work.
+namespace grif
+
+/// One observed input event, relative to the recorded region.
+@derive(Copy, Eq, std.Show)
+pub enum DemoEvent {
+    Click { point: (i32, i32), button: DemoButton }
+    Scroll { point: (i32, i32), direction: DemoDirection }
+    Shortcut { key: DemoShortcut }
+}
+
+priv const MAX_RINGS: u64 = 8u64
+priv const RING_SECS: f32 = 0.48f32
+priv const ARROW_SECS: f32 = 0.45f32
+priv const BADGE_SECS: f32 = 1.2f32
+
+/// Live overlays for one recording. Times are milliseconds of active recording.
+pub struct DemoEffects {
+    priv rings: std.VecDeque<(u64, (i32, i32), DemoButton)>
+    priv scroll: Option<(u64, (i32, i32), DemoDirection)>
+    priv badge: Option<(u64, DemoShortcut)>
+    pub zoom: Zoom
+}
+
+/// No pending effects, zoom idle.
+pub fn DemoEffects.new() -> DemoEffects {
+    DemoEffects {
+        rings: std.VecDeque.new<(u64, (i32, i32), DemoButton)>(),
+        scroll: .None,
+        badge: .None,
+        zoom: Zoom.new(),
+    }
+}
+
+/// Discards pending events and animations (pause).
+pub fn DemoEffects.clear(mut e: DemoEffects) {
+    e.rings.clear()
+    e.scroll = .None
+    e.badge = .None
+}
+
+/// Records one event, keeping at most eight click rings.
+pub fn DemoEffects.accept(mut e: DemoEffects, event: DemoEvent, options: DemoOptions, now_ms: u64) {
+    match event {
+        .Click { point, button } => {
+            if options.clicks {
+                if e.rings.len() == MAX_RINGS {
+                    let _ = e.rings.pop_front()
+                }
+                e.rings.push_back((now_ms, point, button))
+            }
+            if options.zoom {
+                e.zoom.focus(point, now_ms)
+            }
+        }
+        .Scroll { point, direction } => e.scroll = .Some((now_ms, point, direction)),
+        .Shortcut { key } => e.badge = .Some((now_ms, key)),
+    }
+}
+
+priv fn age_secs(now_ms: u64, start_ms: u64) -> f32 {
+    let age = if now_ms > start_ms { now_ms - start_ms } else { 0u64 }
+    age.to_f32() / 1000.0f32
+}
+
+/// Draws every live effect onto `frame` (a fresh masked crop) at `now_ms`.
+pub fn DemoEffects.render(mut e: DemoEffects, mut frame: RgbaFrame, cursor: Option<(i32, i32)>, now_ms: u64) {
+    let view = e.zoom.apply(mut frame, now_ms)
+    if cursor is .Some(point) {
+        demo_halo(mut frame, view.project(point))
+    }
+    let kept: std.VecDeque<(u64, (i32, i32), DemoButton)> = std.VecDeque.new<(u64, (i32, i32), DemoButton)>()
+    while e.rings.len() > 0u64 {
+        let item = e.rings.pop_front() ?? break
+        let (start, point, button) = item
+        let phase = age_secs(now_ms, start) / RING_SECS
+        if phase < 1.0f32 {
+            demo_ring(mut frame, view.project(point), button, phase)
+            kept.push_back(item)
+        }
+    }
+    e.rings = kept
+    if e.scroll is .Some(item) {
+        let (start, point, direction) = item
+        let phase = age_secs(now_ms, start) / ARROW_SECS
+        if phase < 1.0f32 {
+            demo_arrow(mut frame, view.project(point), direction, phase)
+        } else {
+            e.scroll = .None
+        }
+    }
+    if e.badge is .Some(item) {
+        let (start, key) = item
+        let age = age_secs(now_ms, start)
+        if age < BADGE_SECS {
+            demo_badge(mut frame, key, fmin((BADGE_SECS - age) / 0.2f32, 1.0f32))
+        } else {
+            e.badge = .None
+        }
+    }
+}
+
+priv fn crop_frame() -> RgbaFrame {
+    let w = 160u32
+    let h = 100u32
+    let data: Vec<u8> = Vec.new()
+    for y in 0..h.to_u64() {
+        for x in 0..w.to_u64() {
+            data.push(x.to_u8())
+            data.push(y.to_u8())
+            data.push(20u8)
+            data.push(255u8)
+        }
+    }
+    RgbaFrame { width: w, height: h, data }
+}
+
+test "click rings expand then clear" {
+    let e = DemoEffects.new()
+    e.accept(.Click { point: (40i32, 50i32), button: .Left }, DemoOptions { clicks: true }, 0u64)
+    e.accept(.Click { point: (120i32, 50i32), button: .Right }, DemoOptions { clicks: true }, 0u64)
+    let start = crop_frame()
+    e.render(mut start, .None, 0u64)
+    let left = start.pixel(50u32, 50u32)
+    let right = start.pixel(130u32, 50u32)
+    assert left[2] > left[0] && right[0] > right[2]
+    let middle = crop_frame()
+    e.render(mut middle, .None, 240u64)
+    let original = crop_frame()
+    assert middle.pixel(50u32, 50u32) == original.pixel(50u32, 50u32)
+    assert middle.pixel(62u32, 50u32) != original.pixel(62u32, 50u32)
+    let cleared = crop_frame()
+    e.render(mut cleared, .None, 500u64)
+    assert cleared == original
+    assert e.rings.len() == 0u64
+}
+
+test "wheel direction moves the arrow and the badge fades" {
+    let e = DemoEffects.new()
+    e.accept(.Scroll { point: (80i32, 50i32), direction: .Up }, DemoOptions { scroll: true }, 0u64)
+    let up = crop_frame()
+    e.render(mut up, .None, 0u64)
+    e.accept(.Scroll { point: (80i32, 50i32), direction: .Down }, DemoOptions { scroll: true }, 20u64)
+    let down = crop_frame()
+    e.render(mut down, .None, 20u64)
+    assert up.pixel(80u32, 28u32)[0] > 230u8 && up.pixel(80u32, 72u32)[0] < 100u8
+    assert down.pixel(80u32, 72u32)[0] > 230u8 && down.pixel(80u32, 28u32)[0] < 100u8
+    let original = crop_frame()
+    let after = crop_frame()
+    e.render(mut after, .None, 600u64)
+    assert after == original
+    e.accept(.Shortcut { key: .Copy }, DemoOptions { shortcuts: true }, 700u64)
+    let badge = crop_frame()
+    e.render(mut badge, .None, 700u64)
+    assert badge != original
+    let gone = crop_frame()
+    e.render(mut gone, .None, 2000u64)
+    assert gone == original
+    assert e.badge is .None
+}
+
+test "pause drops queued and visible effects" {
+    let e = DemoEffects.new()
+    e.accept(.Shortcut { key: .Copy }, DemoOptions { shortcuts: true }, 0u64)
+    e.clear()
+    let frame = crop_frame()
+    let original = crop_frame()
+    e.render(mut frame, .None, 0u64)
+    assert frame == original
+    assert e.badge is .None
+}

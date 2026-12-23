@@ -82,23 +82,23 @@ pub struct Favorites {
     pub items: Vec<Favorite>
 }
 
-priv fn host_with_extension(p: str, ext: str) -> str {
+priv fn fav_with_extension(p: str, ext: str) -> str {
     return std.path.with_extension_in(std.path.host_flavor(), p, ext) ?? p
 }
 
-priv fn jget(v: std.json.Value, key: str) -> Option<std.json.Value> {
+priv fn fav_jget(v: std.json.Value, key: str) -> Option<std.json.Value> {
     try { .Some(v.get(key)?) } catch { std.NotFound {} => .None }
 }
 
-priv fn jat(v: std.json.Value, i: u64) -> Option<std.json.Value> {
+priv fn fav_jat(v: std.json.Value, i: u64) -> Option<std.json.Value> {
     try { .Some(v.at(i)?) } catch { std.NotFound {} => .None }
 }
 
-priv fn parse_rect(v: std.json.Value) -> Option<MonitorRect> {
-    let .Some(x) = jget(v, "x") else { return .None }
-    let .Some(y) = jget(v, "y") else { return .None }
-    let .Some(w) = jget(v, "w") else { return .None }
-    let .Some(h) = jget(v, "h") else { return .None }
+priv fn fav_parse_rect(v: std.json.Value) -> Option<MonitorRect> {
+    let .Some(x) = fav_jget(v, "x") else { return .None }
+    let .Some(y) = fav_jget(v, "y") else { return .None }
+    let .Some(w) = fav_jget(v, "w") else { return .None }
+    let .Some(h) = fav_jget(v, "h") else { return .None }
     let .Some(xv) = x.as_u64() else { return .None }
     let .Some(yv) = y.as_u64() else { return .None }
     let .Some(wv) = w.as_u64() else { return .None }
@@ -110,15 +110,15 @@ priv fn parse_rect(v: std.json.Value) -> Option<MonitorRect> {
     .Some(MonitorRect { x: xv.to_u32(), y: yv.to_u32(), w: wv.to_u32(), h: hv.to_u32() })
 }
 
-priv fn parse_favorite(v: std.json.Value) -> Option<Favorite> {
-    let .Some(monv) = jget(v, "monitor") else { return .None }
-    let .Some(ov) = jget(monv, "origin") else { return .None }
-    let .Some(sv) = jget(monv, "size") else { return .None }
-    let .Some(sc) = jget(monv, "scale") else { return .None }
-    let .Some(ox) = jat(ov, 0u64) else { return .None }
-    let .Some(oy) = jat(ov, 1u64) else { return .None }
-    let .Some(sw) = jat(sv, 0u64) else { return .None }
-    let .Some(sh) = jat(sv, 1u64) else { return .None }
+priv fn fav_parse_favorite(v: std.json.Value) -> Option<Favorite> {
+    let .Some(monv) = fav_jget(v, "monitor") else { return .None }
+    let .Some(ov) = fav_jget(monv, "origin") else { return .None }
+    let .Some(sv) = fav_jget(monv, "size") else { return .None }
+    let .Some(sc) = fav_jget(monv, "scale") else { return .None }
+    let .Some(ox) = fav_jat(ov, 0u64) else { return .None }
+    let .Some(oy) = fav_jat(ov, 1u64) else { return .None }
+    let .Some(sw) = fav_jat(sv, 0u64) else { return .None }
+    let .Some(sh) = fav_jat(sv, 1u64) else { return .None }
     let .Some(oxv) = ox.as_i64() else { return .None }
     let .Some(oyv) = oy.as_i64() else { return .None }
     let .Some(swv) = sw.as_u64() else { return .None }
@@ -129,14 +129,14 @@ priv fn parse_favorite(v: std.json.Value) -> Option<Favorite> {
         || swv > std.u32.MAX.to_u64() || shv > std.u32.MAX.to_u64() {
         return .None
     }
-    let .Some(rectv) = jget(v, "rect") else { return .None }
-    let .Some(rect) = parse_rect(rectv) else { return .None }
-    let .Some(masksv) = jget(v, "masks") else { return .None }
+    let .Some(rectv) = fav_jget(v, "rect") else { return .None }
+    let .Some(rect) = fav_parse_rect(rectv) else { return .None }
+    let .Some(masksv) = fav_jget(v, "masks") else { return .None }
     if !masksv.is_array() { return .None }
     let masks: Vec<MonitorRect> = Vec.new()
     for i in 0..masksv.len() {
-        let .Some(mv) = jat(masksv, i) else { return .None }
-        let .Some(m) = parse_rect(mv) else { return .None }
+        let .Some(mv) = fav_jat(masksv, i) else { return .None }
+        let .Some(m) = fav_parse_rect(mv) else { return .None }
         masks.push(move m)
     }
     .Some(Favorite {
@@ -150,7 +150,7 @@ priv fn parse_favorite(v: std.json.Value) -> Option<Favorite> {
     })
 }
 
-priv fn valid_favorite(item: Favorite) -> bool {
+priv fn fav_is_valid(item: Favorite) -> bool {
     let m = item.monitor
     if !(m.scale >= 0.25f64 && m.scale <= 8.0f64) { return false }
     if m.size.0 > 65535u32 || m.size.1 > 65535u32 { return false }
@@ -165,7 +165,7 @@ priv fn valid_favorite(item: Favorite) -> bool {
 
 /// Loads valid favorites from `<config>.favorites.json`, dropping unsafe or duplicate entries.
 pub fn Favorites.load(config: str) -> Favorites needs { std.sys.Fs } {
-    let file = host_with_extension(config, "favorites.json")
+    let file = fav_with_extension(config, "favorites.json")
     let items: Vec<Favorite> = Vec.new()
     let data: Option<Vec<u8>> = try {
         .Some(std.sys.Fs.read(file)?)
@@ -182,9 +182,9 @@ pub fn Favorites.load(config: str) -> Favorites needs { std.sys.Fs } {
     let .Ok(doc) = parsed else { return Favorites { file, items } }
     if !doc.is_array() { return Favorites { file, items } }
     for i in 0..doc.len() {
-        let .Some(entry) = jat(doc, i) else { break }
-        let .Some(item) = parse_favorite(entry) else { continue }
-        if valid_favorite(item) && !items.contains(item) {
+        let .Some(entry) = fav_jat(doc, i) else { break }
+        let .Some(item) = fav_parse_favorite(entry) else { continue }
+        if fav_is_valid(item) && !items.contains(item) {
             items.push(move item)
             if items.len() == FAVORITES_LIMIT { break }
         }

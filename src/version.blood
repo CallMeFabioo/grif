@@ -1,0 +1,39 @@
+//! The running build's version and whether it came from the packaging script.
+namespace grif
+
+/// Keep in step with `Cargo.toml` and the Windows packaging script.
+pub const GRIF_VERSION: str = "0.6.1"
+
+/// Whether this executable was built for distribution (`GRIF_RELEASE` set at build time).
+pub fn is_packaged() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("GRIF_RELEASE") {
+        .Some(value) => value.trim().len() > 0u64,
+        .None => false,
+    }
+}
+
+/// The running version.
+pub fn current() -> str {
+    GRIF_VERSION
+}
+
+/// `0.6.1`, or `0.6.1 (development)` for an unpackaged build.
+pub fn label() -> str needs { std.sys.Env } {
+    if is_packaged() {
+        current()
+    } else {
+        "${current()} (development)"
+    }
+}
+
+/// One line for a bug report: app and platform.
+pub fn details() -> str needs { std.sys.Env } {
+    "Grif ${label()} · windows x86_64"
+}
+
+test "the label names the version" {
+    provide { std.sys.Host } {
+        assert label().starts_with(current())
+        assert details().starts_with("Grif ")
+    }
+}
