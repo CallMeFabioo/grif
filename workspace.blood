@@ -1,0 +1,2 @@
+/// The app and the packages it is made of. `tests/desktop` stays apart: it only drives a built grif.exe.
+Workspace { members: [".", "pkg/capture"] }

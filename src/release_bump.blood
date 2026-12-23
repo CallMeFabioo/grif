@@ -93,7 +93,7 @@ pub fn run_program(program: str, args: [str], folder: str) needs { std.sys.Proce
     if done.status != (std.sys.Exit.Code { code: 0u8 }) { fail ExportError { message: "$program failed" } }
 }
 
-pub fn bump(args: [str]) -> str needs { WinSys, std.sys.Fs, std.sys.Process } fails { ExportError } {
+pub fn bump(args: [str]) -> str needs { HostSys, std.sys.Fs, std.sys.Process } fails { ExportError } {
     let (target, dry, commit, tag, force) = ("", false, false, false, false)
     for arg in args {
         match arg {

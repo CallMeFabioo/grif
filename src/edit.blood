@@ -104,7 +104,7 @@ priv fn encode_failure(e: GifError) -> ExportError {
 }
 
 /// Saves the composition visible at exactly `at_cs` as an original-resolution PNG.
-pub fn extract_png(input: str, at_cs: u64, stop: () -> bool) -> str needs { std.sys.Fs, WinSys } fails { ExportError } {
+pub fn extract_png(input: str, at_cs: u64, stop: () -> bool) -> str needs { std.sys.Fs, FileSys } fails { ExportError } {
     check_stop(stop)?
     let data = read_gif(input)?
     let found = gif_image_at(move data, at_cs, stop) catch { e => fail read_failure(e) }
@@ -118,7 +118,7 @@ pub fn extract_png(input: str, at_cs: u64, stop: () -> bool) -> str needs { std.
 
 /// Writes a new adjacent GIF without replacing the source or existing edits. `stop` is checked
 /// between frames, during long holds and immediately before publication.
-pub fn edit(input: str, options: EditOptions, stop: () -> bool) -> str needs { std.sys.Fs, WinSys } fails { ExportError } {
+pub fn edit(input: str, options: EditOptions, stop: () -> bool) -> str needs { std.sys.Fs, FileSys } fails { ExportError } {
     check_stop(stop)?
     let bytes = edit_gif(read_gif(input)?, options, stop)?
     publish_bytes(input, "edited", "gif", bytes.view_of(), stop)?
@@ -383,7 +383,7 @@ test "long delays split without disposing transparent patches too early" {
 }
 
 /// Whether the edit fails with `message`, or with anything when it is empty.
-priv fn edit_refused(input: str, options: EditOptions, stop: () -> bool, message: str) -> bool needs { std.sys.Fs, WinSys } {
+priv fn edit_refused(input: str, options: EditOptions, stop: () -> bool, message: str) -> bool needs { std.sys.Fs, FileSys } {
     try {
         let _ = edit(input, options, stop)?
         false
@@ -391,7 +391,7 @@ priv fn edit_refused(input: str, options: EditOptions, stop: () -> bool, message
 }
 
 test "exports skip taken names, keep the source and clean up after failures" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-edit")?
         defer d.close_quiet()
         let input = d.join("á.gif")?
@@ -422,7 +422,7 @@ test "exports skip taken names, keep the source and clean up after failures" {
 }
 
 test "png exports show the image visible at the source time" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-png")?
         defer d.close_quiet()
         let input = d.join("clip.gif")?

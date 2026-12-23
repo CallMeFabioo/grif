@@ -35,7 +35,7 @@ const OPTIMIZE_PROFILES: [OptimizeProfile; 8] = [
 
 /// Writes a separate adjacent GIF of at most `max_bytes`, returning its path only after
 /// finalization. Run on a worker. A target below the smallest usable attempt is an error.
-pub fn optimize(input: str, max_bytes: u64, stop: () -> bool) -> str needs { std.sys.Fs, WinSys } fails { ExportError } {
+pub fn optimize(input: str, max_bytes: u64, stop: () -> bool) -> str needs { std.sys.Fs, FileSys } fails { ExportError } {
     check_stop(stop)?
     if max_bytes == 0u64 { fail ExportError { message: "Choose a positive GIF size limit." } }
     let stat = std.sys.Fs.stat(input) catch { e => fail ExportError { message: "$e" } }
@@ -284,7 +284,7 @@ priv fn opt_total(images: [(Vec<u8>, u64)]) -> u64 {
 }
 
 test "an exact limit preserves every byte and avoids name collisions" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-opt-copy")?
         defer d.close_quiet()
         let input = d.join("recording.gif")?
@@ -306,7 +306,7 @@ test "an exact limit preserves every byte and avoids name collisions" {
 }
 
 test "dropped patches survive in later samples with the pause and loop count" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-opt-patches")?
         defer d.close_quiet()
         let input = d.join("recording.gif")?
@@ -335,7 +335,7 @@ test "dropped patches survive in later samples with the pause and loop count" {
 }
 
 test "long holds and disposals survive re-encoding" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-opt-disposals")?
         defer d.close_quiet()
         let input = d.join("recording.gif")?
@@ -365,7 +365,7 @@ priv fn opt_noise(mut seed: u32) -> u8 {
 }
 
 test "noisy motion needs smaller frames and keeps its duration" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-opt-noise")?
         defer d.close_quiet()
         let input = d.join("recording.gif")?
@@ -396,7 +396,7 @@ test "noisy motion needs smaller frames and keeps its duration" {
 }
 
 test "failed optimizations leave only the original" {
-    provide { std.sys.Host, WinSys } {
+    provide { std.sys.Host, Native } {
         let d = std.r#test.TempDir.with_prefix("grif-opt-errors")?
         defer d.close_quiet()
         let input = d.join("recording.gif")?

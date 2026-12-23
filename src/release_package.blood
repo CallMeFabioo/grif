@@ -164,10 +164,11 @@ priv fn compile_release(root: str, feed: str) needs { std.sys.Fs, std.sys.Proces
     fresh_folder("dist/build")?
     // A copy, so that the checkout never holds a release build's settings.
     let sources = "dist/build/sources"
-    for file in ["package.blood", "package.lock"] { copy_to(file, "$sources/$file")? }
+    for file in ["workspace.blood", "package.blood", "package.lock"] { copy_to(file, "$sources/$file")? }
     copy_tree("native", "$sources/native", "")?
     copy_tree("assets/fonts", "$sources/assets/fonts", "")?
     copy_tree("src", "$sources/src", ".blood")?
+    copy_tree("pkg", "$sources/pkg", ".blood")?
     write_file("$sources/src/build_info.blood", packaged_info(read_file("src/build_info.blood")?, feed)?)?
     let build = "$root\\dist\\build"
     // A database of its own: an old one can produce a broken program without an error.
@@ -188,7 +189,7 @@ priv fn check_exe(exe: [u8], version: semver.Version, private: [str]) fails { Ex
     }
 }
 
-priv fn inno_setup() -> str needs { WinSys, std.sys.Fs } fails { ExportError } {
+priv fn inno_setup() -> str needs { HostSys, std.sys.Fs } fails { ExportError } {
     for folder in [
         "${env_var("LOCALAPPDATA") ?? ""}\\Programs",
         env_var("ProgramFiles(x86)") ?? "",
@@ -200,7 +201,7 @@ priv fn inno_setup() -> str needs { WinSys, std.sys.Fs } fails { ExportError } {
     fail ExportError { message: "Inno Setup 6 not found. Install it with: winget install JRSoftware.InnoSetup" }
 }
 
-pub fn package_release(args: [str]) -> str needs { WinSys, ExeResources, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ExportError } {
+pub fn package_release(args: [str]) -> str needs { HostSys, ExeResources, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ExportError } {
     let o = package_options(args)?
     let version = project_version()?
     let label = version.to_str()

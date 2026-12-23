@@ -1,6 +1,7 @@
 # Grif
 
-Grif records one region on one Windows monitor and saves a local animated GIF.
+Grif records one region on one monitor and saves a local animated GIF. It is a Windows application; a
+macOS version is being built.
 The app ships as a per-user installer through [GitHub Releases](https://github.com/CallMeFabioo/grif/releases).
 
 Read [the migration notes](docs/blood-migration.md) first, and run `blood check`, `blood test` and
@@ -14,7 +15,8 @@ See [README.md](README.md) for the user workflow and [PLAN.md](PLAN.md) for scop
 
 | Task | Start with | Where to check the change |
 | --- | --- | --- |
-| Capture on Windows | `src/capture.blood`, `native/grif_win.c` | [Architecture](docs/architecture.md), `tests/desktop` |
+| Calls to the system | `src/native.blood`, `native/grif_win.c`, `native/grif_mac.m` | [Ports](docs/architecture.md#ports), and a build on each system |
+| Capture | `src/capture.blood`, `pkg/capture`, `native/` | [Architecture](docs/architecture.md), `tests/desktop` |
 | Selection, DPI and overlays | `src/geometry.blood`, `src/selector.blood`, `src/indicator.blood` | Module tests, `tests/desktop`, and a second monitor by hand |
 | Recording lifecycle | `src/session.blood`, `src/controller.blood`, `src/app.blood` | `src/controller_tests.blood` |
 | Timing, GIF output and cleanup | `src/pipeline.blood`, `src/timeline.blood`, `src/encoder.blood`, `src/output.blood` | `src/pipeline_tests.blood` and `tests/desktop` |
@@ -26,10 +28,11 @@ See [README.md](README.md) for the user workflow and [PLAN.md](PLAN.md) for scop
 
 ## Scope and stack
 
-- Initial platform: Windows, first validated on Windows 11 x64. Do not promise Windows 10 support before testing it.
-- Language: Blood, with every Windows call in `native/grif_win.c`. Grif was written in Rust until the tag `v0.6.1`.
+- Released platform: Windows, validated on Windows 11 x64. Do not promise Windows 10 support before testing it.
+- In progress, decided with the user on 2026-12-23: macOS on Apple Silicon. Only `--record-region` works there; do not promise more. Linux comes later.
+- Language: Blood, with every system call behind the ports of `src/native.blood`: `native/grif_win.c` on Windows, `native/grif_mac.m` on macOS. Grif was written in Rust until the tag `v0.6.1`.
 - UI: Blood's `pkg/ui` for ordinary windows, and native layered windows for the selector and the recording controls.
-- The recording pipeline uses Windows Graphics Capture and Grif's own GIF encoder.
+- The recording pipeline uses Windows Graphics Capture or ScreenCaptureKit, and Grif's own GIF encoder.
 - Do not introduce Electron, Tauri, WebView, a remote backend, or FFmpeg without discussing the need with the user.
 - The application must work locally; do not send captures, GIFs, or telemetry to external services without explicit authorization.
 - Authorized network use (decided with the user, 2026-12-11): the update check reads the project's GitHub releases over HTTPS (`latest.json`, `latest.json.sig`, the installer), with a switch to turn it off. Do not add other network calls, or send anything in these, without discussing it.
@@ -43,8 +46,8 @@ See [README.md](README.md) for the user workflow and [PLAN.md](PLAN.md) for scop
 
 ## Architecture and behavior
 
-- Separate UI, session controller, Windows capture, GIF encoding, and settings persistence.
-- Prefer capability-based modules; do not create speculative cross-platform abstractions.
+- Separate UI, session controller, native capture, GIF encoding, and settings persistence.
+- Prefer capability-based modules; do not create speculative cross-platform abstractions. A port gets an operation when a system needs it, and a function declares only the ports it uses (`Native` is for `main`, tests and `run_app`).
 - Model phases with an explicit enum: idle, selecting, starting, recording, finishing, done, and error. Each variant carries only valid data.
 - Prevent simultaneous sessions. Identify sessions in asynchronous responses to ignore late events from previous sessions.
 - Keep heavy operations and encoding off the UI thread. Use channels with capacity limits and a byte budget.

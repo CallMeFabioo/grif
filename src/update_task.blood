@@ -39,7 +39,9 @@ fn feed_due(feed: Feed, last: Option<(Feed, u64)>, now: u64) -> bool {
 /// Answers the app's orders and, in an installed copy, watches the feed while the settings allow
 /// it. Runs until `orders` closes. Other copies look only when asked.
 pub fn update_task(orders: std.sync.Channel<UpdateOrder>, app: std.sync.Sink<AppMail>, shell: u64, config: str) needs {
-    WinSys,
+    ShellSys,
+    HttpSys,
+    HostSys,
     WebGet,
     std.sys.Fs,
     std.sys.Clock,
@@ -47,7 +49,7 @@ pub fn update_task(orders: std.sync.Channel<UpdateOrder>, app: std.sync.Sink<App
     let watching = match updates_unavailable() {
         .None => true,
         .Some(why) => {
-            WinSys.log("update: off ($why)")
+            HostSys.log("update: off ($why)")
             false
         }
     }
@@ -109,7 +111,7 @@ pub fn update_task(orders: std.sync.Channel<UpdateOrder>, app: std.sync.Sink<App
                     }
                     // Said once, not at every look: the feed may be out of reach for a while.
                     .Err(message) => if message != last_error {
-                        WinSys.log("update: $message")
+                        HostSys.log("update: $message")
                         last_error = message
                     },
                 }

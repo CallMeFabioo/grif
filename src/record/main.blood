@@ -1,0 +1,22 @@
+//! Entry point of the recorder without windows: only `--record-region`. It is what macOS can run
+//! until the app has its interface there.
+namespace grif.record
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, grif.Native } {
+        let args = std.os.args()
+        try {
+            let .Some(area) = grif.arg_value(args, "--record-region") else {
+                fail grif.CliError { message: grif.CLI_USAGE }
+            }
+            std.sys.Stdio.write_out("${grif.record_command(args, area)?}\n")?
+            0u8
+        } catch {
+            grif.CliError { message } => {
+                std.sys.Stdio.eprintln("error: $message")
+                1u8
+            }
+            std.sys.IoError { .. } => 1u8
+        }
+    }
+}

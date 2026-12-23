@@ -1,0 +1,145 @@
+//! `Frames.next` against a system that does anything it may, at the worst moments.
+namespace capture
+
+/// A system that waits as `grif_capture_next` does in `native/grif_win.c`: look, sleep on an auto-reset
+/// event, look again. `script` says what happens just before each step, one byte each: 1 delivers a
+/// frame, 2 changes the resolution, 3 closes the capture, 4 wakes the waiter for no reason.
+priv struct Sim {
+    script: Vec<u8>
+    at: u64
+    frames: u64
+    resized: bool
+    closed: bool
+    signal: bool
+}
+
+priv fn Sim.new(script: [u8]) -> Sim {
+    let own: Vec<u8> = []
+    for event in script { own.push(event) }
+    Sim { script: own, at: 0u64, frames: 0u64, resized: false, closed: false, signal: false }
+}
+
+priv fn Sim.live(mut s: Sim) {
+    let event = s.script.get(s.at) ?? 0u8
+    s.at += 1u64
+    if s.closed || event == 0u8 || event > 4u8 { return }
+    if event == 1u8 { s.frames += 1u64 }
+    if event == 2u8 { s.resized = true }
+    if event == 3u8 { s.closed = true }
+    s.signal = true
+}
+
+/// Whether the next look has something to tell.
+priv fn Sim.news(s: Sim) -> bool { s.closed || s.resized || s.frames > 0u64 }
+
+priv fn Sim.look(mut s: Sim) -> Taken {
+    s.live()
+    if s.closed { return .Closed }
+    if s.resized {
+        // Told once: a still screen brings no other frame of the wrong size.
+        s.resized = false
+        return .Resized
+    }
+    if s.frames == 0u64 { return .Empty }
+    s.frames -= 1u64
+    .Frame { ticks: s.at.to_i64() }
+}
+
+priv fn Sim.next(mut s: Sim, ms: u32) -> Taken needs { std.sys.Clock } {
+    let first = s.look()
+    if first != Taken.Empty { return first }
+    if !s.signal {
+        s.live()
+        std.sys.Clock.sleep(std.time.millis((if s.signal { ms / 2u32 } else { ms }).to_i64()))
+    }
+    s.signal = false
+    s.look()
+}
+
+priv const WAIT_MS: u32 = 50u32
+
+/// The first broken promise of a few calls in a row, or "". Without `kept`, every call starts over, as
+/// when the program asks the system directly and takes its word.
+priv fn broken(kept: bool, script: [u8]) -> str needs { std.sys.Clock } {
+    let system = Sim.new(script)
+    let f = Frames.new()
+    let ended: Option<Next> = .None
+    for _ in 0u64..5u64 {
+        let news = system.news()
+        let start = std.sys.Clock.now()
+        let next = if kept {
+            f.next(WAIT_MS) { ms => system.next(ms) }
+        } else {
+            match system.next(WAIT_MS) {
+                .Empty => Next.Idle,
+                .Frame { ticks } => Next.Frame { ticks },
+                .Resized => Next.Resized,
+                .Closed => Next.Closed,
+                .Failed => Next.Failed,
+            }
+        }
+        let waited = (std.sys.Clock.now() - start) / NS_PER_MS
+        if waited > WAIT_MS.to_u64() { return "waited past the timeout" }
+        if ended is .Some(ending) {
+            if next != ending || waited != 0u64 { return "went on after the end" }
+            continue
+        }
+        if news && waited > 0u64 { return "slept through news" }
+        if next == Next.Idle && waited < WAIT_MS.to_u64() { return "idle before the timeout" }
+        if next == Next.Idle && system.news() { return "idle with news" }
+        if next == Next.Resized || next == Next.Closed { ended = .Some(next) }
+    }
+    ""
+}
+
+priv fn random_script(mut t: std.Tape) -> Vec<u8> { t.vec<u8>(16u64) { mut t => t.pick(5u64).to_u8() } }
+
+test "no order of events breaks a promise" {
+    provide { std.sys.Clock.Test } {
+        verify.property(seed: 3, trials: 20000) { mut t => broken(true, random_script(mut t)) == "" }
+    }
+}
+
+test "every short order of events keeps the promises" {
+    provide { std.sys.Clock.Test } {
+        // All 5^7 scripts of seven moments.
+        let script = [0u8; 7]
+        let first = ""
+        for n in 0u64..78_125u64 {
+            let rest = n
+            for i in 0u64..7u64 {
+                script[i] = (rest % 5u64).to_u8()
+                rest /= 5u64
+            }
+            let wrong = broken(true, script)
+            if wrong != "" && first == "" { first = "script $n: $wrong" }
+        }
+        assert first == ""
+    }
+}
+
+test "asking Windows directly breaks both promises" {
+    provide { std.sys.Clock.Test } {
+        let proof = verify.check(.{ name: "wait", seed: 3u64, trials: 20000u64 }) { mut t =>
+            broken(false, random_script(mut t)) == ""
+        }
+        verify.breaks("wait", proof, .{}).assert_caught()
+        assert broken(false, [0u8, 4u8]) == "idle before the timeout"
+        assert broken(false, [2u8]) == "went on after the end"
+    }
+}
+
+test "a call after the end does not ask the system" {
+    provide { std.sys.Clock.Test } {
+        let f = Frames.new()
+        let asked = 0u64
+        for _ in 0u64..3u64 {
+            let next = f.next(WAIT_MS) { _ms =>
+                asked += 1u64
+                Taken.Failed
+            }
+            assert next == Next.Failed
+        }
+        assert asked == 1u64
+    }
+}

@@ -56,7 +56,7 @@ pub enum ShortcutError {
 }
 
 /// The message shown to the user.
-pub fn ShortcutError.message(e: ShortcutError) -> str needs { WinSys } {
+pub fn ShortcutError.message(e: ShortcutError) -> str needs { HostSys } {
     match e {
         .Invalid { text } => "invalid shortcut \"$text\"",
         .NeedsModifier { text } => "$text needs Ctrl, Alt or Super",

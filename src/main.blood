@@ -2,7 +2,7 @@
 namespace grif
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, WinSys, WebGet.WinHttp } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, Native, WebGet.WinHttp } {
         let args = std.os.args()
         if arg_value(args, "--record-region") is .Some(area) {
             return try {
@@ -31,7 +31,7 @@ pub fn main() -> u8 {
             }
         }
         // The running copy has been told; without one there is nothing to quit.
-        if WinSys.claim_instance(if quit { 1u32 } else { 0u32 }) == 0i32 || quit { return 0u8 }
+        if HostSys.claim_instance(if quit { 1u32 } else { 0u32 }) == 0i32 || quit { return 0u8 }
         try {
             run_app(launch)?
             0u8

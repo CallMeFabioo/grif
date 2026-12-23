@@ -1,6 +1,6 @@
 # Contributing to Grif
 
-Grif is a Windows desktop application. It is written in [Blood](https://github.com/anomalyco/blood), with its Windows calls in `native/grif_win.c`. A global shortcut opens a region selector, the selected area is recorded locally, and the result is written as a GIF.
+Grif is a Windows desktop application. It is written in [Blood](https://github.com/anomalyco/blood), with its system calls in `native/`. A global shortcut opens a region selector, the selected area is recorded locally, and the result is written as a GIF.
 
 Start with the project map and the current evidence before changing code.
 

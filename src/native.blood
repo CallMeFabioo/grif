@@ -1,0 +1,212 @@
+//! The operating system behind small ports, and the desktop queries over them.
+namespace grif
+
+// The ports: what Grif asks of the operating system, one service for each capability. Each system
+// implements the same C functions, `native/grif_win.c` on Windows and `native/grif_mac.m` on macOS.
+// Handles are opaque non-zero words. The services are shareable because the functions keep no
+// unguarded global state.
+
+/// Displays, the pointer and the windows under it, in physical desktop pixels.
+pub shareable extern service DisplaySys {
+    fn enable_dpi_awareness() = "grif_enable_dpi_awareness"
+    fn monitor_at(x: i32, y: i32) -> i64 = "grif_monitor_at"
+    fn monitor_geometry(monitor: i64, mut out: [i32]) -> i32 = "grif_monitor_geometry"
+    fn cursor(mut out: [i32]) -> i32 = "grif_cursor"
+    fn window_at(x: i32, y: i32, mut out: [i32]) -> i32 = "grif_window_at"
+    fn ticks() -> i64 = "grif_ticks"
+}
+
+/// Capture of one display's crop. A handle belongs to one task at a time.
+pub shareable extern service CaptureSys {
+    fn start(monitor: i64, x: u32, y: u32, w: u32, h: u32, cursor: u32, mut handle: u64) -> i32 =
+        "grif_capture_start"
+    fn next(handle: u64, timeout_ms: u32, mut out: [u8], mut ticks: i64) -> i32 = "grif_capture_next"
+    fn stop(handle: u64) = "grif_capture_stop"
+    fn warm(on: u32) = "grif_capture_warm"
+}
+
+/// Presses and wheel turns over the recorded area, for the demo effects. Never changes input.
+pub shareable extern service InputSys {
+    fn start(x: i32, y: i32, w: i32, h: i32, flags: u32, mut handle: u64) -> u32 = "grif_input_start"
+    fn next(handle: u64, mut out: [i32]) -> i32 = "grif_input_next"
+    fn stop(handle: u64) = "grif_input_stop"
+}
+
+/// The selector and the recording controls, drawn from a list of shapes.
+pub shareable extern service OverlaySys {
+    fn open(handle: u64, slot: u32, x: i32, y: i32, w: i32, h: i32, flags: u32) -> u32 = "grif_overlay_open"
+    fn close(handle: u64, slot: u32) = "grif_overlay_close"
+    fn draw(handle: u64, slot: u32, words: [i64], text: [u8]) -> u32 = "grif_overlay_draw"
+    fn cursor(handle: u64, slot: u32, cursor: u32) = "grif_overlay_cursor"
+    fn text_width(text: [u8], height: u32, weight: u32) -> i32 = "grif_text_width"
+}
+
+/// The icon with its menu and notices, the global shortcuts, and the queue of what the user did.
+pub shareable extern service ShellSys {
+    fn start(rgba: [u8], size: u32, tip: [u8], mut handle: u64) -> u32 = "grif_shell_start"
+    fn stop(handle: u64) = "grif_shell_stop"
+    fn shown(handle: u64) -> i32 = "grif_shell_shown"
+    fn tooltip(handle: u64, tip: [u8]) -> u32 = "grif_shell_tooltip"
+    fn menu_add(handle: u64, kind: u32, id: [u8], label: [u8]) -> u32 = "grif_shell_menu_add"
+    fn menu_end(handle: u64, keep: u32) = "grif_shell_menu_end"
+    fn register(handle: u64, id: u32, mods: u32, scan: u32) -> u32 = "grif_shell_register"
+    fn unregister(handle: u64, id: u32) -> u32 = "grif_shell_unregister"
+    fn next(handle: u64, timeout_ms: u32, mut out: [u8], mut info: [i32]) -> i32 = "grif_shell_next"
+    fn notice(handle: u64, title: [u8], text: [u8], error: u32) -> u32 = "grif_shell_notice"
+    fn wake(handle: u64) = "grif_shell_wake"
+}
+
+/// What `pkg/ui` leaves out for ordinary windows: theme, icon, fonts, focus, folder dialog, key recorder.
+pub shareable extern service WindowSys {
+    fn font_file(index: u32, mut out: [u8]) -> u64 = "grif_font_file"
+    fn dark_mode() -> i32 = "grif_dark_mode"
+    fn dress(title: [u8], w: i32, h: i32, corner: u32, rgba: [u8], size: u32) -> i32 = "grif_dress"
+    fn pick_folder(title: [u8], from: [u8], mut out: [u8], mut written: u32) -> i32 = "grif_pick_folder"
+    fn cancel_dialog() -> u32 = "grif_cancel_dialog"
+    fn front(title: [u8], above: u32) = "grif_front"
+    fn keys_watch(on: u32) -> u32 = "grif_keys_watch"
+    fn keys_next(mut out: [u32]) -> i32 = "grif_keys_next"
+}
+
+/// File actions of the desktop, and the rename that never replaces a file.
+pub shareable extern service FileSys {
+    fn move_new(from: [u8], to: [u8]) -> u32 = "grif_move_new"
+    fn open(path: [u8]) -> u32 = "grif_open"
+    fn reveal(path: [u8]) -> u32 = "grif_reveal"
+    fn recycle(path: [u8]) -> i32 = "grif_recycle"
+    fn copy_file(path: [u8]) -> i32 = "grif_copy_file"
+    fn drag_file(path: [u8]) -> i32 = "grif_drag_file"
+    fn offered_file(path: [u8], mut out: [u8], mut count: u32, mut written: u32) -> i32 = "grif_offered_file"
+}
+
+/// HTTPS requests with the system's TLS and proxy settings.
+pub shareable extern service HttpSys {
+    fn get(
+        host: [u8],
+        port: u16,
+        path: [u8],
+        agent: [u8],
+        mut handle: u64,
+        mut status: u32,
+        mut length: i64,
+    ) -> u32 = "grif_http_get"
+    fn read(handle: u64, mut out: [u8], mut read: u32) -> u32 = "grif_http_read"
+    fn close(handle: u64) = "grif_http_close"
+}
+
+/// Starting with the user's session.
+pub shareable extern service AutostartSys {
+    fn exists(key: [u8], name: [u8]) -> i32 = "grif_run_exists"
+    fn set(key: [u8], name: [u8], command: [u8]) -> u32 = "grif_run_set"
+    fn delete(key: [u8], name: [u8]) -> u32 = "grif_run_delete"
+    fn drop_empty(key: [u8]) -> u32 = "grif_run_drop_empty"
+}
+
+/// The process and its surroundings.
+pub shareable extern service HostSys {
+    fn local_time(mut out: [u16]) = "grif_local_time"
+    fn error_text(code: u32, mut out: [u8]) -> u64 = "grif_error_text"
+    fn exe_path(mut out: [u8]) -> u64 = "grif_exe_path"
+    fn env(name: [u8], mut out: [u8]) -> i64 = "grif_env"
+    fn log(text: [u8]) = "grif_log"
+    fn drop_own_console() = "grif_drop_own_console"
+    fn claim_instance(quit: u32) -> i32 = "grif_claim_instance"
+    fn run(path: [u8], arguments: [u8]) -> u32 = "grif_run"
+}
+
+/// Every port, for `main` and tests to provide. Functions name only the ports they use.
+pub bundle Native = {
+    DisplaySys,
+    CaptureSys,
+    InputSys,
+    OverlaySys,
+    ShellSys,
+    WindowSys,
+    FileSys,
+    HttpSys,
+    AutostartSys,
+    HostSys,
+}
+
+/// An environment variable. Blood's own service for this cannot be used from every task.
+pub fn env_var(name: str) -> Option<str> needs { HostSys } {
+    let out: Vec<u8> = Vec.filled(98_304u64, 0u8)
+    let n = HostSys.env(name, mut out)
+    if n < 0i64 { return .None }
+    try { .Some(std.text.from_utf8_slice(out.view_of()[0u64..n.to_u64()])?) } catch { std.Malformed { .. } => .None }
+}
+
+/// The file with weight `index` of Inter: 0 regular, 1 medium, 2 semibold.
+pub fn inter_file(index: u32) -> Option<str> needs { WindowSys } {
+    let out: Vec<u8> = Vec.filled(1024u64, 0u8)
+    let n = WindowSys.font_file(index, mut out)
+    if n == 0u64 { return .None }
+    try { .Some(std.text.from_utf8_slice(out.view_of()[0u64..n])?) } catch { std.Malformed { .. } => .None }
+}
+
+/// The folder for temporary files.
+pub fn temp_dir() -> str needs { HostSys } { env_var("TMP") ?? env_var("TEMP") ?? "." }
+
+/// Monitor containing the point in global physical pixels.
+pub fn monitor_at(x: i32, y: i32) -> Option<i64> needs { DisplaySys } {
+    let monitor = DisplaySys.monitor_at(x, y)
+    if monitor == 0i64 { .None } else { .Some(monitor) }
+}
+
+/// Physical geometry of a monitor by its `HMONITOR`; `None` if it no longer exists.
+pub fn monitor_geometry(monitor: i64) -> Option<MonitorGeometry> needs { DisplaySys } {
+    let out = [0i32; 5]
+    if DisplaySys.monitor_geometry(monitor, mut out) == 0i32 || out[2u64] <= 0i32 || out[3u64] <= 0i32 { return .None }
+    .Some(MonitorGeometry {
+        origin: (out[0u64], out[1u64]),
+        size: (out[2u64].to_u32(), out[3u64].to_u32()),
+        scale: out[4u64].to_f64() / 96.0,
+    })
+}
+
+/// Cursor position in global physical pixels.
+pub fn cursor_pos() -> (i32, i32) needs { DisplaySys } {
+    cursor_now() ?? (0i32, 0i32)
+}
+
+/// Like `cursor_pos`, but `None` when Windows does not tell, as on the lock screen.
+pub fn cursor_now() -> Option<(i32, i32)> needs { DisplaySys } {
+    let out = [0i32; 2]
+    if DisplaySys.cursor(mut out) == 0i32 { return .None }
+    .Some((out[0u64], out[1u64]))
+}
+
+/// Local date and time for the file name.
+pub fn local_stamp() -> Stamp needs { HostSys } {
+    let t = [0u16; 6]
+    HostSys.local_time(mut t)
+    Stamp {
+        year: t[0u64],
+        month: t[1u64].to_u8(),
+        day: t[2u64].to_u8(),
+        hour: t[3u64].to_u8(),
+        minute: t[4u64].to_u8(),
+        second: t[5u64].to_u8(),
+    }
+}
+
+test "the program clock and the capture timestamps share one time base" {
+    provide { std.sys.Host, Native } {
+        let before = DisplaySys.ticks()
+        let now = clock_ticks()
+        let after = DisplaySys.ticks()
+        // One tick of slack for rounding to 100 ns.
+        assert before - 1i64 <= now && now <= after + 1i64
+    }
+}
+
+test "the primary monitor contains the origin" {
+    provide { Native } {
+        let .Some(monitor) = monitor_at(0i32, 0i32) else { assert false; return }
+        let .Some(geometry) = monitor_geometry(monitor) else { assert false; return }
+        assert geometry.origin == (0i32, 0i32)
+        assert geometry.scale >= 1.0
+        assert monitor_geometry(0i64) is .None
+        assert local_stamp().year >= 2026u16
+    }
+}

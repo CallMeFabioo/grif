@@ -1,0 +1,9 @@
+/// Waiting for the frames of a screen capture, the same way on every system. No C in here: the
+/// program passes the call that asks the system. See `src/frames.blood` for the promises.
+Package {
+    name: "capture"
+    version: "0.1.0"
+    src: "src"
+    deps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

@@ -16,14 +16,33 @@ blood lint
 
 `blood test` covers the state machine, geometry, timing, queue limits, output files, GIF encoding and
 decoding, settings, update manifests, and windows without a screen. It uses synthetic frames and folders of
-its own. Two files try random cases and shrink a failure to its shortest form:
+its own. Three files try random cases and shrink a failure to its shortest form:
 
 - `src/controller_tests.blood` sends clicks, keys and late or failed background answers to the controller in
   any order, and checks that the windows and the live capture always match the session.
+- `pkg/capture/src/frames_tests.blood` delivers frames, resizes and endings at any moment of a wait, and checks
+  what the wait promises.
 - `src/pipeline_tests.blood` records random frames into real files, with small queues, long still stretches
   and names already in use, then decodes each GIF to check its time, order and files.
 
 A failure prints a `bt1_...` replay token. Keep it when reporting the failure.
+
+### On macOS
+
+`grif.main` does not build there yet. On a Mac with Apple Silicon and Blood 0.0.19, check and record with:
+
+```sh
+blood check
+blood build grif.record.main --release -o grif-record
+./grif-record --record-region 0,0,640,400 --seconds 3 --output-dir .
+```
+
+macOS asks for the Screen Recording permission first. It belongs to the program that starts the recorder,
+such as the terminal. Blood 0.0.19 refuses a `package.lock` written on Windows
+([blood#633](https://github.com/anomalyco/blood/issues/633)): run `blood pkg lock` on the Mac and do not
+commit the result. In `blood test`, the tests that reach a port without a macOS side do not link.
+
+### Lint
 
 `blood lint` exits 1 because of `unwired_export` warnings and style advice. Any other warning is a
 regression, and CI fails on it.
@@ -59,6 +78,7 @@ says why. After changing the layout of a window, update the positions at the top
 Check these by hand when a change touches them, and say in the pull request what you tried:
 
 - a second monitor, a negative monitor origin, and scales other than 100%;
+- a resolution change while recording: the recording stops and is saved;
 - click and zoom effects from real clicks;
 - a real restart of Explorer (the tests send its message), Windows 10, Narrator and NVDA.
 

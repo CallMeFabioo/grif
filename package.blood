@@ -4,16 +4,22 @@ Package {
     version: "0.7.0"
     src: "src"
     deps: [
+        Dep { name: "capture", source: .Path { path: "pkg/capture" } }
         Dep { name: "semver", source: .Blood }
         Dep { name: "image", source: .Blood }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
     ]
-    // Windows services: monitors, Windows Graphics Capture, WinHTTP, file actions, start with Windows, tray,
-    // windows. `libvcruntime` is linked in, so grif.exe needs no Visual C++ runtime installed.
+    // The ports of `src/native.blood`, one file for each system. On Windows `libvcruntime` is linked in, so
+    // grif.exe needs no Visual C++ runtime installed.
     ffi: Ffi {
-        symbols: ["grif_win_*", "BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW"]
+        symbols: ["grif_*", "BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW"]
+        macos: Link {
+            c_sources: ["native/grif_mac.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-unused-parameter"]
+            frameworks: ["AppKit", "CoreGraphics", "CoreMedia", "CoreVideo", "ScreenCaptureKit"]
+        }
         windows: Link {
             c_sources: ["native/grif_win.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]

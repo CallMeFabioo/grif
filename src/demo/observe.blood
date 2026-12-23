@@ -2,7 +2,7 @@
 //! effects for them. Nothing is observed while the recording is paused.
 namespace grif
 
-/// `grif_win_input_start` flags.
+/// `grif_input_start` flags.
 const WATCH_CLICKS: u32 = 1u32
 const WATCH_WHEEL: u32 = 2u32
 const WATCH_SHORTCUTS: u32 = 4u32
@@ -25,19 +25,19 @@ pub fn Demo.new(target: Target, options: DemoOptions) -> Demo {
 }
 
 /// Stops observing and drops every pending event and animation. Also ends the last use.
-pub fn Demo.pause(mut d: Demo) needs { WinSys } {
-    if d.watch != 0u64 { WinSys.input_stop(d.watch) }
+pub fn Demo.pause(mut d: Demo) needs { InputSys } {
+    if d.watch != 0u64 { InputSys.stop(d.watch) }
     d.watch = 0u64
     d.effects.clear()
 }
 
 /// Starts observing; fails with a Win32 error code.
-pub fn Demo.resume(mut d: Demo) -> () needs { WinSys } fails { CaptureError } {
+pub fn Demo.resume(mut d: Demo) -> () needs { InputSys } fails { CaptureError } {
     let flags = watch_flags(d.options)
     // The halo only needs the pointer's position when a frame is drawn.
     if d.watch != 0u64 || flags == 0u32 { return }
     let watch = 0u64
-    let code = WinSys.input_start(d.area.x, d.area.y, d.area.w, d.area.h, flags, mut watch)
+    let code = InputSys.start(d.area.x, d.area.y, d.area.w, d.area.h, flags, mut watch)
     if code != 0u32 { fail CaptureError.Effects { code } }
     d.watch = watch
 }
@@ -50,10 +50,10 @@ priv fn watch_flags(o: DemoOptions) -> u32 {
 }
 
 /// Draws the effects over a fresh masked crop at `now_ms` of active recording.
-pub fn Demo.apply(mut d: Demo, mut frame: RgbaFrame, now_ms: u64) needs { WinSys } {
+pub fn Demo.apply(mut d: Demo, mut frame: RgbaFrame, now_ms: u64) needs { DisplaySys, InputSys } {
     if d.watch != 0u64 {
         let raw = [0i32; 4]
-        while WinSys.input_next(d.watch, mut raw) != 0i32 {
+        while InputSys.next(d.watch, mut raw) != 0i32 {
             if demo_event(raw) is .Some(event) { d.effects.accept(event, d.options, now_ms) }
         }
     }

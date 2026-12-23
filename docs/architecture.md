@@ -53,6 +53,7 @@ for publication.
 | [`src/recent.blood`](../src/recent.blood) | Recent GIF paths and history cleanup |
 | [`src/file_actions.blood`](../src/file_actions.blood) | Drag, clipboard, rename and recycling |
 | [`src/capture.blood`](../src/capture.blood) | Live recording: crop, masks, timestamps, and stop handling |
+| [`pkg/capture`](../pkg/capture/src/frames.blood) | A package of its own: what waiting for a frame promises, on every system |
 | [`src/demo.blood`](../src/demo.blood) | Effects from the mouse and keyboard on masked frames, with `src/demo/` |
 | [`src/replay.blood`](../src/replay.blood) | Bounded rolling history of self-contained compressed GIF frames |
 | [`src/pipeline.blood`](../src/pipeline.blood) | Timeline, backpressure, encoder ownership, finalization, and publication |
@@ -62,8 +63,41 @@ for publication.
 | [`src/settings.blood`](../src/settings.blood) | JSON settings defaults, validation, and saving |
 | [`src/update.blood`](../src/update.blood) | Feed parsing, Ed25519 verification, installer hashing, and update outcome notes |
 | [`src/net.blood`](../src/net.blood) | HTTPS-only requests used by the update subsystem |
-| [`src/win.blood`](../src/win.blood) | The functions of `native/grif_win.c`, which holds every COM, WinRT and Win32 call |
+| [`src/native.blood`](../src/native.blood) | The [ports](#ports): what Grif asks of the operating system |
+| [`src/record/main.blood`](../src/record/main.blood) | A recorder without windows, for macOS until the app has its interface there |
 | [`src/version.blood`](../src/version.blood) | Version and build label |
+
+## Ports
+
+`src/native.blood` declares one service for each capability of the operating system. A function names
+the ports it uses in `needs`, so its signature shows what it can touch. `main` and the tests provide
+all of them as `Native`.
+
+| Port | What it does | macOS |
+| --- | --- | --- |
+| `DisplaySys` | Displays, the pointer and the window under it | Yes, except the window |
+| `CaptureSys` | Frames of one display's crop | Yes |
+| `FileSys` | Rename without replacing, open, reveal, recycle, copy and drag | Only the rename |
+| `HostSys` | Local time, environment, log, error texts, single instance, launching a program | The first four |
+| `InputSys` | Presses and wheel turns, for the demo effects | No: refuses to start |
+| `OverlaySys` | The selector and the recording controls | No |
+| `ShellSys` | Tray icon, menu, notices and global shortcuts | No |
+| `WindowSys` | Theme, icon, fonts, focus, folder dialog and key recorder for ordinary windows | No |
+| `HttpSys` | HTTPS for the update check | No |
+| `AutostartSys` | Starting with the user's session | No |
+
+Every system implements the same C functions, named `grif_*`. A program links only the functions it
+reaches, so on macOS `grif.record.main` builds and `grif.main` does not yet.
+
+ScreenCaptureKit takes the crop in points, and Grif keeps pixels: `native/grif_mac.m` divides by the
+display's scale. It keeps only the latest frame, stamped with the same clock as Blood's, and leaves
+Grif's own windows out of the capture. macOS lists Grif among the applications to leave out only once it
+has a window.
+
+`grif_capture_next` may come back early without a frame, and may forget that the capture ended.
+`capture.Frames` waits again until the timeout has passed and keeps the ending, so
+`src/capture.blood` sees the same behavior on every system. Its tests run it against a copy of the
+Windows wait, in every short order of events. They do not test the C code itself.
 
 ## Session lifecycle
 
@@ -94,7 +128,8 @@ The user can dismiss a result or error, or start a new session directly from eit
    renders a copy of the latest masked crop even on a still screen. Masks are applied again
    after zoom. Pausing drops the input observer and pending animations.
 8. Stop freezes active time. The worker stops capture and finalizes the last frame up to that
-   instant. A discarded recording stops the same way and removes its file.
+   instant. A discarded recording stops the same way and removes its file. A change of the
+   monitor's resolution also stops the recording and saves what came before it.
 9. A successful finish records the path and optionally copies the file on the worker. A
    successful copy-only session returns to idle. A failed automatic copy opens the result with
    an error and keeps the saved GIF. Preview and export workers stop when their result closes.

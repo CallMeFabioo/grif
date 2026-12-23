@@ -1,0 +1,65 @@
+//! The wait for the next frame of a capture.
+//!
+//! `Frames.next` promises that:
+//! - `Idle` means the whole timeout passed without a frame;
+//! - `Resized`, `Closed` and `Failed` are final: every later call answers the same;
+//! - it returns as soon as there is something to tell, and never waits past the timeout.
+namespace capture
+
+/// What a system has at this moment.
+@derive(Copy, Eq, std.Show)
+pub enum Taken {
+    Empty
+    /// `take` stored the pixels; `ticks` is when the system composed them.
+    Frame { ticks: i64 }
+    /// The display no longer has the size or scale it had when the capture started.
+    Resized
+    /// The display is gone or the system ended the capture.
+    Closed
+    Failed
+}
+
+/// What a wait brought.
+@derive(Copy, Eq, std.Show)
+pub enum Next {
+    Frame { ticks: i64 }
+    Idle
+    Resized
+    Closed
+    Failed
+}
+
+/// The frames of one capture. One task at a time.
+pub struct Frames {
+    priv ended: Option<Next>
+}
+
+pub fn Frames.new() -> Frames { Frames { ended: .None } }
+
+/// Waits up to `timeout_ms` for the next frame.
+///
+/// `take` asks the system and keeps the pixels: it waits at most the given milliseconds and may come back `Empty` early,
+/// but must not sleep through news.
+pub fn Frames.next(mut f: Frames, timeout_ms: u32, take: |u32| -> Taken) -> Next needs { std.sys.Clock } {
+    if f.ended is .Some(ending) { return ending }
+    let now = std.sys.Clock.now()
+    let until = now + timeout_ms.to_u64() * NS_PER_MS
+    loop {
+        let left = ((until - now + NS_PER_MS - 1u64) / NS_PER_MS).to_u32()
+        let ending = match take(left) {
+            .Frame { ticks } => return .Frame { ticks },
+            .Empty => {
+                now = std.sys.Clock.now()
+                if now >= until { return .Idle }
+                continue
+            }
+            .Resized => Next.Resized,
+            .Closed => Next.Closed,
+            .Failed => Next.Failed,
+        }
+        f.ended = .Some(ending)
+        return ending
+    }
+}
+
+priv const NS_PER_MS: u64 = 1_000_000u64

@@ -71,7 +71,7 @@ pub service WebGet {
 
 /// Downloads through WinHTTP: system TLS and proxy settings, and nothing sent but the request
 /// line and Grif's User-Agent.
-pub layer WebGet.WinHttp: WebGet needs { WinSys } {
+pub layer WebGet.WinHttp: WebGet needs { HttpSys } {
     fn get(url: str, limit: u64) -> Vec<u8> fails { WebError } {
         let out: Vec<u8> = Vec.new()
         web_read(url, limit, |chunk| out.push_bytes(chunk))?
@@ -80,22 +80,22 @@ pub layer WebGet.WinHttp: WebGet needs { WinSys } {
 }
 
 /// Reads the body of a `200` answer in pieces, refusing more than `limit` bytes.
-pub fn web_read(url: str, limit: u64, each: ([u8]) -> ()) needs { WinSys } fails { WebError } {
+pub fn web_read(url: str, limit: u64, each: ([u8]) -> ()) needs { HttpSys } fails { WebError } {
     let parsed = HttpsUrl.parse(url) catch { e => fail WebError.Url { error: e } }
     let agent = "Grif/${GRIF_VERSION} (+https://github.com/CallMeFabioo/grif)"
     let handle = 0u64
     let status = 0u32
     let length = 0i64
-    let code = WinSys.http_get(parsed.host, parsed.port, parsed.path, agent, mut handle, mut status, mut length)
+    let code = HttpSys.get(parsed.host, parsed.port, parsed.path, agent, mut handle, mut status, mut length)
     if code != 0u32 { fail WebError.Network { code } }
-    defer WinSys.http_close(handle)
+    defer HttpSys.close(handle)
     if status != 200u32 { fail WebError.Status { status } }
     if length >= 0i64 && length.to_u64() > limit { fail WebError.TooLarge }
     let chunk: Vec<u8> = Vec.filled(65_536u64, 0u8)
     let total = 0u64
     loop {
         let read = 0u32
-        let failed = WinSys.http_read(handle, mut chunk, mut read)
+        let failed = HttpSys.read(handle, mut chunk, mut read)
         if failed != 0u32 { fail WebError.Network { code: failed } }
         if read == 0u32 { return }
         total += read.to_u64()
