@@ -53,6 +53,7 @@ for publication.
 | [`src/recent.blood`](../src/recent.blood) | Recent GIF paths and history cleanup |
 | [`src/file_actions.blood`](../src/file_actions.blood) | Drag, clipboard, rename and recycling |
 | [`src/capture.blood`](../src/capture.blood) | Live recording: crop, masks, timestamps, and stop handling |
+| [`pkg/capture`](../pkg/capture/src/frames.blood) | A package of its own: what waiting for a frame promises, on every system |
 | [`src/demo.blood`](../src/demo.blood) | Effects from the mouse and keyboard on masked frames, with `src/demo/` |
 | [`src/replay.blood`](../src/replay.blood) | Bounded rolling history of self-contained compressed GIF frames |
 | [`src/pipeline.blood`](../src/pipeline.blood) | Timeline, backpressure, encoder ownership, finalization, and publication |
@@ -107,6 +108,11 @@ is a panel that takes the keyboard without making Grif the active app. Command c
 both systems share one layout. `GrifApplication` sees every key first: it feeds the shortcut recorder and
 quits on Command+Q. It also answers the system when the user logs out or opens Grif again.
 
+`grif_capture_next` may come back early without a frame, and may forget that the capture ended.
+`capture.Frames` waits again until the timeout has passed and keeps the ending, so
+`src/capture.blood` sees the same behavior on every system. Its tests run it against a copy of the
+Windows wait, in every short order of events. They do not test the C code itself.
+
 ## Session lifecycle
 
 The usual path is `Idle → Selecting → Starting → Recording → Finishing → Done`.
@@ -136,7 +142,8 @@ The user can dismiss a result or error, or start a new session directly from eit
    renders a copy of the latest masked crop even on a still screen. Masks are applied again
    after zoom. Pausing drops the input observer and pending animations.
 8. Stop freezes active time. The worker stops capture and finalizes the last frame up to that
-   instant. A discarded recording stops the same way and removes its file.
+   instant. A discarded recording stops the same way and removes its file. A change of the
+   monitor's resolution also stops the recording and saves what came before it.
 9. A successful finish records the path and optionally copies the file on the worker. A
    successful copy-only session returns to idle. A failed automatic copy opens the result with
    an error and keeps the saved GIF. Preview and export workers stop when their result closes.
