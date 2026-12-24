@@ -1,5 +1,7 @@
 # Releasing Grif for Windows
 
+For a disk image to try on a Mac, see [macOS package](#macos-package).
+
 A public release consists of an annotated tag, release notes and three assets. Users download the
 setup executable. Installed copies read `latest.json` and its detached Ed25519 signature,
 `latest.json.sig`, before offering an update.
@@ -118,3 +120,26 @@ Use the staged commands above to publish the exact bytes you reviewed.
 
 The manifest signature protects the update flow. The installer and `grif.exe` currently have no
 Authenticode signature, so SmartScreen may warn on first install.
+
+## macOS package
+
+There is no macOS release yet. This builds a disk image to try Grif on other Macs. It needs a Mac with
+Apple Silicon, Blood 0.0.19 and Apple's Command Line Tools. Run `blood pkg lock` first, as explained in
+[Testing](testing.md#on-macos).
+
+```sh
+blood build grif.release_mac.main -o release-tool
+./release-tool package
+```
+
+[`package`](../src/release_package_mac.blood) writes `dist/Grif-<version>-macos-arm64.dmg` and
+`dist/SHA256SUMS.txt`. The image holds `Grif.app` and a link to the Applications folder. The tool refuses a
+program with paths of this computer, with libraries that macOS does not include, or built for another
+system version than [`Info.plist`](../packaging/macos/Info.plist) names.
+
+The app is signed ad hoc, without an Apple Developer ID:
+
+- macOS blocks a downloaded copy the first time. Allow it in **System Settings → Privacy & Security →
+  Open Anyway**.
+- Each build is another program to macOS, so the Screen Recording permission has to be given again.
+- The app does not update itself, and **About Grif…** says so.

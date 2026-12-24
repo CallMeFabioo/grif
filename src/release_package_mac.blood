@@ -1,0 +1,132 @@
+//! Builds Grif.app and packages it as a disk image, on a Mac with Apple Silicon.
+//!
+//! ```sh
+//! blood build grif.release_mac.main -o release-tool
+//! ./release-tool package
+//! ```
+//!
+//! From the root of the repository, this writes to `dist`:
+//!
+//! - `Grif-<version>-macos-arm64.dmg`, with Grif.app and a link to the Applications folder;
+//! - `SHA256SUMS.txt`, its checksum.
+//!
+//! The app is signed ad hoc: macOS runs it, but warns about a copy that was downloaded. It publishes nothing.
+namespace grif
+
+/// The oldest macOS the program may ask for, as in `packaging/macos/Info.plist`.
+priv const MAC_MINIMUM: str = "15.0"
+
+/// `Info.plist` for `version`.
+priv fn mac_info(template: str, version: str) -> str fails { ExportError } {
+    if !template.contains("<string>@VERSION@</string>") || !template.contains("<string>$MAC_MINIMUM</string>") {
+        fail ExportError { message: "packaging/macos/Info.plist does not have the lines this expects" }
+    }
+    template.replace("<string>@VERSION@</string>", "<string>$version</string>")
+}
+
+/// The libraries in what `otool -L` printed that macOS does not include.
+priv fn foreign_libraries(listing: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in listing.split("\n") {
+        // The first line names the program; the others start with a tab.
+        if !line.starts_with("\t") { continue }
+        let path = line.trim()
+        if !path.starts_with("/System/Library/") && !path.starts_with("/usr/lib/") { out.push(path.clone()) }
+    }
+    out
+}
+
+/// Refuses a program that should not leave this computer, or that other Macs could not start.
+priv fn check_mac_program(path: str, private: [str]) needs { std.sys.Fs, std.sys.Process } fails { ExportError } {
+    let data = read_bytes(path)?
+    for own in private {
+        if own.len() > 3u64 && mentions(data.view_of(), own) { fail ExportError { message: "$path contains '$own'; do not share this build" } }
+    }
+    let kinds = output_of("lipo", ["-archs", path.clone()])?
+    if kinds != "arm64" { fail ExportError { message: "$path is for $kinds, not arm64" } }
+    let foreign = foreign_libraries(output_of("otool", ["-L", path.clone()])?)
+    if foreign.len() > 0u64 { fail ExportError { message: "$path needs ${foreign[0u64]}, which macOS does not include" } }
+    if !output_of("otool", ["-l", path.clone()])?.contains("minos $MAC_MINIMUM\n") { fail ExportError { message: "$path is not built for macOS $MAC_MINIMUM" } }
+}
+
+/// Writes the icon `target` from the drawing.
+priv fn write_icns(target: str) needs { std.sys.Fs, std.sys.Process } fails { ExportError } {
+    let set = "dist/build/Grif.iconset"
+    fresh_folder(set)?
+    for points in [16u32, 32u32, 128u32, 256u32, 512u32] {
+        for (size, suffix) in [(points, ""), (points * 2u32, "@2x")] {
+            let file = "$set/icon_${points}x$points$suffix.png"
+            let png = mac_icon_png(size)?
+            std.sys.Fs.write(file, png) catch { e => fail ExportError { message: "$file: $e" } }
+        }
+    }
+    run_program("iconutil", ["-c", "icns", "-o", target.clone(), set], "")?
+}
+
+pub fn package_mac(args: [str]) -> str needs { HostSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ExportError } {
+    if args.len() != 1u64 || args[0u64] != "package" { fail ExportError { message: "usage: release-tool package" } }
+    if !on_mac() { fail ExportError { message: "this packages Grif for macOS and runs only there; on Windows, build grif.release.main" } }
+    let label = project_version()?.to_str()
+    let info = mac_info(read_file("packaging/macos/Info.plist")?, label)?
+    let root = std.sys.Fs.resolve(".") catch { e => fail ExportError { message: "$e" } }
+
+    step("Compiling Grif $label")
+    let sources = release_sources("")?
+    // What the disk image holds.
+    let disk = "$root/dist/build/disk"
+    let contents = "$disk/Grif.app/Contents"
+    let program = "$contents/MacOS/Grif"
+    std.sys.Fs.make_dir_all("$contents/MacOS") catch { e => fail ExportError { message: "$contents: $e" } }
+    // A database of its own: an old one can produce a broken program without an error.
+    run_program("blood", ["--db", "$root/dist/build/blood-db", "build", "grif.main", "--release", "-o", program.clone()], sources)?
+    check_mac_program(program, [env_var("HOME") ?? "", root.clone()])?
+
+    step("Building Grif.app")
+    write_file("$contents/Info.plist", info)?
+    let resources = "$contents/Resources"
+    for file in ["LICENSE", "THIRD-PARTY-NOTICES.md"] { copy_to(file, "$resources/$file")? }
+    copy_to("assets/fonts/Inter-LICENSE.txt", "$resources/licenses/Inter-LICENSE.txt")?
+    copy_tree("packaging/licenses", "$resources/licenses", "")?
+    write_icns("$resources/Grif.icns")?
+    run_program("plutil", ["-lint", "-s", "$contents/Info.plist"], "")?
+    // Last: the signature covers everything in the app.
+    run_program("codesign", ["--force", "--sign", "-", "$disk/Grif.app"], "")?
+    run_program("codesign", ["--verify", "--strict", "$disk/Grif.app"], "")?
+
+    step("Building the disk image")
+    run_program("ln", ["-s", "/Applications", "$disk/Applications"], "")?
+    let name = "Grif-$label-macos-arm64.dmg"
+    run_program("hdiutil", ["create", "-quiet", "-ov", "-volname", "Grif", "-fs", "HFS+", "-format", "UDZO", "-srcfolder", disk, "dist/$name"], "")?
+    run_program("hdiutil", ["verify", "-quiet", "dist/$name"], "")?
+    let image = read_bytes("dist/$name")?
+    let sha256 = std.enc.hex_str(std.crypto.sha256(image.view_of()))
+    write_file("dist/SHA256SUMS.txt", "$sha256  $name\n")?
+    "dist/$name (${image.len()} bytes)\n$sha256\nsigned ad hoc; not published"
+}
+
+test "the macOS app names its version" {
+    provide { std.sys.Host } {
+        let info = mac_info(std.sys.Fs.read_text("packaging/macos/Info.plist")?, "1.2.3")?
+        assert info.contains("<key>CFBundleShortVersionString</key>\n\t<string>1.2.3</string>")
+        assert info.contains("<key>CFBundleVersion</key>\n\t<string>1.2.3</string>")
+        assert info.contains("<key>LSMinimumSystemVersion</key>\n\t<string>$MAC_MINIMUM</string>")
+        let refused = try {
+            let _ = mac_info("<plist/>", "1.2.3")?
+            false
+        } catch { ExportError { .. } => true }
+        assert refused
+    }
+}
+
+test "libraries that macOS does not include are found" {
+    let own = "Grif:\n\t/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit (compatibility version 45.0.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+    assert foreign_libraries(own).len() == 0u64
+    assert foreign_libraries("$own\t/opt/homebrew/lib/libz.dylib (x)\n") == ["/opt/homebrew/lib/libz.dylib (x)"]
+}
+
+test "the macOS icon has a margin" {
+    let pixels = mac_icon(64u32)
+    // Clear up to 6 pixels from the edge, then the square.
+    assert at(pixels.view_of(), 64u32, 5u32, 32u32)[3u64] == 0u8
+    assert at(pixels.view_of(), 64u32, 6u32, 32u32)[3u64] == 255u8
+}

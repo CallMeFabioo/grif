@@ -82,7 +82,7 @@ all of them as `Native`.
 | `OverlaySys` | The selector and the recording controls | Yes |
 | `ShellSys` | Tray icon, menu, notices and global shortcuts | Yes, in the menu bar |
 | `WindowSys` | Theme, icon, fonts, focus, folder dialog and key recorder for ordinary windows | Yes |
-| `HttpSys` | HTTPS for the update check | No: refuses, as there is no package to update |
+| `HttpSys` | HTTPS for the update check | No: refuses, as the macOS package does not update itself |
 | `AutostartSys` | Starting with the user's session | Yes, from an app bundle |
 
 Every system implements the same C functions, named `grif_*`. A program links only the functions it

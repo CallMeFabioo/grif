@@ -40,8 +40,9 @@ such as the terminal. Blood 0.0.19 refuses a `package.lock` written on Windows
 ([blood#633](https://github.com/anomalyco/blood/issues/633)): run `blood pkg lock` on the Mac and do not
 commit the result.
 
-`grif.main` builds there too. Put it in an app bundle with `LSUIElement` set: without one, macOS refuses
-notifications and opening at login. Each build signed ad hoc needs the Screen Recording permission again.
+`grif.main` builds there too, but macOS refuses notifications and opening at login outside an app bundle.
+The [macOS package](releasing.md#macos-package) has one, in `dist/build/disk/Grif.app`. Each build signed
+ad hoc needs the Screen Recording permission again.
 
 ### Lint
 
