@@ -1,9 +1,7 @@
-# Releasing Grif for Windows
+# Releasing Grif
 
-For a disk image to try on a Mac, see [macOS package](#macos-package).
-
-A public release consists of an annotated tag, release notes and three assets. Users download the
-setup executable. Installed copies read `latest.json` and its detached Ed25519 signature,
+A public release consists of an annotated tag, release notes, three assets for Windows and a
+[disk image for macOS](#macos-package). Users download the setup executable or the disk image. Installed copies on Windows read `latest.json` and its detached Ed25519 signature,
 `latest.json.sig`, before offering an update.
 
 Use PowerShell in a clean checkout on Windows. Follow [Contributing](../CONTRIBUTING.md) for
@@ -94,7 +92,7 @@ $tag = "v$version"
 git tag -a $tag -m "Release $tag"
 git push origin $tag
 gh release create $tag --verify-tag --title "Grif $version" --notes-file dist\github\notes.md `
-    $setup dist\github\latest.json dist\github\latest.json.sig
+    $setup dist\github\latest.json dist\github\latest.json.sig "dist\Grif-$version-macos-arm64.dmg"
 ```
 
 Running `release-tool.exe package --github --notes "..."` without `--no-publish` instead builds
@@ -104,7 +102,7 @@ Use the staged commands above to publish the exact bytes you reviewed.
 ## Check the public release
 
 1. Check the [latest release](https://github.com/CallMeFabioo/grif/releases/latest) without signing in.
-   Confirm the notes and three assets. Compare the downloaded setup's size and SHA-256 to the manifest.
+   Confirm the notes and four assets. Compare the downloaded setup's size and SHA-256 to the manifest.
 2. Run `.\release-tool.exe check` with no source argument. Confirm the expected
    version and a valid signature from GitHub.
 3. In an older installed copy using the GitHub feed, choose **About Grif… → Check now**. Confirm
@@ -123,8 +121,8 @@ Authenticode signature, so SmartScreen may warn on first install.
 
 ## macOS package
 
-There is no macOS release yet. This builds a disk image to try Grif on other Macs. It needs a Mac with
-Apple Silicon, Blood 0.0.19 and Apple's Command Line Tools. Run `blood pkg lock` first, as explained in
+Build the disk image at the tagged commit, record with it once, and add it to the same release. It needs a
+Mac with Apple Silicon, Blood 0.0.19 and Apple's Command Line Tools. Run `blood pkg lock` first, as explained in
 [Testing](testing.md#on-macos).
 
 ```sh
