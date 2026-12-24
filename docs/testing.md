@@ -5,7 +5,8 @@ Use PowerShell from the repository root. Start with the [test matrix](#test-matr
 ## Required checks
 
 Run these for any change in `src`, `native/` or `package.blood`. [CI](../.github/workflows/ci.yml) runs
-them too, then builds the installer and runs the desktop tests that its small screen allows.
+them too, then builds the installer and runs the desktop tests that its small screen allows. On macOS, CI
+runs the check and the tests, builds the disk image, and starts and quits the app. It records nothing there.
 
 ```powershell
 blood pkg fetch     # once, and after package.lock changes

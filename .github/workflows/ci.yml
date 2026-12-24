@@ -253,3 +253,57 @@ jobs:
           blood check
           blood build desktop.main -o desktop-tests.exe
           ./desktop-tests.exe ../../dist/build/grif.exe
+
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      BLOOD_VERSION: 0.0.19
+      BLOOD_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install and verify Blood
+        run: |
+          set -euo pipefail
+          name="blood-$BLOOD_VERSION-macos-arm64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$name"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/$name" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/$name" -C "$RUNNER_TEMP/blood"
+          bin=$(find "$RUNNER_TEMP/blood" -type f -name blood -perm -u+x | head -n 1)
+          test -n "$bin"
+          "$bin" --version
+          dirname "$bin" >> "$GITHUB_PATH"
+
+      - name: Check
+        run: |
+          # This Blood refuses a package.lock written on Windows; see docs/testing.md.
+          blood pkg lock
+          git diff --stat package.lock
+          blood check
+
+      - name: Run tests
+        run: blood test
+
+      - name: Build the disk image
+        run: |
+          blood build grif.release_mac.main -o release-tool
+          ./release-tool package
+
+      # Recording needs a permission that only a person can give.
+      - name: Start and quit the app
+        run: |
+          app=dist/build/disk/Grif.app
+          running() { pgrep -f "$app/Contents/MacOS/Grif" > /dev/null; }
+          open -n "$app"
+          sleep 5
+          running || { echo "Grif did not stay open"; exit 1; }
+          open -n "$app" --args grif://quit
+          for _ in $(seq 20); do running || exit 0; sleep 0.5; done
+          echo "Grif did not quit"
+          exit 1
