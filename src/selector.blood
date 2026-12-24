@@ -370,7 +370,7 @@ pub fn Selector.key(mut s: Selector, key: i32, mods: u32, repeated: bool) {
         _ => {
             if repeated { return }
             let editing = s.rect is .Some(_)
-            // Ctrl+Z; every other key works alone.
+            // Ctrl+Z, or Command+Z on a Mac; every other key works alone.
             if chord == MOD_CTRL && key == 0x5ai32 && editing { s.press(SelectorButton.Undo) }
             if chord != 0u32 { return }
             s.letter(key, editing)
@@ -425,7 +425,7 @@ priv fn Selector.toolbar(s: Selector) -> Vec<ToolbarLine> {
             (SelectorButton.Mask, if masking { "Mask on · M" } else { "Mask · M" }, masking),
             (SelectorButton.Favorite, if s.favorite { "★ Favorite · F" } else { "☆ Favorite · F" }, s.favorite),
         ]
-        if s.masks.len() > 0u64 { items.push((SelectorButton.Undo, "Undo · Ctrl+Z", false)) }
+        if s.masks.len() > 0u64 { items.push((SelectorButton.Undo, if on_mac() { "Undo · ⌘Z" } else { "Undo · Ctrl+Z" }, false)) }
         items.push((SelectorButton.Record, if s.replay_secs is .Some(_) { "Arm · Enter" } else { "Record · Enter" }, true))
         lines.push(ToolbarLine.Buttons { items })
         if masking {

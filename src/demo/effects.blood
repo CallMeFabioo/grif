@@ -1,5 +1,5 @@
 //! Animation state for the demo overlays: click rings, scroll arrow, shortcut badge and zoom.
-//! Input observation (Windows hooks) feeds events in; rendering stays pure pixel work.
+//! Input observation feeds events in; rendering stays pure pixel work.
 namespace grif
 
 /// One observed input event, relative to the recorded region.

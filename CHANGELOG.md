@@ -7,6 +7,13 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A first version for macOS 15 on Apple Silicon, as a disk image. It records, replays, edits and shares like
+  the Windows app, from the menu bar. It has no Apple signature yet: macOS blocks it the first time, until you
+  allow it in System Settings → Privacy & Security. It does not update itself, and a new version needs the Screen
+  Recording permission again. Retina displays have not been tried yet.
+
 ### Changed
 
 - When the monitor's resolution changes during a recording, Grif stops and saves what it recorded until

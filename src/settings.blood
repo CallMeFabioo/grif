@@ -1,4 +1,4 @@
-//! User settings, stored as local JSON (`%APPDATA%\Grif\config.json`).
+//! User settings, stored as local JSON (see `config_path`).
 namespace grif
 
 pub const MAX_PROFILES: u64 = 4u64
@@ -60,16 +60,20 @@ pub struct Loaded {
 
 /// `%USERPROFILE%\Videos\Grif`, or `~/Movies/Grif` on macOS.
 pub fn default_output_dir() -> str needs { HostSys } {
-    if std.os.target() is .MacOs { return host_join(host_join(env_var("HOME") ?? temp_dir(), "Movies"), "Grif") }
+    if on_mac() { return host_join(host_join(env_var("HOME") ?? temp_dir(), "Movies"), "Grif") }
     let home = env_var("USERPROFILE") ?? temp_dir()
     host_join(host_join(home, "Videos"), "Grif")
 }
 
-/// `%APPDATA%\Grif\config.json`, or `GRIF_CONFIG` (used by end-to-end tests).
+/// `%APPDATA%\Grif\config.json`, `~/Library/Application Support/Grif/config.json` on macOS, or `GRIF_CONFIG` (used by end-to-end tests).
 pub fn config_path() -> str needs { HostSys } {
     let override = env_var("GRIF_CONFIG") ?? ""
     if override.len() > 0u64 { return override }
-    let base = env_var("APPDATA") ?? temp_dir()
+    let base = if on_mac() {
+        host_join(host_join(env_var("HOME") ?? temp_dir(), "Library"), "Application Support")
+    } else {
+        env_var("APPDATA") ?? temp_dir()
+    }
     host_join(host_join(base, "Grif"), "config.json")
 }
 

@@ -28,7 +28,13 @@ pub fn host_with_extension(p: str, ext: str) -> str {
     std.path.with_extension_in(std.path.host_flavor(), p, ext) ?? p
 }
 
-test "host paths split on backslashes" {
+test "host paths split on the host's separator" {
+    if on_mac() {
+        assert host_join("/Users/me/Movies", "a.gif") == "/Users/me/Movies/a.gif"
+        assert host_parent("/Users/me/a.gif") == .Some("/Users/me")
+        assert host_file_name("/Users/me/a.gif") == .Some("a.gif")
+        return
+    }
     let p = "C:\\Users\\me\\Videos\\a.gif"
     assert host_join("C:\\Users\\me\\Videos", "a.gif") == p
     assert host_parent(p) == .Some("C:\\Users\\me\\Videos")

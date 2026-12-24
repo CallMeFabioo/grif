@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/CallMeFabioo/grif/main/docs/grif.png" width="76" height="76" alt="">
 </p>
 <h1 align="center">Grif</h1>
-<p align="center"><strong>Record part of your screen as a GIF on Windows.</strong></p>
+<p align="center"><strong>Record part of your screen as a GIF on Windows, with a first version for macOS.</strong></p>
 <p align="center">
   <a href="https://github.com/CallMeFabioo/grif/releases/latest"><strong>Download for Windows (.exe)</strong></a> ·
   <a href="https://github.com/CallMeFabioo/grif/blob/main/CHANGELOG.md">What's new</a> ·
@@ -29,6 +29,16 @@ system tray, saves the GIF on your computer and opens a preview so you can share
 
 The preview plays your GIF and shows its dimensions, duration and file size. Choose **Copy file**
 to paste it into another app, drag the preview to attach the GIF or choose **File actions → Show in folder** to find it in Explorer.
+
+### On a Mac
+
+There is a first version for macOS 15 on Macs with Apple Silicon. It has been tried only on displays at scale 1, not on Retina.
+
+1. Download `Grif-<version>-macos-arm64.dmg` from the [latest release](https://github.com/CallMeFabioo/grif/releases/latest), open it and drag Grif to Applications.
+2. Open Grif. macOS blocks it, because it has no Apple signature yet. Check that the download comes from the official releases, then choose **System Settings → Privacy & Security → Open Anyway**.
+3. Press <kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>G</kbd>. The first time, macOS asks for the Screen Recording permission. Allow it and open Grif again.
+
+Grif waits in the menu bar. It does not update itself on a Mac: install new versions the same way, and give the permission again.
 
 ## Features
 

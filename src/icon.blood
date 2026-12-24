@@ -1,17 +1,17 @@
 //! The application icon: a red rounded square with white selection corners and a record dot.
 //!
 //! Drawn on a 32-unit grid with 4x4 samples per pixel. The same drawing serves the tray,
-//! the About window, and (as `assets/grif.ico`) the executable.
+//! the About window, and (as `assets/grif.ico`) the executable. On macOS the app has it with rounder corners
+//! and a margin, like the icons around it.
 namespace grif
 
 priv fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 priv fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
 priv fn fclamp(x: f32, lo: f32, hi: f32) -> f32 { fmin(fmax(x, lo), hi) }
 
-priv fn inside_square(u: f32, v: f32, stroke: f32) -> bool {
+priv fn inside_square(u: f32, v: f32, radius: f32) -> bool {
     let cu = fmin(u, 32.0f32 - u)
     let cv = fmin(v, 32.0f32 - v)
-    let radius = 5.0f32
     let dcu = radius - cu
     let dcv = radius - cv
     !(cu < radius && cv < radius && dcu * dcu + dcv * dcv > radius * radius)
@@ -32,7 +32,10 @@ priv fn inside_dot(u: f32, v: f32) -> bool {
 }
 
 /// Draws the icon at `size` x `size`, straight RGBA.
-pub fn app_icon(size: u32) -> (u32, Vec<u8>) {
+pub fn app_icon(size: u32) -> (u32, Vec<u8>) { draw_icon(size, 5.0f32) }
+
+/// The drawing with corners of `radius` units.
+priv fn draw_icon(size: u32, radius: f32) -> (u32, Vec<u8>) {
     let samples: u32 = 4u32
     let unit = 32.0f32 / size.to_f32()
     // One unit, or one pixel when a pixel is larger than a unit.
@@ -50,7 +53,7 @@ pub fn app_icon(size: u32) -> (u32, Vec<u8>) {
                 for sx in 0..samples {
                     let u = (x.to_f32() + (sx.to_f32() + 0.5f32) / samples.to_f32()) * unit
                     let v = (y.to_f32() + (sy.to_f32() + 0.5f32) / samples.to_f32()) * unit
-                    if !inside_square(u, v, stroke) {
+                    if !inside_square(u, v, radius) {
                         continue
                     }
                     filled += 1u32
@@ -80,6 +83,29 @@ pub fn app_icon(size: u32) -> (u32, Vec<u8>) {
 priv fn at(pixels: [u8], size: u32, x: u32, y: u32) -> [u8; 4] {
     let i = (y.to_u64() * size.to_u64() + x.to_u64()) * 4u64
     [pixels[i], pixels[i + 1u64], pixels[i + 2u64], pixels[i + 3u64]]
+}
+
+/// The icon of the macOS app at `size` x `size`, straight RGBA. Apple's template gives the square 824 of 1024
+/// pixels and corners of 185.
+priv fn mac_icon(size: u32) -> Vec<u8> {
+    let square = (size * 824u32 + 512u32) / 1024u32
+    if (size - square) % 2u32 == 1u32 { square += 1u32 }
+    let (_, drawing) = draw_icon(square, 7.2f32)
+    let margin = ((size - square) / 2u32).to_u64()
+    let row = square.to_u64() * 4u64
+    let pixels: Vec<u8> = Vec.filled(size.to_u64() * size.to_u64() * 4u64, 0u8)
+    for y in 0u64..square.to_u64() {
+        let to = ((y + margin) * size.to_u64() + margin) * 4u64
+        for i in 0u64..row { pixels[to + i] = drawing[y * row + i] }
+    }
+    pixels
+}
+
+/// `mac_icon` as a PNG.
+pub fn mac_icon_png(size: u32) -> Vec<u8> fails { ExportError } {
+    image.png_encode(image.Image { w: size, h: size, pixels: mac_icon(size) }) catch {
+        _ => fail ExportError { message: "could not encode the icon" }
+    }
 }
 
 /// The sizes Windows asks an application icon for.

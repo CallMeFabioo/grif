@@ -5,7 +5,8 @@ Use PowerShell from the repository root. Start with the [test matrix](#test-matr
 ## Required checks
 
 Run these for any change in `src`, `native/` or `package.blood`. [CI](../.github/workflows/ci.yml) runs
-them too, then builds the installer and runs the desktop tests that its small screen allows.
+them too, then builds the installer and runs the desktop tests that its small screen allows. On macOS, CI
+runs the check and the tests, builds the disk image, and starts and quits the app. It records nothing there.
 
 ```powershell
 blood pkg fetch     # once, and after package.lock changes
@@ -29,7 +30,7 @@ A failure prints a `bt1_...` replay token. Keep it when reporting the failure.
 
 ### On macOS
 
-`grif.main` does not build there yet. On a Mac with Apple Silicon and Blood 0.0.19, check and record with:
+The desktop tests are for Windows only. On a Mac with Apple Silicon and Blood 0.0.19, check and record with:
 
 ```sh
 blood check
@@ -40,7 +41,11 @@ blood build grif.record.main --release -o grif-record
 macOS asks for the Screen Recording permission first. It belongs to the program that starts the recorder,
 such as the terminal. Blood 0.0.19 refuses a `package.lock` written on Windows
 ([blood#633](https://github.com/anomalyco/blood/issues/633)): run `blood pkg lock` on the Mac and do not
-commit the result. In `blood test`, the tests that reach a port without a macOS side do not link.
+commit the result.
+
+`grif.main` builds there too, but macOS refuses notifications and opening at login outside an app bundle.
+The [macOS package](releasing.md#macos-package) has one, in `dist/build/disk/Grif.app`. Each build signed
+ad hoc needs the Screen Recording permission again.
 
 ### Lint
 

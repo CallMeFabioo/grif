@@ -355,7 +355,7 @@ priv fn optimize_panel(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm) {
 priv fn file_panel(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm, path: str) {
     let title = match f.panel {
         .Rename => "Rename GIF",
-        .Recycle => "Move this GIF to the Recycle Bin?",
+        .Recycle => "Move this GIF to the ${trash_name()}?",
         .Working => "Working…",
         _ => "GIF saved",
     }
@@ -419,7 +419,7 @@ priv fn file_panel(mut v: ui.View<UiMsg>, k: Skin, f: ResultForm, path: str) {
             .Recycle => {
                 button(mut v, k, "back", "Back", .Ghost, true, to_panel(.Main))
                 v.space()
-                button(mut v, k, "confirm", "Move to Recycle Bin", .Danger, true, does(.Confirm))
+                button(mut v, k, "confirm", "Move to ${trash_name()}", .Danger, true, does(.Confirm))
             }
             _ => {
                 v.space()

@@ -145,7 +145,10 @@ pub fn inter_file(index: u32) -> Option<str> needs { WindowSys } {
 }
 
 /// The folder for temporary files.
-pub fn temp_dir() -> str needs { HostSys } { env_var("TMP") ?? env_var("TEMP") ?? "." }
+pub fn temp_dir() -> str needs { HostSys } { env_var("TMP") ?? env_var("TEMP") ?? env_var("TMPDIR") ?? "." }
+
+/// Whether this is macOS, whose keys and places have other names.
+pub fn on_mac() -> bool { std.os.target() is .MacOs }
 
 /// Monitor containing the point in global physical pixels.
 pub fn monitor_at(x: i32, y: i32) -> Option<i64> needs { DisplaySys } {

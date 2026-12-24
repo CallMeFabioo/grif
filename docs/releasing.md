@@ -1,7 +1,7 @@
-# Releasing Grif for Windows
+# Releasing Grif
 
-A public release consists of an annotated tag, release notes and three assets. Users download the
-setup executable. Installed copies read `latest.json` and its detached Ed25519 signature,
+A public release consists of an annotated tag, release notes, three assets for Windows and a
+[disk image for macOS](#macos-package). Users download the setup executable or the disk image. Installed copies on Windows read `latest.json` and its detached Ed25519 signature,
 `latest.json.sig`, before offering an update.
 
 Use PowerShell in a clean checkout on Windows. Follow [Contributing](../CONTRIBUTING.md) for
@@ -92,7 +92,7 @@ $tag = "v$version"
 git tag -a $tag -m "Release $tag"
 git push origin $tag
 gh release create $tag --verify-tag --title "Grif $version" --notes-file dist\github\notes.md `
-    $setup dist\github\latest.json dist\github\latest.json.sig
+    $setup dist\github\latest.json dist\github\latest.json.sig "dist\Grif-$version-macos-arm64.dmg"
 ```
 
 Running `release-tool.exe package --github --notes "..."` without `--no-publish` instead builds
@@ -102,7 +102,7 @@ Use the staged commands above to publish the exact bytes you reviewed.
 ## Check the public release
 
 1. Check the [latest release](https://github.com/CallMeFabioo/grif/releases/latest) without signing in.
-   Confirm the notes and three assets. Compare the downloaded setup's size and SHA-256 to the manifest.
+   Confirm the notes and four assets. Compare the downloaded setup's size and SHA-256 to the manifest.
 2. Run `.\release-tool.exe check` with no source argument. Confirm the expected
    version and a valid signature from GitHub.
 3. In an older installed copy using the GitHub feed, choose **About Grif… → Check now**. Confirm
@@ -118,3 +118,26 @@ Use the staged commands above to publish the exact bytes you reviewed.
 
 The manifest signature protects the update flow. The installer and `grif.exe` currently have no
 Authenticode signature, so SmartScreen may warn on first install.
+
+## macOS package
+
+Build the disk image at the tagged commit, record with it once, and add it to the same release. It needs a
+Mac with Apple Silicon, Blood 0.0.19 and Apple's Command Line Tools. Run `blood pkg lock` first, as explained in
+[Testing](testing.md#on-macos).
+
+```sh
+blood build grif.release_mac.main -o release-tool
+./release-tool package
+```
+
+[`package`](../src/release_package_mac.blood) writes `dist/Grif-<version>-macos-arm64.dmg` and
+`dist/SHA256SUMS.txt`. The image holds `Grif.app` and a link to the Applications folder. The tool refuses a
+program with paths of this computer, with libraries that macOS does not include, or built for another
+system version than [`Info.plist`](../packaging/macos/Info.plist) names.
+
+The app is signed ad hoc, without an Apple Developer ID:
+
+- macOS blocks a downloaded copy the first time. Allow it in **System Settings → Privacy & Security →
+  Open Anyway**.
+- Each build is another program to macOS, so the Screen Recording permission has to be given again.
+- The app does not update itself, and **About Grif…** says so.

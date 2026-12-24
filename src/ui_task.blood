@@ -67,6 +67,8 @@ const UI_PAUSE_MS: i64 = 8
 /// The same after a while without anything to do.
 const UI_REST_MS: i64 = 30
 const UI_REST_AFTER: u64 = 250u64
+/// On macOS, the longest a letter waits while no window is open. System events do not wait.
+const UI_IDLE_MS: u64 = 100u64
 /// Turns between looks at the system's light or dark setting.
 const DARK_EVERY: u64 = 64u64
 /// How long the pointer rests on a control before its hint shows.
@@ -80,6 +82,20 @@ pub fn nap(ms: i64) needs { std.sys.Clock, std.tasks.Tasks } {
         std.tasks.sleep(std.time.millis(ms))?
         true
     } catch { std.tasks.Cancelled { .. } => false }
+}
+
+/// Waits for a letter while no window is open; `None` once the mailbox closed. On macOS the icon,
+/// its menu and the shortcuts only work while this, the main thread, takes their events.
+pub fn wait_letter(mail: std.sync.Channel<UiMail>) -> Option<UiMail> needs { ui.WindowHost } {
+    if on_mac() {
+        loop {
+            try { return .Some(mail.try_recv()?) } catch {
+                std.sync.TryRecvError.Closed => return .None,
+                std.sync.TryRecvError.Empty => ui.WindowHost.wait(UI_IDLE_MS),
+            }
+        }
+    }
+    try { .Some(mail.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
 }
 
 /// Posts to the app and wakes it.
@@ -216,8 +232,8 @@ pub fn ui_task(
     r.set_idle_wait_ms(1u64)
     for index in 0u32..3u32 {
         let face = FACE_REGULAR + index.to_u8()
-        // Without the file, Windows' own font.
-        if inter_file(index) is .Some(path) { r.font(face, path) } else { r.font(face, "Segoe UI", index.to_u8()) }
+        // Without the file, the system's own font.
+        if inter_file(index) is .Some(path) { r.font(face, path) } else { r.font(face, if on_mac() { "Helvetica Neue" } else { "Segoe UI" }, index.to_u8()) }
     }
     let quiet = 0u64
     let turns = 0u64
@@ -227,7 +243,7 @@ pub fn ui_task(
     while !w.quit {
         if !w.any_declared(s) {
             tell_app(app, shell, .Active { on: false })
-            let first: Option<UiMail> = try { .Some(mail.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+            let first = wait_letter(mail)
             tell_app(app, shell, .Active { on: true })
             let .Some(letter) = move first else { break }
             s.set_dark(WindowSys.dark_mode() != 0i32)

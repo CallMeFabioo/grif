@@ -1,0 +1,19 @@
+//! Entry point of the macOS package tool; see `src/release_package_mac.blood`.
+//!
+//! Apart from `grif.release`, which needs Windows functions to change the resources of `grif.exe`.
+namespace grif.release_mac
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, grif.Native } {
+        try {
+            std.sys.Stdio.write_out("${grif.package_mac(std.os.args())?}\n")?
+            0u8
+        } catch {
+            grif.ExportError { message } => {
+                std.sys.Stdio.eprintln("release-tool: $message")
+                1u8
+            }
+            std.sys.IoError { .. } => 1u8
+        }
+    }
+}

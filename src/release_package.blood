@@ -159,8 +159,8 @@ priv fn old_installers(names: [str]) -> Vec<str> {
 
 priv fn step(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("==> $text") }
 
-/// Compiles grif.exe into `dist/build` from a copy of the sources.
-priv fn compile_release(root: str, feed: str) needs { std.sys.Fs, std.sys.Process } fails { ExportError } {
+/// Copies the sources of a build to distribute into an empty `dist/build`; the folder with the copy.
+priv fn release_sources(feed: str) -> str needs { std.sys.Fs } fails { ExportError } {
     fresh_folder("dist/build")?
     // A copy, so that the checkout never holds a release build's settings.
     let sources = "dist/build/sources"
@@ -170,6 +170,12 @@ priv fn compile_release(root: str, feed: str) needs { std.sys.Fs, std.sys.Proces
     copy_tree("src", "$sources/src", ".blood")?
     copy_tree("pkg", "$sources/pkg", ".blood")?
     write_file("$sources/src/build_info.blood", packaged_info(read_file("src/build_info.blood")?, feed)?)?
+    sources
+}
+
+/// Compiles grif.exe into `dist/build` from a copy of the sources.
+priv fn compile_release(root: str, feed: str) needs { std.sys.Fs, std.sys.Process } fails { ExportError } {
+    let sources = release_sources(feed)?
     let build = "$root\\dist\\build"
     // A database of its own: an old one can produce a broken program without an error.
     run_program("blood", ["--db", "$build\\blood-db", "build", "grif.main", "--release", "-o", "$build\\grif.exe"], sources)?

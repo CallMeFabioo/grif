@@ -23,7 +23,7 @@ pub fn label() -> str {
 
 /// One line for a bug report: app and platform.
 pub fn details() -> str {
-    "Grif ${label()} · windows x86_64"
+    "Grif ${label()} · ${if on_mac() { "macos arm64" } else { "windows x86_64" }}"
 }
 
 test "the label names the version" {

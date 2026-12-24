@@ -259,6 +259,7 @@ pub fn outcome(note: str, current: semver.Version) -> Option<UpdateOutcome> {
 /// Why this copy does not look for updates, when it does not.
 pub fn updates_unavailable() -> Option<str> needs { HostSys, std.sys.Fs } {
     if !is_packaged() { return .Some("Development build: updates are off.") }
+    if on_mac() { return .Some("Not automatic on macOS yet.") }
     // Installed by the installer: its uninstaller sits beside the executable.
     let dir = host_parent(exe_path() ?? "") ?? ""
     if !is_file(host_join(dir, "unins000.exe")) { return .Some("Install Grif to enable updates.") }

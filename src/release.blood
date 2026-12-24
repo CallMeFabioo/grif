@@ -18,6 +18,8 @@
 //! .\release-tool.exe icon assets\grif.ico              # after changing the drawing in `icon.blood`
 //! ```
 //!
+//! On a Mac, `grif.release_mac.main` builds the disk image instead; see release_package_mac.blood.
+//!
 //! The secret is read from `GRIF_SIGNING_KEY` (a file path) or, by default,
 //! `%APPDATA%\Grif-release\update-signing.key`. Keep a backup: without it, installed copies can no
 //! longer be updated.

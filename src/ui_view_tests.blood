@@ -220,7 +220,7 @@ test "an error offers no file actions" {
 }
 
 test "renaming starts from the current name and refuses an empty one" {
-    let b = bench(saved("C:\\x\\demo.v2.gif"), grif.RESULT_SIZE)
+    let b = bench(saved(grif.host_join("x", "demo.v2.gif")), grif.RESULT_SIZE)
     b.press("$BAR/files")
     b.press("$BAR/rename")
     assert b.state.result.name == "demo.v2"
@@ -230,7 +230,7 @@ test "renaming starts from the current name and refuses an empty one" {
     b.enter("root/panel/name", " ", "final")
     b.press("$BAR/confirm")
     let last = b.state.outbox.len() - 1u64
-    assert b.state.outbox[last] == grif.UiRequest.Rename { path: "C:\\x\\demo.v2.gif", name: "final" }
+    assert b.state.outbox[last] == grif.UiRequest.Rename { path: grif.host_join("x", "demo.v2.gif"), name: "final" }
 }
 
 fn editing(total: u64) -> Bench {
@@ -428,7 +428,7 @@ test "a recorded shortcut is saved after the app registered it" {
     assert b.state.outbox[last] == grif.UiRequest.TryShortcut { text: "ctrl+shift+f9" }
     b.state.settings.shortcut_tried("ctrl+shift+f9", .Some(.Conflict), mut b.state.outbox)
     assert b.state.settings.settings.shortcut == "ctrl+alt+g"
-    assert b.state.settings.recorder is .Recording { why, .. } && why == "Ctrl+Shift+F9 is already in use."
+    assert b.state.settings.recorder is .Recording { why, .. } && why == "${grif.pretty_shortcut("ctrl+shift+f9")} is already in use."
     b.state.settings.shortcut_tried("ctrl+shift+f9", .None, mut b.state.outbox)
     let (saved, n) = saves(b)
     let .Some(s) = saved else { assert false; return }
@@ -439,7 +439,7 @@ test "the recorder refuses bare keys, cancels on Esc and clears on Backspace" {
     let b = settings_bench()
     b.state.settings.apply(.RecordShortcut, mut b.state.outbox)
     b.state.settings.key(0u32, 0x1eu32, mut b.state.outbox)
-    assert b.state.settings.recorder is .Recording { why, .. } && why == "Add Ctrl, Alt or Super."
+    assert b.state.settings.recorder is .Recording { why, .. } && why == (if grif.on_mac() { "Add Control, Option or Command." } else { "Add Ctrl, Alt or Super." })
     b.state.settings.key(CTRL, 0x7eu32, mut b.state.outbox)
     assert b.state.settings.recorder is .Recording { why, .. } && why == "That key can't be part of a shortcut."
     b.state.settings.key(0u32, 0x01u32, mut b.state.outbox)
@@ -487,7 +487,7 @@ test "copying writes the version details" {
     b.press("root/actions/copy")
     assert b.state.about.copied
     assert b.state.outbox[0u64] is .CopyText { text }
-        && text == "Grif 0.6.1\nShortcut: Ctrl+Alt+G\nConfiguration: C:\\Users\\you\\AppData\\Roaming\\Grif\\config.json\nGIF folder: C:\\Users\\you\\Videos\\Grif\nUpdates: Not checked yet"
+        && text == "Grif 0.6.1\nShortcut: ${grif.pretty_shortcut("ctrl+alt+g")}\nConfiguration: C:\\Users\\you\\AppData\\Roaming\\Grif\\config.json\nGIF folder: C:\\Users\\you\\Videos\\Grif\nUpdates: Not checked yet"
 }
 
 test "an offer shows its version and runs the actions; Esc closes" {
