@@ -338,7 +338,7 @@ priv fn replay_saves(
         let next = image.gif_next(gif.view_of(), mut reader)?
         let .Some(frame) = next else { return false }
         if frame.delay_ms != delay * 10u32 { return false }
-        if !std.bytes.eq(reader.frame.pixels.view_of(), replay_frame(red).data.view_of()) { return false }
+        if !std.bytes.eq(reader.frame().pixels.view_of(), replay_frame(red).data.view_of()) { return false }
         total += delay.to_u64()
     }
     let ended = image.gif_next(gif.view_of(), mut reader)? is .None

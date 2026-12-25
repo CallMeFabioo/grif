@@ -10,7 +10,8 @@ page records what changed and what the port taught. The Rust sources are at the 
 - The sources are in `src` (namespace `grif`).
 - `native/grif_win.c` holds only COM, WinRT and Win32 calls. Policy, layout and drawing are in Blood.
 - `tests/desktop` is a package of its own that drives a built `grif.exe`. See [Testing](testing.md).
-- `.blood/` is the local Blood store and is ignored by Git.
+- Blood keeps its store and the packages outside the checkout, in `%LOCALAPPDATA%\blood\cache` on Windows and
+  `~/.cache/blood` on macOS. A `.blood/` folder comes from Blood 0.0.22 or earlier and can be deleted.
 
 | Area | Blood sources |
 | --- | --- |
@@ -25,8 +26,6 @@ page records what changed and what the port taught. The Rust sources are at the 
 
 ## What is left
 
-- **Blood in continuous integration.** Blood has no Windows download (checked up to v0.0.20), so CI builds
-  the compiler from a pinned commit and caches it. Use the official download once there is one.
 - **Not tried yet with the Blood app:** a second monitor, scales other than 100%, a real Explorer restart, Windows 10, and Narrator or NVDA
   themselves (the names, states and actions were read through UI Automation).
 
@@ -48,6 +47,7 @@ page records what changed and what the port taught. The Rust sources are at the 
   `scripts/make-fonts.py` cuts them from the variable font.
 - Preparing the capture device and the result window takes about half a second, so both are made ready
   while the user is selecting or recording, and released afterwards.
+- Do not use Blood 0.0.21 or 0.0.22: their release notes report miscompiled loops, fixed in 0.0.23.
 - With Blood 0.0.19, a build on an old compiler database once produced a smaller `grif.exe` whose windows
   never opened, without any error. Give builds that matter a new database (`--db DIR`).
 - Paths are `str` in Blood (Rust used `PathBuf`); the monitor handle is `i64` (Rust `isize`).

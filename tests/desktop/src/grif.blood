@@ -302,10 +302,10 @@ pub fn Grif.check_colors(g: Grif, name: str, masked: Option<(At, At)>) needs { s
                     let (x, y) = (column * 40, 20 + row * 40)
                     let hidden = if masked is .Some((a, b)) { x > a.x && x < b.x && y > a.y && y < b.y } else { false }
                     let want = if hidden { [0i32, 0i32, 0i32] } else { backdrop_color(x, y) }
-                    let at = (y.to_u64() * reader.frame.w.to_u64() + x.to_u64()) * 4u64
+                    let at = (y.to_u64() * reader.frame().w.to_u64() + x.to_u64()) * 4u64
                     let off = 0i32
                     for k in 0u64..3u64 {
-                        let d = reader.frame.pixels[at + k].to_i32() - want[k]
+                        let d = reader.frame().pixels[at + k].to_i32() - want[k]
                         off = std.num.max<i32>(off, std.num.max<i32>(d, 0 - d))
                     }
                     if off > 12i32 { wrong += 1u64 }
@@ -326,6 +326,6 @@ pub fn Grif.length(g: Grif, name: str) -> (u32, u32, u64) needs { std.sys.Fs } f
         let reader = image.gif_open(gif.view_of(), image.Caps.default())?
         let ms = 0u64
         while image.gif_next(gif.view_of(), mut reader)? is .Some(frame) { ms += frame.delay_ms.to_u64() }
-        (reader.frame.w, reader.frame.h, ms)
+        (reader.frame().w, reader.frame().h, ms)
     } catch { _ => fail Failed { why: "$name is not a good GIF" } }
 }

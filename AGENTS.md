@@ -39,7 +39,7 @@ See [README.md](README.md) for the user workflow and [PLAN.md](PLAN.md) for scop
 
 ## Blood
 
-- CI pins one commit of the compiler. Move it on purpose, and run the desktop tests when you do.
+- CI pins one release of the compiler. Move it on purpose, and run the desktop tests when you do.
 - `package.lock` pins the packages. Change it only with `blood pkg`.
 - Give builds that matter a new database (`--db DIR`); see the [migration notes](docs/blood-migration.md#port-notes).
 

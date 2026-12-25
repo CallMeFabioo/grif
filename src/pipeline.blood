@@ -417,7 +417,7 @@ priv fn pipe_decode(path: str) -> Vec<(u32, u8)> needs { std.sys.Fs } fails { st
     loop {
         let next = image.gif_next(gif.view_of(), mut reader)?
         let .Some(frame) = next else { break }
-        out.push((frame.delay_ms / 10u32, reader.frame.pixels[0u64]))
+        out.push((frame.delay_ms / 10u32, reader.frame().pixels[0u64]))
     }
     out
 }

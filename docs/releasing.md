@@ -122,10 +122,10 @@ Authenticode signature, so SmartScreen may warn on first install.
 ## macOS package
 
 Build the disk image at the tagged commit, record with it once, and add it to the same release. It needs a
-Mac with Apple Silicon, Blood 0.0.19 and Apple's Command Line Tools. Run `blood pkg lock` first, as explained in
-[Testing](testing.md#on-macos).
+Mac with Apple Silicon, Blood 0.0.23 and Apple's Command Line Tools.
 
 ```sh
+blood pkg fetch
 blood build grif.release_mac.main -o release-tool
 ./release-tool package
 ```
