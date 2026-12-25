@@ -15,118 +15,37 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# To move to another Blood, change the version here and the SHA-256 of its archive in both jobs.
+env:
+  BLOOD_VERSION: 0.0.23
+
 jobs:
-  # Blood has no Windows download yet, so CI builds the compiler from a pinned commit of its source and
-  # keeps it in the cache: first its LLVM code on Linux, with the official Linux release, then the
-  # compiler itself on Windows. Both jobs only work when the cache is empty. To move to another Blood,
-  # change the values in `env` of blood-ir.
-  blood-ir:
-    name: Blood compiler (Linux part)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      # Version 0.0.19 plus fixes; Blood's own CI built and tested this commit on Windows.
-      BLOOD_COMMIT: e586e2d8076a789720155edb95ad0f23c80dc050
-      SEED_VERSION: 0.0.19
-      SEED_SHA256: 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
-      # Part of the key, so that a change to how the toolchain is built makes a new one.
-      RECIPE: llvm21.1.8-r1
-    outputs:
-      cached: ${{ steps.cache.outputs.cache-hit }}
-      key: ${{ steps.key.outputs.key }}
-      commit: ${{ env.BLOOD_COMMIT }}
-    steps:
-      - name: Name the toolchain
-        id: key
-        run: echo "key=blood-windows-x64-$BLOOD_COMMIT-$RECIPE" >> "$GITHUB_OUTPUT"
-
-      - name: Look for it in the cache
-        id: cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: blood-toolchain
-          key: ${{ steps.key.outputs.key }}
-          enableCrossOsArchive: true
-          lookup-only: true
-
-      - name: Check out Blood
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: anomalyco/blood
-          ref: ${{ env.BLOOD_COMMIT }}
-          path: blood
-          persist-credentials: false
-
-      - name: Install and verify the Linux release
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          name="blood-$SEED_VERSION-linux-x86_64.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name" "https://github.com/anomalyco/blood/releases/download/v$SEED_VERSION/$name"
-          echo "$SEED_SHA256  $RUNNER_TEMP/$name" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/seed"
-          tar -xzf "$RUNNER_TEMP/$name" -C "$RUNNER_TEMP/seed"
-          bin=$(find "$RUNNER_TEMP/seed" -type f -name blood -perm -u+x | head -n 1)
-          test -n "$bin"
-          "$bin" --version
-          dirname "$bin" >> "$GITHUB_PATH"
-
-      - name: Write the compiler's LLVM code for Windows
-        if: steps.cache.outputs.cache-hit != 'true'
-        env:
-          BLOOD_STD_STORE: "0"
-          BLOOD_OBJ_CACHE: "0"
-        run: |
-          set -euo pipefail
-          cd blood
-          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/workspace"
-          cd "$RUNNER_TEMP/workspace"
-          blood --db "$RUNNER_TEMP/db" build blood.drive.main --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir-win"
-          test -f "$RUNNER_TEMP/ir-win/bootstrap.ps1"
-
-      - name: Hand it to Windows
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: blood-ir-win
-          path: ${{ runner.temp }}/ir-win
-          retention-days: 1
-
-  blood-toolchain:
-    name: Blood compiler (Windows part)
-    needs: blood-ir
-    if: needs.blood-ir.outputs.cached != 'true'
+  blood:
+    name: Blood
     runs-on: windows-2025
-    timeout-minutes: 120
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
     env:
+      BLOOD_SHA256: 5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc
       LLVM_VERSION: 21.1.8
       LLVM_SHA256: 749d22f565fcd5718dbed06512572d0e5353b502c03fe1f7f17ee8b8aca21a47
     steps:
-      - name: Keep Blood's line endings
-        run: |
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-          git config --global core.symlinks false
-
-      - name: Check out Blood
+      - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: anomalyco/blood
-          ref: ${{ needs.blood-ir.outputs.commit }}
-          path: blood
           persist-credentials: false
 
-      - name: Get the LLVM code
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Look for LLVM in the cache
+        id: llvm
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          name: blood-ir-win
-          path: ir-win
+          path: llvm
+          key: llvm-windows-x64-${{ env.LLVM_VERSION }}-r1
 
       - name: Install and verify LLVM
+        if: steps.llvm.outputs.cache-hit != 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $name = "clang+llvm-$env:LLVM_VERSION-x86_64-pc-windows-msvc.tar.xz"
@@ -136,88 +55,37 @@ jobs:
           $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
           if ($actual -ne $env:LLVM_SHA256) { throw "LLVM archive hash mismatch: got $actual" }
           # Only what Blood uses; the whole of LLVM would fill the cache.
-          $llvm = Join-Path $env:GITHUB_WORKSPACE 'blood-toolchain\llvm'
+          $llvm = Join-Path $env:GITHUB_WORKSPACE 'llvm'
           New-Item -ItemType Directory -Force $llvm | Out-Null
-          & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $llvm --strip-components=1 '*/bin/clang.exe' '*/bin/lld-link.exe' '*/bin/LLVM-C.dll' '*/lib/clang/*'
+          & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $llvm --strip-components=1 '*/bin/clang.exe' '*/bin/lld-link.exe' '*/lib/clang/*'
           if ($LASTEXITCODE -ne 0) { throw 'unpacking LLVM failed' }
-          & "$llvm\bin\clang.exe" --version
-          & "$llvm\bin\lld-link.exe" --version
-          "$llvm\bin" >> $env:GITHUB_PATH
-          "BLOOD_LLVM_DLL=$llvm\bin\LLVM-C.dll" >> $env:GITHUB_ENV
 
-      - name: Build the compiler and its standard library
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
-          $path = $env:PATH
-          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-          $env:PATH = "$path;$env:PATH" # The pinned LLVM before the one in Visual Studio.
-          function Invoke-Step([string]$what, [scriptblock]$run) {
-              $clock = [Diagnostics.Stopwatch]::StartNew()
-              & $run
-              if ($LASTEXITCODE -ne 0) { throw "$what failed ($LASTEXITCODE)" }
-              Write-Host "==> $what took $([int]$clock.Elapsed.TotalSeconds) s"
-          }
-          $tools = Join-Path $env:GITHUB_WORKSPACE 'blood-toolchain'
-          New-Item -ItemType Directory -Force "$tools\bin" | Out-Null
-          $workspace = "$env:RUNNER_TEMP\workspace"
-          Push-Location blood
-          Invoke-Step 'Copying the sources' { & "$env:ProgramFiles\Git\bin\bash.exe" -c 'sh tools/stage-bootstrap-ws.sh "$(cygpath -u "$0")"' $workspace }
-          Pop-Location
-          Invoke-Step 'The first compiler' { pwsh -NoProfile -File ir-win\bootstrap.ps1 }
-          $first = (Resolve-Path ir-win\blood0.exe).Path
-          $env:BLOOD_STD_STORE = '0'
-          Push-Location $workspace
-          Invoke-Step 'The compiler' { & $first --db "$env:RUNNER_TEMP\db" build blood.drive.main -o "$tools\bin\blood.exe" }
-          Pop-Location
-          $env:BLOOD_STD_STORE = $null
-          Push-Location blood
-          Invoke-Step 'The standard library' { & "$tools\bin\blood.exe" build --std-store "$tools\std-store" }
-          Pop-Location
-          & "$tools\bin\blood.exe" --version
-
-      - name: Keep the toolchain
+      - name: Keep LLVM
+        if: steps.llvm.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: blood-toolchain
-          key: ${{ needs.blood-ir.outputs.key }}
-          enableCrossOsArchive: true
+          path: llvm
+          key: llvm-windows-x64-${{ env.LLVM_VERSION }}-r1
 
-  blood:
-    name: Blood
-    needs: [blood-ir, blood-toolchain]
-    # The compiler job is skipped when the cache has the compiler.
-    if: ${{ !cancelled() && needs.blood-ir.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.blood-toolchain.result) }}
-    runs-on: windows-2025
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Get the Blood toolchain
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: blood-toolchain
-          key: ${{ needs.blood-ir.outputs.key }}
-          enableCrossOsArchive: true
-          fail-on-cache-miss: true
-
-      - name: Put it on the path
+      - name: Install and verify Blood
         run: |
-          $tools = Join-Path $env:GITHUB_WORKSPACE 'blood-toolchain'
-          "$tools\bin", "$tools\llvm\bin" >> $env:GITHUB_PATH
-          "BLOOD_STD_STORE=$tools\std-store", "BLOOD_LLVM_DLL=$tools\llvm\bin\LLVM-C.dll" >> $env:GITHUB_ENV
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $name = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          $archive = Join-Path $env:RUNNER_TEMP $name
+          curl.exe -fsSL --retry 3 -o $archive "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/$name"
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $env:BLOOD_SHA256) { throw "Blood archive hash mismatch: got $actual" }
+          $blood = Join-Path $env:RUNNER_TEMP 'blood'
+          Expand-Archive -LiteralPath $archive -DestinationPath $blood
+          $llvm = Join-Path $env:GITHUB_WORKSPACE 'llvm\bin'
+          & "$blood\bin\blood.exe" --version
+          & "$llvm\clang.exe" --version
+          "$blood\bin", $llvm >> $env:GITHUB_PATH
+          "BLOOD_CC=$llvm\clang.exe" >> $env:GITHUB_ENV
 
       - name: Check
         run: |
-          blood --version
           blood pkg fetch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood check
@@ -259,8 +127,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     env:
-      BLOOD_VERSION: 0.0.19
-      BLOOD_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+      BLOOD_SHA256: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -282,9 +149,7 @@ jobs:
 
       - name: Check
         run: |
-          # This Blood refuses a package.lock written on Windows; see docs/testing.md.
-          blood pkg lock
-          git diff --stat package.lock
+          blood pkg fetch
           blood check
 
       - name: Run tests

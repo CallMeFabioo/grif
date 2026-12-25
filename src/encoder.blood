@@ -293,7 +293,7 @@ test "a three-frame delta animation composites back to the sources" {
         } catch { e => .Err(e) }
         let .Ok(.Some(frame)) = next else { assert false; return }
         assert frame.delay_ms == delays[i].to_u32() * 10u32
-        assert std.bytes.eq(reader.frame.pixels.view_of(), expected[i].data.view_of())
+        assert std.bytes.eq(reader.frame().pixels.view_of(), expected[i].data.view_of())
     }
 }
 

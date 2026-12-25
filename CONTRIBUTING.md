@@ -31,10 +31,9 @@ Review licenses before adding dependencies. `gifski` is AGPL-licensed and is not
 
 ## Local setup
 
-Install LLVM and the Visual Studio Build Tools with Desktop development with C++, then follow Blood's
-[Windows guide](https://github.com/anomalyco/blood/blob/HEAD/docs/windows-bootstrap.md). Blood has no
-ready-made Windows download yet, so the guide builds it from source. Grif is developed with Blood 0.0.19;
-[CI](.github/workflows/ci.yml) names the exact commit.
+Install LLVM and the Visual Studio Build Tools with Desktop development with C++, then install Blood 0.0.23 as
+its [Windows guide](https://github.com/anomalyco/blood/blob/v0.0.23/docs/windows-bootstrap.md#install-it)
+explains. [CI](.github/workflows/ci.yml) names the exact versions of Blood and LLVM.
 
 Use PowerShell to build and launch a checkout. Quit any running copy of Grif first.
 
