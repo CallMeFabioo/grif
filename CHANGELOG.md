@@ -7,6 +7,8 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-26
+
 ### Added
 
 - Drag inside the amber outline to move the area before you click Play, also to another monitor. It keeps its
