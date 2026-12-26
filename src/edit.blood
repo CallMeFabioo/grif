@@ -126,6 +126,12 @@ pub fn edit(input: str, options: EditOptions, stop: () -> bool) -> str needs { s
 
 /// The edited GIF of `data`.
 pub fn edit_gif(move data: Vec<u8>, options: EditOptions, stop: () -> bool) -> Vec<u8> fails { ExportError } {
+    let (bytes, _) = render_edit(move data, options, stop, false)?
+    bytes
+}
+
+/// Map edited hold boundaries to source times for the preview playhead.
+pub fn render_edit(move data: Vec<u8>, options: EditOptions, stop: () -> bool, track: bool) -> (Vec<u8>, Vec<(u64, u64)>) fails { ExportError } {
     let end = options.end_cs ?? std.u64.MAX
     if options.start_cs >= end { fail ExportError { message: "select a non-empty time range" } }
     let source = GifSource.open(move data) catch { e => fail read_failure(e) }
@@ -136,6 +142,9 @@ pub fn edit_gif(move data: Vec<u8>, options: EditOptions, stop: () -> bool) -> V
         writer: GifWriter.with_global(source.width, source.height, source.global.view_of(), repeat),
         pending: .None,
         elapsed: 0u64,
+        source_cs: options.start_cs,
+        track,
+        marks: [],
         rebuild: false,
     }
     let start = 0u64
@@ -156,7 +165,7 @@ pub fn edit_gif(move data: Vec<u8>, options: EditOptions, stop: () -> bool) -> V
         start = next
     }
     e.finish(stop)?
-    e.writer.finish()
+    (e.writer.finish(), move e.marks)
 }
 
 /// One pending hold lets us add a freeze even when the last frame isn't known in advance.
@@ -186,6 +195,9 @@ priv struct Editor {
     pending: Option<Hold>
     /// Elapsed source time after shortening pauses, before changing speed.
     elapsed: u64
+    source_cs: u64
+    track: bool
+    marks: Vec<(u64, u64)>
     /// True when the next delta can't use the original underlying image.
     rebuild: bool
 }
@@ -251,6 +263,8 @@ priv fn Editor.advance(mut e: Editor, duration: u64) -> u64 fails { ExportError 
     if e.options.freeze_cs > EDIT_MAX_CS || end + e.options.freeze_cs > EDIT_MAX_CS {
         fail ExportError { message: "edited GIF duration exceeds the preview limit" }
     }
+    if e.track && end > start { e.marks.push((end, e.source_cs)) }
+    e.source_cs += duration
     end - start
 }
 
@@ -259,6 +273,9 @@ priv fn Editor.finish(mut e: Editor, stop: () -> bool) -> () fails { ExportError
         fail ExportError { message: "selected range contains no frames" }
     }
     let delay = e.advance(last.duration)? + e.options.freeze_cs
+    if e.track && e.options.freeze_cs > 0u64 {
+        e.marks.push((e.options.speed.scale(e.elapsed) + e.options.freeze_cs, e.source_cs - last.duration))
+    }
     write_hold(mut e.writer, move last.frame, delay, stop)?
 }
 

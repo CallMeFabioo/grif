@@ -475,6 +475,14 @@ priv fn Windows.take(
 priv fn Windows.preview(mut w: Windows, mut s: UiState, move news: PreviewNews) needs { HostSys } {
     match move news {
         .Image { id, width, height, rgba } => if id == w.token { w.frame = .Some(Frame { width, height, rgba }) },
+        .Edited { id, run, at, width, height, rgba } => if id == w.token && run == s.result.playback_id {
+            s.result.editor.frame = seconds_text(at)
+            w.frame = .Some(Frame { width, height, rgba })
+        },
+        .Stopped { id, run, error } => if id == w.token && run == s.result.playback_id {
+            s.result.editor.playing = false
+            s.result.notice = move error
+        },
         .Ready { id, info } => if id == w.token { s.result.preview = .Ready { info } },
         .Unavailable { id, reason } => if id == w.token {
             HostSys.log("preview unavailable: $reason")
@@ -563,6 +571,7 @@ priv fn Windows.carry_out(
         .Rename { path, name } => w.order(jobs, .Rename { path: path.clone(), name: name.clone() }),
         .Recycle { path } => w.order(jobs, .Recycle { path: path.clone() }),
         .Export { path, job } => w.order(jobs, .Export { path: path.clone(), job: job }),
+        .Playback { options, play, run } => { let _ = orders.try_send(.Playback { options, play, run }) }
         .Seek { at } => { let _ = orders.try_send(.Seek { at }) }
         // Done with the message that opened the panel.
         .SelectName => {}
@@ -623,7 +632,7 @@ pub fn open_failure(path: str) -> Option<str> needs { FileSys, HostSys } {
 /// Passes the preview's news on. Frames are dropped while the windows cannot keep up.
 pub fn preview_letters(orders: std.sync.Channel<PreviewOrder>, mail: std.sync.Channel<UiMail>) needs { std.sys.Fs, std.sys.Clock } {
     preview_task(orders, |move news| {
-        if news is .Image { .. } && mail.len() > PREVIEW_QUEUE { return }
+        if (news is .Image { .. } || news is .Edited { .. }) && mail.len() > PREVIEW_QUEUE { return }
         let _ = mail.try_send(.Preview { news: move news })
     })
 }

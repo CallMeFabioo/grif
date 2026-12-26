@@ -169,6 +169,7 @@ pub enum PreviewOrder {
     Show { id: u64, path: str }
     /// Holds the image at a source time, or resumes from the start.
     Seek { at: Option<u64> }
+    Playback { options: EditOptions, play: bool, run: u64 }
     /// Forgets the file.
     Close
 }
@@ -176,6 +177,8 @@ pub enum PreviewOrder {
 /// What `preview_task` tells the window.
 pub enum PreviewNews {
     Image { id: u64, width: u32, height: u32, rgba: Vec<u8> }
+    Edited { id: u64, run: u64, at: u64, width: u32, height: u32, rgba: Vec<u8> }
+    Stopped { id: u64, run: u64, error: Option<str> }
     Ready { id: u64, info: GifInfo }
     Unavailable { id: u64, reason: str }
 }
@@ -184,6 +187,7 @@ pub enum PreviewNews {
 priv struct Playing {
     id: u64
     preview: Preview
+    path: str
     /// The compressed file, only when seeks need it.
     data: Vec<u8>
     held: Option<u64>
@@ -219,17 +223,109 @@ priv fn Playing.show(p: Playing, stop: () -> bool, tell: (move PreviewNews) -> (
     stays
 }
 
+/// The edited copy lives only in the worker. Keep the source preview for scrubbing.
+priv struct Draft {
+    preview: Preview
+    options: EditOptions
+    times: Vec<u64>
+    run: u64
+    index: u64
+    completed: u64
+    remaining: u64
+    paused: bool
+}
+
+priv fn prepare_draft(path: str, options: EditOptions, run: u64, stop: () -> bool) -> Option<Draft> needs { std.sys.Fs } fails { ExportError } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail ExportError { message: "Could not open GIF: $e" } }
+    let (data, marks) = render_edit(move bytes, options, stop, true)?
+    let decoded = decode_preview(move data, (520u32, 160u32), PREVIEW_BUDGET / 2u64, stop, |_, _, _| {}) catch {
+        e => fail ExportError { message: e.message() }
+    }
+    let .Some(preview) = move decoded else { return .None }
+    // A long hold may span GIF frames, and the preview may have combined frames.
+    let times: Vec<u64> = []
+    let (at, mark) = (0u64, 0u64)
+    for (_, delay) in preview.frames {
+        while marks[mark].0 <= at { mark += 1u64 }
+        times.push(marks[mark].1)
+        at += delay
+    }
+    .Some(Draft { preview, options, times, run, index: 0u64, completed: 0u64, remaining: 0u64, paused: false })
+}
+
+priv fn Draft.advance(mut d: Draft) -> bool {
+    d.remaining = 0u64
+    d.index += 1u64
+    if d.index < d.preview.frames.len() { return true }
+    d.index = 0u64
+    d.completed += 1u64
+    match d.preview.repeat {
+        .None => false,
+        .Some(n) => n == 0u16 || d.completed <= n.to_u64(),
+    }
+}
+
 /// Plays the files the window asks for until `orders` closes. A newer order interrupts decoding.
 pub fn preview_task(orders: std.sync.Channel<PreviewOrder>, tell: (move PreviewNews) -> ()) needs { std.sys.Fs, std.sys.Clock } {
     let playing: Option<Playing> = .None
+    let draft: Option<Draft> = .None
+    let idle = std.u64.MAX / 4u64
     loop {
-        let stays: Option<u64> = if playing is .Some(p) { p.show(|| orders.len() > 0u64, tell) } else { .None }
-        let wait = if stays is .Some(cs) { cs * 10_000_000u64 } else { std.u64.MAX / 4u64 }
+        let wait = idle
+        if playing is .Some(p) {
+            if draft is .Some(d) {
+                if !d.paused {
+                    let frame = d.preview.frames[d.index].0.clone()
+                    tell(.Edited { id: p.id, run: d.run, at: d.times[d.index], width: d.preview.width, height: d.preview.height, rgba: frame })
+                    wait = if d.remaining > 0u64 { d.remaining } else { d.preview.frames[d.index].1 * 10_000_000u64 }
+                }
+            } else if p.show(|| orders.len() > 0u64, tell) is .Some(cs) {
+                wait = cs * 10_000_000u64
+            }
+        }
+        let start = std.sys.Clock.now()
         let order: Option<PreviewOrder> = try { .Some(orders.recv_timeout(wait)?) } catch {
             std.sync.RecvTimeoutError.Timeout => .None,
             std.sync.RecvTimeoutError.Closed => return,
         }
+        if order is .Some(.Playback { options, play, run }) {
+            let .Some(p) = playing else { continue }
+            if std.mem.take(mut draft) is .Some(old) {
+                let d = move old
+                if d.options == options {
+                    if !play && !d.paused {
+                        let elapsed = std.sys.Clock.now() - start
+                        d.remaining = if elapsed < wait { wait - elapsed } else { 1u64 }
+                    }
+                    d.run = run
+                    d.paused = !play
+                    draft = .Some(move d)
+                    continue
+                }
+            }
+            if play {
+                draft = prepare_draft(p.path, options, run, || orders.len() > 0u64) catch { e => {
+                    if orders.len() == 0u64 { tell(.Stopped { id: p.id, run, error: .Some(e.message) }) }
+                    .None
+                } }
+            }
+            continue
+        }
+        if order is .None && draft is .Some(_) {
+            if std.mem.take(mut draft) is .Some(old) {
+                let d = move old
+                if !d.advance() {
+                    if playing is .Some(p) { tell(.Stopped { id: p.id, run: d.run, error: .None }) }
+                    d.paused = true
+                    d.completed = 0u64
+                }
+                draft = .Some(move d)
+            }
+            continue
+        }
+        draft = .None
         match move order {
+            .Some(.Playback { .. }) => continue,
             .None => if std.mem.take(mut playing) is .Some(held) {
                 let p = move held
                 p.index += 1u64
@@ -267,7 +363,7 @@ priv fn load_preview(id: u64, path: str, stop: () -> bool, tell: (move PreviewNe
         if loaded is .Some(preview) {
             tell(PreviewNews.Ready { id, info: preview.info })
             let kept: Vec<u8> = if preview.is_merged() { move data } else { [] }
-            .Some(Playing { id, preview, data: move kept, held: .None, index: 0u64, completed: 0u64 })
+            .Some(Playing { id, path: path.clone(), preview, data: move kept, held: .None, index: 0u64, completed: 0u64 })
         } else {
             .None
         }
@@ -508,7 +604,7 @@ test "the preview task plays, holds a seek and reports broken files" {
                 match next_news(news) {
                     .Image { id, rgba, .. } => { assert id == 7u64; reds.push(rgba[0u64]) }
                     .Ready { info, .. } => { assert info.frames == 20u32; ready = true }
-                    .Unavailable { .. } => break,
+                    _ => break,
                 }
             }
             // The first image comes early, then the playback starts over.
@@ -523,6 +619,22 @@ test "the preview task plays, holds a seek and reports broken files" {
             assert news.recv_timeout(150_000_000u64) is .Err(.Timeout)
             let _ = orders.try_send(PreviewOrder.Seek { at: .None })
             assert (if next_news(news) is .Image { rgba, .. } { rgba[0u64] } else { 99u8 }) == 0u8
+            let options = EditOptions { start_cs: 45u64, end_cs: .Some(65u64), speed: .Half, looping: .Once, freeze_cs: 10u64 }
+            let _ = orders.try_send(.Playback { options, play: true, run: 1u64 })
+            loop {
+                let n = next_news(news)
+                if n is .Image { .. } { continue }
+                assert n is .Edited { at: 45u64, .. }
+                break
+            }
+            let _ = orders.try_send(.Playback { options, play: false, run: 1u64 })
+            assert news.recv_timeout(250_000_000u64) is .Err(.Timeout)
+            let _ = orders.try_send(.Playback { options, play: true, run: 2u64 })
+            for (cs, red) in [(45u64, 40u8), (50u64, 50u8), (60u64, 60u8)] {
+                let .Edited { at, rgba, run, .. } = next_news(news) else { assert false; break }
+                assert at == cs && rgba[0u64] == red && run == 2u64
+            }
+            assert next_news(news) is .Stopped { run: 2u64, error: .None, .. }
             let _ = orders.try_send(PreviewOrder.Show { id: 8u64, path: broken.clone() })
             loop {
                 if next_news(news) is .Unavailable { id, .. } { seen = id; break }

@@ -31,6 +31,7 @@ pub enum UiRequest {
     Export { path: str, job: Export }
     /// Holds the preview at a time, or lets it play again.
     Seek { at: Option<u64> }
+    Playback { options: EditOptions, play: bool, run: u64 }
     /// Puts the keyboard in the rename field.
     SelectName
     RecordAgain
@@ -83,7 +84,7 @@ pub fn UiState.new(dark: bool, facts: AppFacts, settings: Settings) -> UiState {
 pub fn UiState.apply(mut s: UiState, move msg: UiMsg) {
     match move msg {
         .Result { msg } => s.result.apply(move msg, mut s.outbox),
-        .Edit { msg } => if s.result.editor.apply(move msg) is .Some(action) { s.result.act(action, mut s.outbox) },
+        .Edit { msg } => s.result.edit_message(move msg, mut s.outbox),
         .Settings { msg } => s.settings.apply(move msg, mut s.outbox),
         .About { msg } => s.about.apply(move msg, mut s.outbox),
         .Closed { window } => s.outbox.push(match window {

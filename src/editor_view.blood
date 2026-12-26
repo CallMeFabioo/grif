@@ -24,6 +24,7 @@ pub enum EditMsg {
     PickSpeed { index: u64 }
     PickLoop { index: u64 }
     PickIdle { index: u64 }
+    Toggle
     Png
     Back
     Reset
@@ -33,6 +34,7 @@ pub enum EditMsg {
 /// What the editor asks the result window for.
 @derive(Copy, Eq, std.Show)
 pub enum EditAction {
+    Playback { options: EditOptions, play: bool }
     Save { options: EditOptions }
     Png { at: u64 }
     Seek { at: u64 }
@@ -40,6 +42,7 @@ pub enum EditAction {
 }
 
 pub struct EditForm {
+    pub playing: bool
     pub duration: u64
     pub start: str
     pub end: str
@@ -97,6 +100,7 @@ pub fn parse_centis(text: str) -> Option<u64> {
 
 pub fn EditForm.new(duration_cs: u64) -> EditForm {
     EditForm {
+        playing: false,
         duration: duration_cs,
         start: "0.00",
         end: seconds_text(duration_cs),
@@ -255,6 +259,11 @@ pub fn EditForm.apply(mut e: EditForm, move msg: EditMsg) -> Option<EditAction> 
             .None
         }
         .PickIdle { index } => { e.inactivity = IDLES[index]; .None }
+        .Toggle => try {
+            let options = e.options()?
+            e.playing = !e.playing
+            .Some(EditAction.Playback { options, play: e.playing })
+        } catch { FormError { .. } => .None },
         .Png => match e.frame_time() {
             .Some(at) => .Some(EditAction.Png { at }),
             .None => .None,
@@ -265,6 +274,13 @@ pub fn EditForm.apply(mut e: EditForm, move msg: EditMsg) -> Option<EditAction> 
             e.show(.Frame)
         }
         .Save => try { .Some(EditAction.Save { options: e.options()? }) } catch { FormError { .. } => .None },
+    }
+}
+
+pub fn playback_control(mut v: ui.View<UiMsg>, k: Skin, e: EditForm) {
+    let valid = try { let _ = e.options()?; true } catch { FormError { .. } => false }
+    v.row("controls", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
+        push_button(mut v, k, "play", if e.playing { "Pause" } else { "Play" }, .Neutral, .Regular, valid, edits(.Toggle))
     }
 }
 

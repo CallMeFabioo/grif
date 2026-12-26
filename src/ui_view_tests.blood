@@ -244,6 +244,22 @@ fn options_or_none(e: grif.EditForm) -> Option<grif.EditOptions> {
     try { .Some(e.options()?) } catch { grif.FormError { .. } => .None }
 }
 
+test "play on the image uses the draft, pauses and yields to scrubbing" {
+    let b = editing(400u64)
+    let play = "root/stage/controls/play"
+    b.enter("$EDITOR/times/start", "0.00", "1.25")
+    b.press("$EDITOR/speed/choice/segment2")
+    b.press(play)
+    let .Playback { options, play: true, .. } = b.state.outbox[b.state.outbox.len() - 1u64] else { assert false; return }
+    assert options.start_cs == 125u64 && options.speed == .OneAndHalf
+    b.press(play)
+    assert b.state.outbox[b.state.outbox.len() - 1u64] is .Playback { play: false, .. }
+    b.press(play)
+    b.press("$EDITOR/timeline/frame")
+    assert !b.state.result.editor.playing
+    assert b.state.outbox[b.state.outbox.len() - 1u64] == grif.UiRequest.Seek { at: .Some(200u64) }
+}
+
 test "precise edits keep source times and reset discards the draft" {
     let b = editing(578u64)
     b.enter("$EDITOR/times/start", "0.00", "1.23")

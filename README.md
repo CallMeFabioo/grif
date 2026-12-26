@@ -53,7 +53,8 @@ Grif waits in the menu bar. It does not update itself on a Mac: install new vers
   indicator stays visible. Click **Save** or press the recording shortcut to save the recent
   interval. Esc discards it. Grif only buffers the area while replay is active.
 - **Edit the timing.** Drag the trim handles or type exact times. Change speed, set a play
-  count, shorten idle time or freeze the last frame. Pick a frame to export a PNG.
+  count, shorten idle time or freeze the last frame. Use **Play** on the image to preview
+  the edit before saving. Pause to export the displayed frame as a PNG.
 - **Fit a file limit.** **Optimize** tries to fit the GIF into 2, 5, 10 or a custom number of
   MB. Both editing and optimization save new files and leave the original intact.
 - **Find and share recordings.** Reopen the last five GIFs from the tray. Copy a file or path,
