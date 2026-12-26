@@ -7,6 +7,8 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-26
+
 ### Added
 
 - The selector now covers every monitor. Start an area or click a window on any of them, without moving
