@@ -7,6 +7,38 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Capture the moment you want
+
+Select an area before the scene starts. Grif now waits at **00:00** until you click **Play**
+or press your recording shortcut again. You can leave the area ready for as long as you need.
+Grif creates no recording file during that wait, and the wait uses none of your time limit.
+
+![Ready, recording and paused controls in Grif](https://raw.githubusercontent.com/CallMeFabioo/grif/aa6ad1ae9c1d5af255e9e4ca62b533150d5e7003/docs/recording-controls.svg)
+
+### Use the recording controls
+
+- **Amber · Ready** — Click **Play** to start. **Cancel** or Esc dismisses the selection.
+- **Red · Recording** — Click **Pause** to skip part of a video. The timer stops.
+- **Gray · Paused** — Click **Play** to continue in the same GIF. Record three seconds,
+  pause for a minute, then record two more seconds and you get about five seconds of GIF.
+- **Stop** or the recording shortcut saves your GIF, even while paused. Esc discards it.
+
+### Choose when recording starts
+
+In **Settings → Recording → Recording start**, choose **Manual**, **Immediately**, **3 s**
+or **5 s**. This choice also applies to **Record again** and can be saved in a profile.
+Replay skips the manual wait so it can keep the latest moments ready to save.
+
+After upgrading, settings and profiles without a recording start mode default to **Manual**.
+If you used a countdown, select it again and save any profiles that should use it.
+
+### Timing and reliability
+
+- Grif now uses the time spent waiting for Play to let the selector disappear, avoiding an
+  extra 150 ms delay when the area is already ready.
+- Pause and Stop become available once Grif has a frame to save. Pausing as soon as the
+  controls appear and then stopping no longer leaves you with an empty recording.
+
 ## [0.9.0] - 2026-12-25
 
 ### Added
