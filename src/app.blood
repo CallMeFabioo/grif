@@ -96,6 +96,7 @@ pub enum SelectionRequest {
 priv struct IndicatorView {
     id: SessionId
     scale: f64
+    layout: IndicatorLayout
     state: IndicatorState
     hover: Option<IndicatorButton>
     pressed: Option<IndicatorButton>
@@ -789,13 +790,13 @@ priv fn App.open_indicator(mut a: App, tray: Tray, id: SessionId, target: Target
     let origin = target.monitor.origin
     try {
         tray.open_overlay(OverlayKind.Frame, on_desktop(origin, layout.frame))?
-        tray.draw_overlay(OverlayKind.Frame, frame_drawing(layout, scale))?
+        tray.draw_overlay(OverlayKind.Frame, frame_drawing(layout, scale, state))?
         tray.open_overlay(OverlayKind.Controls, on_desktop(origin, layout.bar))?
     } catch {
         // The menu, the shortcut and Esc still control the recording.
         TrayError { code } => HostSys.log("could not show the recording controls: ${win_error_text(code)}")
     }
-    a.indicator = .Some(IndicatorView { id, scale, state, hover: .None, pressed: .None, drawn: .None })
+    a.indicator = .Some(IndicatorView { id, scale, layout, state, hover: .None, pressed: .None, drawn: .None })
     a.draw_indicator(tray)
 }
 
@@ -803,8 +804,13 @@ priv fn on_desktop(origin: (i32, i32), r: PxRect) -> PxRect {
     PxRect { x: origin.0 + r.x, y: origin.1 + r.y, w: r.w, h: r.h }
 }
 
-priv fn App.show_state(mut a: App, tray: Tray, state: IndicatorState) needs { OverlaySys } {
+priv fn App.show_state(mut a: App, tray: Tray, state: IndicatorState) needs { OverlaySys, HostSys } {
     let .Some(view) = std.mem.take(mut a.indicator) else { return }
+    if state.color() != view.state.color() {
+        tray.draw_overlay(OverlayKind.Frame, frame_drawing(view.layout, view.scale, state)) catch {
+            TrayError { code } => HostSys.log("could not update the recording outline: ${win_error_text(code)}")
+        }
+    }
     view.state = state
     a.indicator = .Some(move view)
     a.draw_indicator(tray)
