@@ -56,14 +56,16 @@ fn write_text(path: str, text: str) needs { std.sys.Fs } fails { Failed } {
     std.sys.write_text(path, text) catch { _ => fail Failed { why: "could not write $path" } }
 }
 
-/// Starts `exe` with `args`. `settings` are more JSON fields, such as `"countdown_secs":3`.
+/// Starts `exe` with `args`. `settings` are more JSON fields, such as
+/// `"recording_start":"after_three"`.
 pub fn Grif.start(exe: str, args: str, settings: str) -> Grif needs { Sys, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Failed } {
     let folder = try { std.r#test.TempDir.with_prefix("grif-test")?.keep() } catch { _ => fail Failed { why: "no temporary folder" } }
     let gifs = "$folder/gifs"
     std.sys.Fs.make_dir_all(gifs) catch { _ => fail Failed { why: "could not make $gifs" } }
     let config = "$folder/config.json"
     let more = if settings.len() > 0u64 { ",$settings" } else { "" }
-    write_text(config, "{\"shortcut\":\"ctrl+alt+shift+super+f24\",\"output_dir\":${std.json.encode(gifs)},\"check_for_updates\":false$more}")?
+    let shortcut = if settings.contains("\"shortcut\"") { "" } else { "\"shortcut\":\"ctrl+alt+shift+super+f24\"," }
+    write_text(config, "{$shortcut\"output_dir\":${std.json.encode(gifs)},\"check_for_updates\":false$more}")?
     let process = Sys.start(std.bytes.of_str("\"$exe\" $args"), std.bytes.of_str(config), std.bytes.of_str("$folder/log.txt"))
     check(process != 0, "could not start $exe")?
     let g = Grif { process, shell: 0, exe: exe.clone(), folder, gifs, config }
@@ -234,15 +236,35 @@ pub fn drag(window: i64, start: At, end: At) needs { Sys } {
 /// Drags over the test area.
 pub fn drag_area(selector: i64) needs { Sys } { drag(selector, AREA_FROM, AREA_TO) }
 
-/// Selects the test area, which starts a recording. Returns the bar.
+/// Selects the test area and returns the first bar (Ready by default).
 pub fn Grif.select(g: Grif) -> i64 needs { Sys } fails { Failed } {
     drag_area(g.open_selector()?)
     g.need(.Bar)?
 }
 
+/// Waits for an active recording bar, across the ready/countdown transition.
+pub fn Grif.need_recording_bar(g: Grif) -> i64 needs { Sys } fails { Failed } {
+    let last = "no bar"
+    for _ in 0u64..350u64 {
+        let bar = g.find(.Bar, "", 0u32)
+        if bar != 0 {
+            last = read_window(bar, "") catch { Failed { why } => why.clone() }
+            if last.contains("Pause recording") { return bar }
+        }
+        Sys.sleep(20u32)
+    }
+    fail Failed { why: "expected Pause recording, last saw $last" }
+}
+
+/// Start from Ready and wait for the new bar to accept Pause.
+pub fn Grif.start_recording(g: Grif, bar: i64) -> i64 needs { Sys } fails { Failed } {
+    tap(bar, BAR_PLAY)
+    g.need_recording_bar()?
+}
+
 /// Records the test area for `ms` and returns the result window.
 pub fn Grif.record(g: Grif, ms: u32) -> i64 needs { Sys } fails { Failed } {
-    let _ = g.select()?
+    let _ = g.start_recording(g.select()?)?
     Sys.sleep(ms)
     g.click_tray()
     g.need_window("Grif")?
