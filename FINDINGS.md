@@ -542,7 +542,11 @@ The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) i
   scroll wheel is held back there in the same way, which was not discussed. During a countdown or a
   recording the outline lets every click through and cannot be moved.
   Tests with simulated displays cover the rule. On Windows, desktop tests cover a drag on one display, with
-  posted messages and with the real mouse. This has not run on a second monitor or on macOS.
+  posted messages and with the real mouse. On macOS, a development build on two displays of 1920 × 1080 at
+  scale 1 went through the default flow with posted input, without E: the outline and the bar, read from the
+  window server, followed a drag within a display, to the other display and back, stopped at the edge, and
+  Esc ended a drag. Play was not pressed there, since that build has no permission to record. This has not
+  run on a second monitor on Windows.
 - **Selector on every display**, decided with the user on December 26, 2026: the selector covers every
   display at once, up to eight, and a recording is still one region on one monitor. While editing, dragging
   the area or pressing Tab moves it to another display. It keeps its size in physical pixels and its masks.
