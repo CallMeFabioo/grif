@@ -7,6 +7,16 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Drag inside the amber outline to move the area before you click Play, also to another monitor. It keeps its
+  size in pixels and its masks, and only goes where it fits. **Record last region** uses the new place.
+
+### Changed
+
+- While the outline is amber, clicks and the scroll wheel inside the area no longer reach the app below. They
+  do again once the recording starts.
+
 ## [0.12.0] - 2026-12-26
 
 ### Added

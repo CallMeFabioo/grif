@@ -137,17 +137,11 @@ pub fn Selector.new(id: SessionId, move displays: Vec<Display>, home: u64, max: 
 priv fn Selector.monitor(s: Selector) -> MonitorGeometry { s.displays[s.home].monitor }
 
 /// The display with a desktop pixel; `None` in a gap between displays.
-pub fn Selector.display_at(s: Selector, p: (i32, i32)) -> Option<u64> {
-    for i in 0u64..s.displays.len() {
-        if s.displays[i].monitor.contains(p) { return .Some(i) }
-    }
-    .None
-}
+pub fn Selector.display_at(s: Selector, p: (i32, i32)) -> Option<u64> { display_at(s.displays, p) }
 
 /// Whether the display is large enough for the size of `rect`.
 priv fn Selector.has_room(s: Selector, display: u64, rect: MonitorRect) -> bool {
-    let size = s.displays[display].monitor.size
-    rect.w <= size.0 && rect.h <= size.1
+    s.displays[display].has_room(rect)
 }
 
 priv fn Selector.check(s: Selector, monitor: MonitorGeometry, rect: MonitorRect, masks: [MonitorRect]) -> () fails { FavoriteError } {
@@ -321,25 +315,16 @@ priv fn Selector.moves(s: Selector, p: (i32, i32)) -> bool {
     s.mode != SelectorMode.Mask && r.px().contains(s.monitor().to_local(p))
 }
 
-/// The area `r` held by the pixel where the drag began, kept inside the drag's display.
-priv fn Selector.carried(s: Selector, r: MonitorRect, d: Drag) -> MonitorRect {
-    let grabbed = s.monitor().to_local(d.from)
-    let m = s.displays[d.display].monitor
-    let at = m.to_local(d.to)
-    let x = std.num.clamp<i64>(at.0.to_i64() - grabbed.0.to_i64() + r.x.to_i64(), 0i64, (m.size.0 - r.w).to_i64())
-    let y = std.num.clamp<i64>(at.1.to_i64() - grabbed.1.to_i64() + r.y.to_i64(), 0i64, (m.size.1 - r.h).to_i64())
-    MonitorRect { x: x.to_u32(), y: y.to_u32(), w: r.w, h: r.h }
+/// Where the drag has the area `r`, and its display.
+priv fn Selector.carried(s: Selector, r: MonitorRect, d: Drag) -> (u64, MonitorRect) {
+    Grip { home: s.home, rect: r, from: d.from }.carry(s.displays, d.display, d.to)
 }
 
 /// Follows the pointer. The area being moved changes display only where it has room.
 priv fn Selector.drag_to(mut s: Selector, p: (i32, i32)) {
     let .Some(d) = s.drag else { return }
     d.to = p
-    if s.moves(d.from) && s.rect is .Some(r) {
-        if s.display_at(p) is .Some(i) {
-            if s.has_room(i, r) { d.display = i }
-        }
-    }
+    if s.moves(d.from) && s.rect is .Some(r) { d.display = s.carried(r, d).0 }
     s.drag = .Some(d)
 }
 
@@ -354,7 +339,7 @@ priv fn Selector.dragged(s: Selector, d: Drag) -> Option<(u64, MonitorRect)> {
             let end = (slid(0u32, r.x, b.0, r.w), slid(0u32, r.y, b.1, r.h))
             return .Some((s.home, MonitorRect.between((a.0 - r.x, a.1 - r.y), end)))
         }
-        if s.moves(d.from) { return .Some((d.display, s.carried(r, d))) }
+        if s.moves(d.from) { return .Some(s.carried(r, d)) }
         if s.masks.len() > 0u64 { return .None }
     }
     let rect = MonitorRect.between(a, b)
@@ -434,10 +419,7 @@ pub fn Selector.pointer(mut s: Selector, phase: PointerPhase, p: (i32, i32), shi
 
 /// Whether the pointer at `p` is still where the drag began.
 priv fn Selector.is_click(s: Selector, d: Drag, p: (i32, i32)) -> bool {
-    let slack = points(2i32, s.displays[d.display].monitor.scale).to_i64()
-    let dx = p.0.to_i64() - d.from.0.to_i64()
-    let dy = p.1.to_i64() - d.from.1.to_i64()
-    dx <= slack && -dx <= slack && dy <= slack && -dy <= slack
+    is_click(d.from, p, s.displays[d.display].monitor.scale)
 }
 
 priv fn Selector.released(mut s: Selector, d: Drag, window: Option<(u64, MonitorRect)>) {
@@ -669,14 +651,20 @@ pub fn Selector.draw(mut s: Selector) -> Vec<Drawing> needs { OverlaySys } {
 
 /// Draws the area with its masks, the one being drawn included, and its size.
 priv fn Selector.draw_crop(s: Selector, mut d: Drawing, m: MonitorGeometry, area: MonitorRect, drawn: Option<MonitorRect>) needs { OverlaySys } {
-    let (vw, vh) = (m.size.0.to_i32(), m.size.1.to_i32())
-    let scale = m.scale
     let r = area.px()
     // Not fully transparent: Windows sends clicks on empty pixels to the app below.
     d.shapes.push(Shape.Replace { rect: r, color: 0x0100_0000u32 })
     for mask in s.masks { d.fill(mask_px(r, mask), 0i32, BLACK) }
     if drawn is .Some(mask) { d.fill(mask_px(r, mask), 0i32, BLACK) }
-    d.shapes.push(Shape.Border { rect: r, width: points(2i32, scale), color: SELECTOR_ACCENT })
+    d.shapes.push(Shape.Border { rect: r, width: points(2i32, m.scale), color: SELECTOR_ACCENT })
+    draw_size(mut d, m, area)
+}
+
+/// Writes the size of an area below it, or above when it reaches the bottom of its display.
+pub fn draw_size(mut d: Drawing, m: MonitorGeometry, area: MonitorRect) needs { OverlaySys } {
+    let (vw, vh) = (m.size.0.to_i32(), m.size.1.to_i32())
+    let scale = m.scale
+    let r = area.px()
     let dims = "${area.w} × ${area.h} px"
     let w = text_width(dims, TextStyle.Label, scale) + points(12i32, scale)
     let h = points(20i32, scale)
@@ -1168,25 +1156,61 @@ priv fn random_displays(mut t: std.Tape) -> Vec<Display> {
 }
 
 /// A pixel of some display, or now and then one around it.
-priv fn random_pixel(mut t: std.Tape, s: Selector) -> (i32, i32) {
-    let m = s.displays[t.pick(s.displays.len())].monitor
+priv fn random_pixel(mut t: std.Tape, displays: [Display]) -> (i32, i32) {
+    let m = displays[t.pick(displays.len())].monitor
     let around = if t.pick(4u64) == 0u64 { 150i32 } else { 0i32 }
     let x = t.pick(m.size.0.to_u64() + 2u64 * around.to_u64()).to_i32() - around
     let y = t.pick(m.size.1.to_u64() + 2u64 * around.to_u64()).to_i32() - around
     (m.origin.0 + x, m.origin.1 + y)
 }
 
-/// What is wrong with the place of the area, or "".
+/// What is wrong with an area on a display, or "".
+priv fn not_whole(displays: [Display], display: u64, rect: MonitorRect) -> str {
+    if !rect.fits(displays[display].monitor.size) { return "the area leaves its display" }
+    let area = displays[display].monitor.to_desktop(rect)
+    let corners = [(area.x, area.y), (area.x + area.w.to_i32() - 1i32, area.y + area.h.to_i32() - 1i32)]
+    for i in 0u64..displays.len() {
+        for p in corners { if displays[i].monitor.contains(p) != (i == display) { return "the area is not on its display alone" } }
+    }
+    ""
+}
+
+/// What is wrong with the place of the selector's area, or "".
 priv fn misplaced(s: Selector) -> str {
     let .Some((display, rect)) = placed(s) else { return "" }
-    if !rect.fits(s.displays[display].monitor.size) { return "the area leaves its display" }
-    let area = s.displays[display].monitor.to_desktop(rect)
-    let corners = [(area.x, area.y), (area.x + area.w.to_i32() - 1i32, area.y + area.h.to_i32() - 1i32)]
-    for i in 0u64..s.displays.len() {
-        for p in corners { if s.displays[i].monitor.contains(p) != (i == display) { return "the area is not on its display alone" } }
-    }
+    let wrong = not_whole(s.displays, display, rect)
+    if wrong.len() > 0u64 { return wrong }
     if s.drag is .None && display != s.home { return "the area is not on the home display" }
     ""
+}
+
+test "the shared rule keeps a carried area whole on one display" {
+    verify.property(seed: 29, trials: 1500) { mut t =>
+        let displays = random_displays(mut t)
+        t.show("displays", displays)
+        let home = t.pick(displays.len())
+        let m = displays[home].monitor
+        let (w, h) = (8u32 + t.pick(m.size.0.to_u64() - 7u64).to_u32(), 8u32 + t.pick(m.size.1.to_u64() - 7u64).to_u32())
+        let rect = area(t.pick((m.size.0 - w).to_u64() + 1u64).to_u32(), t.pick((m.size.1 - h).to_u64() + 1u64).to_u32(), w, h)
+        let corner = m.to_desktop(rect)
+        let grip = Grip { home, rect, from: (corner.x + t.pick(w.to_u64()).to_i32(), corner.y + t.pick(h.to_u64()).to_i32()) }
+        t.show("grip", grip)
+        let wrong = ""
+        let on = home
+        for _ in 0u64..15u64 {
+            let p = random_pixel(mut t, displays)
+            t.show("pointer", p)
+            let (display, now) = grip.carry(displays, on, p)
+            wrong = not_whole(displays, display, now)
+            if (now.w, now.h) != (w, h) { wrong = "the size changed" }
+            let expected = match display_at(displays, p) { .Some(i) => if displays[i].has_room(rect) { i } else { on }, .None => on }
+            if display != expected { wrong = "the area is on the wrong display" }
+            if wrong.len() > 0u64 { break }
+            on = display
+        }
+        t.show("wrong", wrong)
+        wrong.len() == 0u64
+    }
 }
 
 test "an area stays whole on one display wherever the pointer goes" {
@@ -1206,7 +1230,7 @@ test "an area stays whole on one display wherever the pointer goes" {
             if wrong.len() > 0u64 { break }
             let before = placed(s)
             let dragging = s.drag is .Some(_)
-            let p = random_pixel(mut t, s)
+            let p = random_pixel(mut t, s.displays)
             // Often inside the area, so that most drags move it.
             if !dragging && t.pick(3u64) > 0u64 {
                 if s.rect is .Some(r) {

@@ -50,6 +50,8 @@ pub enum Event {
 
     SelectionConfirmed { id: SessionId, target: Target, start: RecordingStart }
     SelectionCancelled { id: SessionId }
+    /// The user dragged the ready area somewhere else, perhaps to another display.
+    TargetMoved { id: SessionId, target: Target }
     PlayRequested { id: SessionId }
     CountdownElapsed { id: SessionId }
     PauseRequested { id: SessionId }
@@ -180,6 +182,10 @@ pub fn Session.step(mut s: Session, event: Event) -> Vec<Effect> {
             Phase.Starting { id, target },
             [Effect.HideIndicator, Effect.StartCapture { id, target }],
         ),
+        (.Ready { id, .. }, .TargetMoved { id: got, target }) if got == id => (
+            Phase.Ready { id, target },
+            [Effect.ShowReady { id, target }],
+        ),
         (.Ready { id, target }, .PlayRequested { id: got })
         | (.Countdown { id, target }, .CountdownElapsed { id: got }) if got == id => {
             (
@@ -282,6 +288,50 @@ priv fn started_session() -> (Session, SessionId) {
     let _ = s.step(Event.SelectionConfirmed { id, target: test_target(), start: .Immediately })
     let _ = s.step(Event.CaptureStarted { id })
     (s, id)
+}
+
+priv fn moved_target() -> Target {
+    Target {
+        hmonitor: 43i64,
+        monitor: MonitorGeometry { origin: (-1280, -40), size: (1280, 720), scale: 1.5 },
+        rect: MonitorRect { x: 700, y: 20, w: 100, h: 100 },
+    }
+}
+
+test "a ready area moves and Play records where it is" {
+    let s = Session.new()
+    let _ = s.step(Event.Hotkey)
+    let id = s.current_id() ?? SessionId { value: 0u64 }
+    let (from, to) = (test_target(), moved_target())
+    // Still selecting.
+    assert s.step(Event.TargetMoved { id, target: to }).is_empty()
+    let _ = s.step(Event.SelectionConfirmed { id, target: from, start: .Manual })
+    assert s.step(Event.TargetMoved { id: SessionId { value: id.value + 1u64 }, target: to }).is_empty()
+    assert s.phase == Phase.Ready { id, target: from }
+    assert s.step(Event.TargetMoved { id, target: to }) == [Effect.ShowReady { id, target: to }]
+    assert s.phase == Phase.Ready { id, target: to }
+    assert s.step(Event.PlayRequested { id }) == [Effect.HideIndicator, Effect.StartCapture { id, target: to }]
+}
+
+test "an area cannot move outside Ready" {
+    let id = SessionId { value: 1u64 }
+    let target = test_target()
+    let phases: Vec<Phase> = [
+        .Idle,
+        .Selecting { id },
+        .Countdown { id, target },
+        .Starting { id, target },
+        .Recording { id, target },
+        .Paused { id, target },
+        .Finishing { id },
+        .Done { id, path: "a.gif" },
+        .Error { message: "no" },
+    ]
+    for phase in phases {
+        let s = Session.new()
+        s.phase = phase.clone()
+        assert s.step(Event.TargetMoved { id, target: moved_target() }).is_empty() && s.phase == phase
+    }
 }
 
 test "replay and history cannot interrupt a recording or reuse its callbacks" {

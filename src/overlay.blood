@@ -157,22 +157,29 @@ pub enum OverlayKind {
     Selector { pane: u32 }
     /// Around the recorded area. Every click reaches the app below; never recorded.
     Frame
+    /// The same window while the area waits for Play: it takes the pointer, never the keyboard. Its input
+    /// comes as `Frame`.
+    ReadyFrame
     /// The recording controls. Never takes the keyboard; never recorded.
     Controls
+    /// Covers one display while a ready area is dragged, to show where it is. Every click passes through;
+    /// never recorded. Borrows the slots of the selector, which is closed by then.
+    Guide { pane: u32 }
 }
 
 pub fn OverlayKind.slot(k: OverlayKind) -> u32 {
     match k {
-        .Selector { pane } => if pane == 0u32 { 0u32 } else { pane + 2u32 },
-        .Frame => 1u32,
+        .Selector { pane } | .Guide { pane } => if pane == 0u32 { 0u32 } else { pane + 2u32 },
+        .Frame | .ReadyFrame => 1u32,
         .Controls => 2u32,
     }
 }
 
 priv fn OverlayKind.flags(k: OverlayKind) -> u32 {
-    match k { .Selector { .. } => 1u32, .Frame => 2u32 | 4u32, .Controls => 4u32 }
+    match k { .Selector { .. } => 1u32, .Frame | .Guide { .. } => 2u32 | 4u32, .Controls | .ReadyFrame => 4u32 }
 }
 
+/// The window whose input comes from `slot`. A guide has none.
 pub fn overlay_kind(slot: i32) -> Option<OverlayKind> {
     match slot {
         0i32 => .Some(OverlayKind.Selector { pane: 0u32 }),
@@ -253,6 +260,16 @@ test "every overlay has a slot of its own" {
     }
     assert OverlayKind.Selector { pane: 0u32 }.slot() == 0u32
     assert overlay_kind(-1i32) is .None && overlay_kind(10i32) is .None
+}
+
+test "only the ready outline takes clicks, and guides borrow the selector's slots" {
+    assert OverlayKind.ReadyFrame.slot() == OverlayKind.Frame.slot()
+    // Never the keyboard (1); out of recordings (4). Only 2 lets clicks through.
+    assert OverlayKind.ReadyFrame.flags() == 4u32 && OverlayKind.Frame.flags() == 6u32
+    for pane in 0u32..SELECTOR_PANES.to_u32() {
+        assert OverlayKind.Guide { pane }.slot() == OverlayKind.Selector { pane }.slot()
+        assert OverlayKind.Guide { pane }.flags() == 6u32
+    }
 }
 
 test "a drawing encodes eleven numbers per shape and shares one text block" {

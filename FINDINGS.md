@@ -533,6 +533,16 @@ The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) i
 - **Update notification**, decided with the user on December 26, 2026: like Runeshot, Grif announces a
   release found by the automatic check once per run, and keeps that only in memory. The notice waits for
   an active session to end, so it cannot be recorded, and a click opens About. **Check now** does not notify.
+- **Moving a ready area**, decided with the user on December 26, 2026: while the outline is amber, before
+  Play, a drag that starts inside the area moves it, also to another display, with the same rule as the
+  selector. It belongs to the display under the pointer and stays whole there. It keeps its size in physical
+  pixels and its masks. Over a gap, or where it does not fit, it stays on the last display with room. A
+  recording is still one area on one monitor. The user accepted that the application below gets no clicks
+  inside the area while it is ready; a click there does nothing, and clicks outside still reach it. The
+  scroll wheel is held back there in the same way, which was not discussed. During a countdown or a
+  recording the outline lets every click through and cannot be moved.
+  Tests with simulated displays cover the rule. On Windows, desktop tests cover a drag on one display, with
+  posted messages and with the real mouse. This has not run on a second monitor or on macOS.
 - **Selector on every display**, decided with the user on December 26, 2026: the selector covers every
   display at once, up to eight, and a recording is still one region on one monitor. While editing, dragging
   the area or pressing Tab moves it to another display. It keeps its size in physical pixels and its masks.

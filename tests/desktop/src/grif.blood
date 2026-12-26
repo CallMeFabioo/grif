@@ -15,7 +15,7 @@ pub fn check(ok: bool, why: str) fails { Failed } {
 }
 
 @derive(Copy, Eq)
-pub enum Part { Shell, Selector, Bar, Frame, Ordinary }
+pub enum Part { Shell, Selector, Bar, Frame, Ordinary, Guide }
 
 @derive(Copy, Eq, std.Show)
 pub struct At {
@@ -89,7 +89,7 @@ pub fn Grif.end(move g: Grif, failed: bool) needs { Sys, std.sys.Fs, std.sys.Std
 
 /// Waits up to `ms` for a window; 0 when there is none.
 pub fn Grif.find(g: Grif, part: Part, title: str, ms: u32) -> i64 needs { Sys } {
-    let kind: u32 = match part { .Shell => 0u32, .Selector => 1u32, .Bar => 2u32, .Frame => 3u32, .Ordinary => 4u32 }
+    let kind: u32 = match part { .Shell => 0u32, .Selector => 1u32, .Bar => 2u32, .Frame => 3u32, .Ordinary => 4u32, .Guide => 5u32 }
     let name = std.bytes.of_str(title)
     loop (left: u32 = ms / 20u32) {
         let window = Sys.window(Sys.pid(g.process), kind, name)

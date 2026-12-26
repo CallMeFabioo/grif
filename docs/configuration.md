@@ -85,6 +85,13 @@ By default, the amber **Ready** outline stays at 00:00 until you click **Play** 
 shortcut. **Cancel** or Esc closes it without creating a file. **Recording start** also applies
 to **Record last region**. Replay skips the manual wait.
 
+While the outline is amber, drag inside it to move the area, also to another monitor. It keeps its size in
+pixels and its masks, stops at the edge of its monitor until the pointer crosses to another one, and only
+goes where it fits. The app below gets no clicks and no scroll wheel inside the area until recording starts; a click there
+does nothing. Outside the area, and during a countdown or a recording, clicks work as usual.
+**Record last region** uses the place where you dropped the area. A favorite keeps the place it had
+when you confirmed the selection.
+
 A red outline means recording. **Pause** turns the outline gray and stops the clock.
 **Play** continues the same GIF. Static intervals still count
 while recording. **Stop**, the shortcut or the time limit saves the GIF. The control panel

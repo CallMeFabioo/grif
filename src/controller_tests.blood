@@ -19,6 +19,8 @@ enum Pending {
 enum Step {
     Send { event: Tap, id: SessionId }
     Confirm { start: RecordingStart }
+    /// A drag drops the ready area at this column.
+    MoveArea { id: SessionId, x: u32 }
     /// The pending answer at `at` arrives.
     Deliver { at: u64, ok: bool }
 }
@@ -30,6 +32,8 @@ struct AnyOrder {
     pending: Vec<Pending>
     selector: Option<SessionId>
     indicator: Option<SessionId>
+    /// The area last shown or captured.
+    area: Option<Target>
     countdown: Option<SessionId>
     paused: Option<SessionId>
     result: bool
@@ -44,6 +48,7 @@ fn AnyOrder.new() -> AnyOrder {
         pending: [],
         selector: .None,
         indicator: .None,
+        area: .None,
         countdown: .None,
         paused: .None,
         result: false,
@@ -64,15 +69,23 @@ impl Backend<TestRecording> for AnyOrder {
         true
     }
     fn close_selector(mut b: Self) { b.selector = .None }
-    fn show_ready(mut b: Self, id: SessionId, target: Target) { b.indicator = .Some(id) }
+    fn show_ready(mut b: Self, id: SessionId, target: Target) {
+        b.indicator = .Some(id)
+        b.area = .Some(target)
+    }
     fn show_countdown(mut b: Self, id: SessionId, target: Target, seconds: u32) {
         b.countdown = .Some(id)
+        b.area = .Some(target)
         b.pending.push(Pending.Countdown { id })
     }
-    fn start_capture(mut b: Self, id: SessionId, target: Target) { b.pending.push(Pending.Start { id }) }
+    fn start_capture(mut b: Self, id: SessionId, target: Target) {
+        b.area = .Some(target)
+        b.pending.push(Pending.Start { id })
+    }
     fn show_indicator(mut b: Self, id: SessionId, target: Target, recording: TestRecording) {
         b.pending.push(Pending.Limit { id })
         b.indicator = .Some(id)
+        b.area = .Some(target)
     }
     fn set_paused(mut b: Self, recording: TestRecording, paused: bool) {
         b.paused = if paused { b.indicator } else { .None }
@@ -110,11 +123,13 @@ fn steps(c: Controller<AnyOrder, TestRecording>) -> Vec<Step> {
     if b.last.value > 0u64 {
         out.push(Step.Send { event: .Esc, id: b.last })
         out.push(Step.Send { event: .CaptureLost, id: b.last })
+        for x in [0u32, 700u32] { out.push(Step.MoveArea { id: b.last, x }) }
     }
     if b.last.value > 1u64 {
         // Late, from the session before.
         let id = SessionId { value: b.last.value - 1u64 }
         for event in [Tap.Esc, Tap.Pause, Tap.Resume, Tap.Stop, Tap.CaptureLost] { out.push(Step.Send { event, id }) }
+        out.push(Step.MoveArea { id, x: 1_400u32 })
     }
     if b.result { out.push(Step.Send { event: .Dismiss, id: nobody }) }
     for at in 0u64..b.pending.len() {
@@ -128,6 +143,15 @@ fn take(mut c: Controller<AnyOrder, TestRecording>, step: Step) {
     match step {
         .Confirm { start } => {
             c.dispatch(Event.SelectionConfirmed { id: c.backend.last, target: controller_target(), start })
+        }
+        .MoveArea { id, x } => {
+            let target = controller_target()
+            target.rect.x = x
+            let waits = match c.session.phase { .Ready { id: cur, .. } => cur == id, _ => false }
+            let before = c.backend.area
+            c.dispatch(Event.TargetMoved { id, target })
+            // Shown at once while Ready, ignored otherwise. Losing it makes `disagreement` complain.
+            if c.backend.area != (if waits { .Some(target) } else { before }) { c.backend.area = .None }
         }
         .Send { event, id } => c.dispatch(match event {
             .Hotkey => Event.Hotkey,
@@ -177,6 +201,11 @@ fn disagreement(c: Controller<AnyOrder, TestRecording>) -> str {
     if b.paused != paused { return "paused" }
     let visible: Option<SessionId> = match c.session.phase { .Ready { id, .. } => .Some(id), _ => recording }
     if b.indicator != visible { return "indicator" }
+    let area: Option<Target> = match c.session.phase {
+        .Ready { target, .. } | .Countdown { target, .. } | .Starting { target, .. } | .Recording { target, .. } | .Paused { target, .. } => .Some(target),
+        _ => b.area,
+    }
+    if b.area != area { return "the area is not where the session has it" }
     if c.recording_id() != recording { return "the controller holds the wrong capture" }
     if b.result != ended { return "result window" }
     // One dropped by the controller stays live for ever, as in the app.

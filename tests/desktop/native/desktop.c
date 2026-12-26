@@ -97,7 +97,21 @@ typedef struct {
     HWND found;
 } Search;
 
-enum { SHELL, SELECTOR, BAR, FRAME, ORDINARY };
+enum { SHELL, SELECTOR, BAR, FRAME, ORDINARY, GUIDE };
+
+// Which of Grif's overlays a window is. The outline lets clicks through, except in the ready state: then
+// only its size tells it from the bar, which is always 270 x 40 at the 100% these tests need. While a
+// ready area is dragged, click-through guides cover whole screens.
+static uint32_t overlay_kind(HWND window) {
+    LONG style = GetWindowLongW(window, GWL_EXSTYLE);
+    RECT r = {0};
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    if ((style & WS_EX_NOACTIVATE) == 0) return SELECTOR;
+    GetWindowRect(window, &r);
+    if ((style & WS_EX_TRANSPARENT) == 0) return r.right - r.left == 270 && r.bottom - r.top == 40 ? BAR : FRAME;
+    GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor);
+    return EqualRect(&r, &monitor.rcMonitor) ? GUIDE : FRAME;
+}
 
 static BOOL CALLBACK search_each(HWND window, LPARAM data) {
     Search *s = (Search *)data;
@@ -113,9 +127,7 @@ static BOOL CALLBACK search_each(HWND window, LPARAM data) {
         GetWindowTextW(window, title, 200);
         if (wcscmp(class, L"BloodUiWindowClass") != 0 || wcscmp(title, s->title) != 0) return TRUE;
     } else {
-        LONG style = GetWindowLongW(window, GWL_EXSTYLE);
-        uint32_t kind = style & WS_EX_TRANSPARENT ? FRAME : style & WS_EX_NOACTIVATE ? BAR : SELECTOR;
-        if (wcscmp(class, L"GrifOverlay") != 0 || kind != s->kind) return TRUE;
+        if (wcscmp(class, L"GrifOverlay") != 0 || overlay_kind(window) != s->kind) return TRUE;
     }
     s->found = window;
     return FALSE;
