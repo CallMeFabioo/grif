@@ -7,6 +7,8 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-26
+
 ### Capture the moment you want
 
 Select an area before the scene starts. Grif now waits at **00:00** until you click **Play**
