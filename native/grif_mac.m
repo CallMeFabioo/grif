@@ -1,5 +1,4 @@
-// The macOS side of the ports in `src/native.blood`. Updates are not there yet: their functions
-// refuse, with a reason.
+// The macOS side of the ports in `src/native.blood`.
 //
 // Desktop coordinates are pixels. macOS places displays in points, so with different scales their
 // pixels have no common plane: Grif spreads the origins by the largest scale, and then no two
@@ -10,6 +9,8 @@
 #import <CoreVideo/CoreVideo.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <ServiceManagement/ServiceManagement.h>
+#import <Security/Security.h>
+#include <signal.h>
 #import <UserNotifications/UserNotifications.h>
 #include <errno.h>
 #include <os/lock.h>
@@ -1862,6 +1863,14 @@ static CFDataRef launch_told(CFMessagePortRef port, SInt32 quit, CFDataRef data,
 // does not answer within five seconds is passed over. Call it once, from the main thread.
 int32_t grif_claim_instance(uint32_t quit) {
     @autoreleasepool {
+        // A replacement launched via Launch Services must not forward its launch
+        // to the instance that just installed it and is still closing.
+        const char *parent = getenv("GRIF_UPDATE_PARENT");
+        if (parent != NULL) {
+            pid_t previous = (pid_t)strtol(parent, NULL, 10);
+            unsetenv("GRIF_UPDATE_PARENT");
+            for (int i = 0; i < 300 && previous > 1 && kill(previous, 0) == 0; ++i) usleep(50000);
+        }
         int64_t deadline = grif_ticks() + 5 * 10000000ll;
         do {
             CFMessagePortRef running = CFMessagePortCreateRemote(NULL, INSTANCE_PORT);
@@ -1924,21 +1933,5 @@ uint32_t grif_run_drop_empty(const uint8_t *key, size_t key_len) {
     return 0;
 }
 
-// Updates have no macOS package yet, so nothing is downloaded and no installer starts.
-uint32_t grif_http_get(const uint8_t *host, size_t host_len, uint16_t port, const uint8_t *path, size_t path_len, const uint8_t *agent, size_t agent_len, uint64_t *out, uint32_t *status, int64_t *length) {
-    (void)host, (void)host_len, (void)port, (void)path, (void)path_len, (void)agent, (void)agent_len;
-    *out = 0;
-    *status = 0;
-    *length = -1;
-    return ENOTSUP;
-}
-uint32_t grif_http_read(uint64_t handle, uint8_t *out, size_t len, uint32_t *read) {
-    (void)handle, (void)out, (void)len;
-    *read = 0;
-    return ENOTSUP;
-}
-void grif_http_close(uint64_t handle) { (void)handle; }
-uint32_t grif_run(const uint8_t *path, size_t path_len, const uint8_t *arguments, size_t arguments_len) {
-    (void)path, (void)path_len, (void)arguments, (void)arguments_len;
-    return ENOTSUP;
-}
+#include "grif_http_mac.inc"
+#include "grif_update_mac.inc"

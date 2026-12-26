@@ -50,7 +50,8 @@ priv fn sign_manifest(path: str, seed: [u8; 32], accepted: [u8; 32]) -> str need
     let manifest = std.sys.Fs.read(path) catch { e => fail ExportError { message: "$path: $e" } }
     let signature = "${std.enc.hex_str(std.crypto.ed25519_sign_bytes(seed, manifest.view_of()))}\n"
     try {
-        let _ = Release.parse(std.text.from_utf8_slice(manifest.view_of())?)?
+        let text = std.text.from_utf8_slice(manifest.view_of())?
+        validate_manifest(text)?
         verify_with(accepted, manifest.view_of(), std.bytes.of_str(signature))?
     } catch {
         UpdateError.NotSigned => fail ExportError { message: "the app would refuse this key's signature" }

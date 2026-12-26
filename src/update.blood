@@ -173,19 +173,34 @@ priv fn installer_name_ok(name: str) -> bool {
 
 /// Reads the JSON manifest, rejecting anything a feed should not name.
 pub fn Release.parse(text: str) -> Release fails { UpdateError } {
+    Release.parse_for(text, false)?
+}
+
+/// Before signing, validate each platform named in the document.
+pub fn validate_manifest(text: str) fails { UpdateError } {
+    let doc = std.json.Value.parse(text) catch { std.json.Bad { .. } => fail UpdateError.Manifest }
+    let _ = Release.parse(text)?
+    if upd_get(doc, "macos_arm64") is .Some(_) { let _ = Release.parse_for(text, true)? }
+}
+
+/// Windows fields stay at the root. Both artifacts share one signed version and notes.
+pub fn Release.parse_for(text: str, mac: bool) -> Release fails { UpdateError } {
     let doc = std.json.Value.parse(text) catch { std.json.Bad { .. } => fail UpdateError.Manifest }
     let version_text = upd_str(doc, "version") ?? return fail UpdateError.Manifest
     let version = semver.Version.parse(version_text) ?? return fail UpdateError.Manifest
-    let installer = (upd_str(doc, "installer") ?? "").trim()
-    if !installer_name_ok(installer) { fail UpdateError.Manifest }
-    let size = upd_u64(doc, "size") ?? return fail UpdateError.Manifest
+    let notes = upd_str(doc, "notes") ?? ""
+    let asset = if mac { upd_get(doc, "macos_arm64") ?? return fail UpdateError.Manifest } else { move doc }
+    let installer = (upd_str(asset, "installer") ?? "").trim()
+    if mac {
+        if installer != "Grif-${version.to_str()}-macos-arm64.dmg" { fail UpdateError.Manifest }
+    } else if !installer_name_ok(installer) { fail UpdateError.Manifest }
+    let size = upd_u64(asset, "size") ?? return fail UpdateError.Manifest
     if size == 0u64 { fail UpdateError.Manifest }
-    let sha256 = std.text.ascii_lower_str(upd_str(doc, "sha256") ?? "")
+    let sha256 = std.text.ascii_lower_str(upd_str(asset, "sha256") ?? "")
     if sha256.len() != 64u64 { fail UpdateError.Manifest }
     for i in 0..64u64 {
         if std.enc.hex_nibble(sha256.byte(i)).is_none() { fail UpdateError.Manifest }
     }
-    let notes = upd_str(doc, "notes") ?? ""
     Release { version, installer: installer.clone(), size, sha256, notes: notes.trim() }
 }
 
@@ -210,7 +225,7 @@ pub fn latest_with(feed: Feed, key: [u8; 32]) -> Release needs { std.sys.Fs, Web
     let signature = feed.read(UPDATE_SIGNATURE, UPDATE_SIGNATURE_LIMIT)?
     verify_with(key, manifest, signature)?
     let text = std.text.from_utf8_slice(manifest) catch { std.Malformed { .. } => fail UpdateError.Manifest }
-    Release.parse(text)?
+    Release.parse_for(text, on_mac())?
 }
 
 /// The feed's release when its SemVer version is strictly newer than `current`.
@@ -259,7 +274,13 @@ pub fn outcome(note: str, current: semver.Version) -> Option<UpdateOutcome> {
 /// Why this copy does not look for updates, when it does not.
 pub fn updates_unavailable() -> Option<str> needs { HostSys, std.sys.Fs } {
     if !is_packaged() { return .Some("Development build: updates are off.") }
-    if on_mac() { return .Some("Not automatic on macOS yet.") }
+    if on_mac() {
+        let path = exe_path() ?? ""
+        if !path.ends_with(".app/Contents/MacOS/Grif") || path.starts_with("/Volumes/") || path.contains("/AppTranslocation/") {
+            return .Some("Move Grif to Applications to enable updates.")
+        }
+        return .None
+    }
     // Installed by the installer: its uninstaller sits beside the executable.
     let dir = host_parent(exe_path() ?? "") ?? ""
     if !is_file(host_join(dir, "unins000.exe")) { return .Some("Install Grif to enable updates.") }
@@ -383,11 +404,16 @@ pub fn install_update(feed: Feed, release: Release, config: str, tell: (move Upd
     std.sys.Fs.make_dir_all(dir) catch { e => fail ExportError { message: "$dir: $e" } }
     let to = host_join(dir, release.installer)
     fetch_installer(feed, release, to, tell)?
+    defer { if on_mac() { remove_quiet(to) } }
     let log = update_log()
     let note = note_path(config)
     let text = "version=${release.label()}\nnotes=${release.notes}\nlog=$log\n"
     std.sys.Fs.write(note, std.bytes.of_str(text)) catch { e => fail ExportError { message: "$note: $e" } }
-    let code = HostSys.run(to, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /relaunch=1 \"/LOG=$log\"")
+    let code = if on_mac() {
+        HostSys.run(to, release.label())
+    } else {
+        HostSys.run(to, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /relaunch=1 \"/LOG=$log\"")
+    }
     if code != 0u32 {
         remove_quiet(note)
         fail ExportError { message: "$to: ${win_error_text(code)}" }
@@ -421,7 +447,7 @@ pub fn take_update_outcome(config: str) -> Option<UpdateOutcome> needs { std.sys
 priv const TEST_SHA: str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 
 priv fn test_manifest(version: str) -> str {
-    "{\"version\":\"${version}\",\"installer\":\"Grif-${version}-windows-x64-setup.exe\",\"size\":4,\"sha256\":\"9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08\",\"notes\":\"App icon\"}"
+    "{\"version\":\"${version}\",\"installer\":\"Grif-${version}-windows-x64-setup.exe\",\"size\":4,\"sha256\":\"9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08\",\"notes\":\"App icon\",\"macos_arm64\":{\"installer\":\"Grif-${version}-macos-arm64.dmg\",\"size\":8,\"sha256\":\"$TEST_SHA\"}}"
 }
 
 /// A network that is never reached, for folder feeds in tests.
@@ -447,6 +473,22 @@ test "the manifest reads and refuses what is missing or invalid" {
     for text in cases {
         let outcome: Result<Release, UpdateError> = try { .Ok(Release.parse(text)?) } catch { e => .Err(e) }
         assert outcome is .Err(_)
+    }
+}
+
+test "the Mac requires its own versioned disk image and digest" {
+    let text = test_manifest("1.2.3")
+    let mac = Release.parse_for(text, true)?
+    assert mac.installer == "Grif-1.2.3-macos-arm64.dmg" && mac.size == 8u64
+    assert Release.parse_for(text, false)?.size == 4u64
+    for invalid in [
+        text.replace("macos_arm64", "other"),
+        text.replace("1.2.3-macos", "1.2.4-macos"),
+        text.replace("Grif-", "../Grif-"),
+        text.replace(TEST_SHA, "bad"),
+    ] {
+        let parsed: Result<Release, UpdateError> = try { .Ok(Release.parse_for(invalid, true)?) } catch { e => .Err(e) }
+        assert parsed is .Err(.Manifest)
     }
 }
 

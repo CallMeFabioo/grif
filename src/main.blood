@@ -2,7 +2,7 @@
 namespace grif
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, Native, WebGet.WinHttp } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, Native, WebGet.System } {
         let args = std.os.args()
         if arg_value(args, "--record-region") is .Some(area) {
             return try {

@@ -10,7 +10,7 @@
 //! - `Grif-<version>-macos-arm64.dmg`, with Grif.app and a link to the Applications folder;
 //! - `SHA256SUMS.txt`, its checksum.
 //!
-//! The app is signed ad hoc: macOS runs it, but warns about a copy that was downloaded. It publishes nothing.
+//! Release builds require the stable signing identity. CI uses --ad-hoc only for smoke tests.
 namespace grif
 
 /// The oldest macOS the program may ask for, as in `packaging/macos/Info.plist`.
@@ -64,7 +64,8 @@ priv fn write_icns(target: str) needs { std.sys.Fs, std.sys.Process } fails { Ex
 }
 
 pub fn package_mac(args: [str]) -> str needs { HostSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ExportError } {
-    if args.len() != 1u64 || args[0u64] != "package" { fail ExportError { message: "usage: release-tool package" } }
+    let adhoc = args.len() == 2u64 && args[1u64] == "--ad-hoc"
+    if (!adhoc && args.len() != 1u64) || args[0u64] != "package" { fail ExportError { message: "usage: release-tool package [--ad-hoc]" } }
     if !on_mac() { fail ExportError { message: "this packages Grif for macOS and runs only there; on Windows, build grif.release.main" } }
     let label = project_version()?.to_str()
     let info = mac_info(read_file("packaging/macos/Info.plist")?, label)?
@@ -75,6 +76,7 @@ pub fn package_mac(args: [str]) -> str needs { HostSys, std.sys.Fs, std.sys.Proc
     // What the disk image holds.
     let disk = "$root/dist/build/disk"
     let contents = "$disk/Grif.app/Contents"
+    if adhoc { write_file("$sources/src/build_info.blood", read_file("src/build_info.blood")?)? }
     let program = "$contents/MacOS/Grif"
     std.sys.Fs.make_dir_all("$contents/MacOS") catch { e => fail ExportError { message: "$contents: $e" } }
     // A database of its own: an old one can produce a broken program without an error.
@@ -90,18 +92,25 @@ pub fn package_mac(args: [str]) -> str needs { HostSys, std.sys.Fs, std.sys.Proc
     write_icns("$resources/Grif.icns")?
     run_program("plutil", ["-lint", "-s", "$contents/Info.plist"], "")?
     // Last: the signature covers everything in the app.
-    run_program("codesign", ["--force", "--sign", "-", "$disk/Grif.app"], "")?
+    let signer = "9CA4D42C98499C906B3A7F750E0E9EDEE37515E0"
+    if adhoc {
+        run_program("codesign", ["--force", "--sign", "-", "$disk/Grif.app"], "")?
+    } else {
+        let requirement = "identifier \"io.github.callmefabioo.grif\" and certificate leaf = H\"$signer\""
+        run_program("codesign", ["--force", "--sign", signer.clone(), "-r=designated => $requirement", "$disk/Grif.app"], "")?
+        run_program("codesign", ["--verify", "--strict", "-R=$requirement", "$disk/Grif.app"], "")?
+    }
     run_program("codesign", ["--verify", "--strict", "$disk/Grif.app"], "")?
 
     step("Building the disk image")
     run_program("ln", ["-s", "/Applications", "$disk/Applications"], "")?
-    let name = "Grif-$label-macos-arm64.dmg"
+    let name = if adhoc { "Grif-$label-macos-arm64-adhoc.dmg" } else { "Grif-$label-macos-arm64.dmg" }
     run_program("hdiutil", ["create", "-quiet", "-ov", "-volname", "Grif", "-fs", "HFS+", "-format", "UDZO", "-srcfolder", disk, "dist/$name"], "")?
     run_program("hdiutil", ["verify", "-quiet", "dist/$name"], "")?
     let image = read_bytes("dist/$name")?
     let sha256 = std.enc.hex_str(std.crypto.sha256(image.view_of()))
     write_file("dist/SHA256SUMS.txt", "$sha256  $name\n")?
-    "dist/$name (${image.len()} bytes)\n$sha256\nsigned ad hoc; not published"
+    "dist/$name (${image.len()} bytes)\n$sha256\nsigned with ${if adhoc { "ad hoc identity" } else { signer }}; not published"
 }
 
 test "the macOS app names its version" {

@@ -7,6 +7,12 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Grif on Apple Silicon checks for updates and lets you install them from About. Releases now
+  share a signing identity to preserve Screen Recording access. Install the first update from
+  0.8.0 manually and grant access again.
+
 ## [0.8.0] - 2026-12-23
 
 ### Added

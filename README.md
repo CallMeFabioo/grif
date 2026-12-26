@@ -38,7 +38,9 @@ There is a first version for macOS 15 on Macs with Apple Silicon. It has been tr
 2. Open Grif. macOS blocks it, because it has no Apple signature yet. Check that the download comes from the official releases, then choose **System Settings → Privacy & Security → Open Anyway**.
 3. Press <kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>G</kbd>. The first time, macOS asks for the Screen Recording permission. Allow it and open Grif again.
 
-Grif waits in the menu bar. It does not update itself on a Mac: install new versions the same way, and give the permission again.
+Grif waits in the menu bar. If you use 0.8.0, install the first update manually and grant Screen
+Recording again. If macOS still shows the old permission, remove Grif from the list and add the
+new copy in Applications. Subsequent releases use the same signing identity to preserve access.
 
 ## Features
 
@@ -102,8 +104,10 @@ and Ctrl+Z while the pointer is inside the active region.
 
 The installed app checks GitHub for updates five seconds after launch and every six hours after that.
 GitHub sees your IP address and the Grif version in the request. To review an update, open **About Grif…**
-from the tray. Grif verifies the signed manifest before offering an update. When you choose **Install**,
-it downloads the installer and checks its size and SHA-256 before running it.
+from the tray or menu bar. Grif verifies the signed manifest before offering an update. When you choose **Install**,
+it downloads the package and checks its size and SHA-256. On macOS it also verifies the app's
+signing identity and version, replaces the app in place and reopens it. Grif needs write access
+to its enclosing folder. If you cannot update there, install the DMG manually.
 
 ## FAQ
 
