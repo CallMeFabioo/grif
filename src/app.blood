@@ -121,6 +121,8 @@ pub struct App {
     /// When the countdown of this session ends, in clock ticks.
     countdown: Option<(SessionId, i64)>
     indicator: Option<IndicatorView>
+    /// Let the compositor remove the selector or result while the user waits for Play.
+    capture_after: i64
     /// A capture to start once the current turn is over.
     start: Option<(SessionId, Target)>
     order: RecordingOrder
@@ -168,6 +170,7 @@ priv fn App.new(
         last: .None,
         countdown: .None,
         indicator: .None,
+        capture_after: 0i64,
         start: .None,
         order: RecordingOrder.Continue,
         paused: false,
@@ -581,6 +584,9 @@ priv fn App.get_ready(mut a: App) needs { CaptureSys } {
 }
 
 priv fn App.run_command(mut a: App, mut tray: Tray, command: AppCommand) needs { DisplaySys, OverlaySys, ShellSys, HostSys, std.sys.Clock } {
+    if command is .CloseSelector || command is .HideResult {
+        a.capture_after = clock_ticks() + HIDE_GRACE_MS.to_i64() * (TICKS_PER_SECOND / 1000i64)
+    }
     match command {
         .OpenSelector { id } => a.open_selector(tray, id),
         .CloseSelector => {
@@ -888,7 +894,7 @@ priv fn App.record(mut a: App, mut tray: Tray, inbox: std.sync.Channel<AppMail>,
     }
     a.order = RecordingOrder.Continue
     a.paused = false
-    let grace = clock_ticks() + HIDE_GRACE_MS.to_i64() * (TICKS_PER_SECOND / 1000i64)
+    let grace = a.capture_after
     while clock_ticks() < grace { a.turn(mut tray, inbox, 10u32) }
     if a.quit || !a.is_starting(id) { return }
     a.unique += 1u64
