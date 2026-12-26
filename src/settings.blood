@@ -3,6 +3,18 @@ namespace grif
 
 pub const MAX_PROFILES: u64 = 4u64
 
+@derive(Copy, Eq, std.Show, std.Json)
+pub enum RecordingStart {
+    @std.Json(rename_all: "snake_case") Manual
+    Immediately
+    AfterThree
+    AfterFive
+}
+
+impl std.Default for RecordingStart {
+    fn default() -> Self { RecordingStart.Manual }
+}
+
 /// Profiles deliberately exclude the shortcut, output folder, clipboard policy and updates.
 @derive(Eq, std.Show, std.Json)
 pub struct Profile {
@@ -10,7 +22,7 @@ pub struct Profile {
     pub fps: u32
     pub cursor: bool
     pub max_duration_secs: u32
-    pub countdown_secs: u32
+    pub recording_start: RecordingStart = RecordingStart.Manual
     pub demo: DemoOptions
 }
 
@@ -35,7 +47,7 @@ pub struct Settings {
     pub fps: u32 = 15u32
     pub cursor: bool = true
     pub after_save: AfterSave = AfterSave.Preview
-    pub countdown_secs: u32 = 0u32
+    pub recording_start: RecordingStart = RecordingStart.Manual
     pub demo: DemoOptions = DemoOptions {}
     pub profiles: Vec<Profile> = []
     pub output_dir: str = ""
@@ -126,7 +138,7 @@ pub fn Settings.save_profile(mut s: Settings, name: str) -> bool {
         fps: s.fps,
         cursor: s.cursor,
         max_duration_secs: s.max_duration_secs,
-        countdown_secs: s.countdown_secs,
+        recording_start: s.recording_start,
         demo: s.demo,
     }
     if index >= 0i64 {
@@ -144,7 +156,7 @@ pub fn Settings.apply_profile(mut s: Settings, index: u64) {
         s.fps = p.fps
         s.cursor = p.cursor
         s.max_duration_secs = p.max_duration_secs
-        s.countdown_secs = p.countdown_secs
+        s.recording_start = p.recording_start
         s.demo = p.demo
     }
 }
@@ -155,7 +167,6 @@ priv fn valid_profile(p: Profile) -> bool {
         && valid_profile_name(trimmed)
         && p.fps >= 1u32 && p.fps <= 50u32
         && p.max_duration_secs >= 1u32 && p.max_duration_secs <= 600u32
-        && (p.countdown_secs == 0u32 || p.countdown_secs == 3u32 || p.countdown_secs == 5u32)
 }
 
 priv fn option_len(o: Option<str>) -> u64 {
@@ -167,9 +178,6 @@ priv fn option_len(o: Option<str>) -> u64 {
 
 /// Out-of-range values revert to defaults.
 pub fn Settings.sanitized(move s: Settings) -> Settings needs { HostSys } {
-    if !(s.countdown_secs == 0u32 || s.countdown_secs == 3u32 || s.countdown_secs == 5u32) {
-        s.countdown_secs = 0u32
-    }
     let kept: Vec<Profile> = Vec.new()
     for i in 0..s.profiles.len() {
         if valid_profile(s.profiles[i]) {
@@ -256,6 +264,7 @@ test "creates defaults and reads them back" {
         assert err is .None
         assert std.sys.Fs.exists(p)?
         let changed = s
+        changed.recording_start = .AfterFive
         changed.fps = 10u32
         changed.after_save = AfterSave.CopyOnly
         changed.shortcut = "ctrl+shift+f9"
@@ -298,6 +307,7 @@ test "missing or invalid fields use defaults" {
         assert err is .None
         assert s.fps == 15u32
         assert !s.cursor
+        assert s.recording_start is .Manual
         assert s.shortcut == "ctrl+alt+g"
     }
 }
@@ -341,7 +351,6 @@ test "sanitized reverts out of range values" {
     provide { std.sys.Host, Native } {
         let s = Settings.new()
         s.fps = 99u32
-        s.countdown_secs = 7u32
         s.max_width = 1u32
         s.update_source = .Some("")
         s.profiles.truncate(0u64)
@@ -350,7 +359,7 @@ test "sanitized reverts out of range values" {
             fps: 15u32,
             cursor: true,
             max_duration_secs: 60u32,
-            countdown_secs: 0u32,
+            recording_start: .Manual,
             demo: DemoOptions {},
         })
         s.profiles.push(Profile {
@@ -358,12 +367,11 @@ test "sanitized reverts out of range values" {
             fps: 0u32,
             cursor: true,
             max_duration_secs: 60u32,
-            countdown_secs: 0u32,
+            recording_start: .Manual,
             demo: DemoOptions {},
         })
         let cleaned = s.sanitized()
         assert cleaned.fps == 15u32
-        assert cleaned.countdown_secs == 0u32
         assert cleaned.max_width == 1920u32
         assert cleaned.update_source is .None
         assert cleaned.profiles.len() == 1u64

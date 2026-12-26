@@ -41,12 +41,14 @@ pub fn indicator_layout(target: Target) -> IndicatorLayout {
 /// What the bar shows.
 @derive(Copy, Eq, std.Show)
 pub enum IndicatorState {
+    Ready
     Countdown { seconds: u64 }
     Recording { seconds: u64, paused: bool, bytes: u64, replay_secs: Option<u32> }
 }
 
 @derive(Copy, Eq, std.Show)
 pub enum IndicatorButton {
+    Play
     Cancel
     Pause
     Resume
@@ -77,6 +79,7 @@ priv fn button_box(x: i32, scale: f64) -> PxRect {
 pub fn indicator_buttons(state: IndicatorState, scale: f64) -> Vec<(PxRect, IndicatorButton)> {
     let last = button_box(190i32, scale)
     match state {
+        .Ready => [(button_box(112i32, scale), IndicatorButton.Play), (last, IndicatorButton.Cancel)],
         .Countdown { .. } => [(last, IndicatorButton.Cancel)],
         .Recording { paused, .. } => [
             (button_box(112i32, scale), if paused { IndicatorButton.Resume } else { IndicatorButton.Pause }),
@@ -95,6 +98,7 @@ pub fn indicator_button_at(state: IndicatorState, scale: f64, p: (i32, i32)) -> 
 /// The event a button sends for its session.
 pub fn IndicatorButton.event(b: IndicatorButton, id: SessionId) -> Event {
     match b {
+        .Play => Event.PlayRequested { id },
         .Cancel => Event.CancelRequested { id },
         .Pause => Event.PauseRequested { id },
         .Resume => Event.ResumeRequested { id },
@@ -113,6 +117,7 @@ pub fn bar_drawing(state: IndicatorState, scale: f64, hover: Option<IndicatorBut
     let d = Drawing.new()
     d.fill(PxRect.new(0i32, 0i32, points(BAR_W, scale), points(BAR_H, scale)), points(12i32, scale), faded(BLACK, 86u32))
     let (text_x, title, hint) = match state {
+        .Ready => (28i32, "00:00", "Ready"),
         .Countdown { seconds } => (10i32, "Recording in ${std.num.max<u64>(seconds, 1u64)}…", "Esc cancels"),
         .Recording { seconds, paused, bytes, replay_secs } => {
             let dot = PxRect.new(points(10i32, scale), points(15i32, scale), points(10i32, scale), points(10i32, scale))
@@ -134,6 +139,7 @@ pub fn bar_drawing(state: IndicatorState, scale: f64, hover: Option<IndicatorBut
     let replay = state is .Recording { replay_secs: .Some(_), .. }
     for (rect, button) in indicator_buttons(state, scale) {
         let (name, caption, color) = match button {
+            .Play => ("Start recording", "Play", faded(WHITE, 18u32)),
             .Cancel => ("Cancel recording", "Cancel", RED),
             .Pause => ("Pause recording", "Pause", faded(WHITE, 18u32)),
             .Resume => ("Resume recording", "Resume", faded(WHITE, 18u32)),
@@ -206,6 +212,8 @@ test "pause and resume share a place and stop never moves" {
     let paused = IndicatorState.Recording { seconds: 65u64, paused: true, bytes: 0u64, replay_secs: .None }
     for scale in [1.0f64, 1.5f64] {
         let (pause, stop) = ((points(147i32, scale), points(20i32, scale)), (points(225i32, scale), points(20i32, scale)))
+        assert indicator_button_at(.Ready, scale, pause) == .Some(IndicatorButton.Play)
+        assert indicator_button_at(.Ready, scale, stop) == .Some(IndicatorButton.Cancel)
         assert indicator_button_at(running, scale, pause) == .Some(IndicatorButton.Pause)
         assert indicator_button_at(paused, scale, pause) == .Some(IndicatorButton.Resume)
         assert indicator_button_at(running, scale, stop) == .Some(IndicatorButton.Stop)

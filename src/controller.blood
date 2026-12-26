@@ -12,7 +12,7 @@ pub trait Backend<R> {
     /// Shows the selector for session `id`; `false` when it cannot (no monitor under the pointer).
     fn open_selector(mut b: Self, id: SessionId) -> bool;
     fn close_selector(mut b: Self);
-    fn countdown_secs(b: Self) -> u32;
+    fn show_ready(mut b: Self, id: SessionId, target: Target);
     /// Shows a cancellable countdown and schedules CountdownElapsed for this session.
     fn show_countdown(mut b: Self, id: SessionId, target: Target, seconds: u32);
     /// Starts capturing off the UI thread; the result comes back through `capture_ready`.
@@ -69,8 +69,7 @@ pub fn Controller.dispatch<B: Backend<R>, R: std.Storable>(mut c: Controller<B, 
         let next = c.queue.pop_front()
         match next {
             .Some(next_event) => {
-                let seconds = c.backend.countdown_secs()
-                let effects = c.session.step_with_countdown(next_event, seconds)
+                let effects = c.session.step(next_event)
                 for effect in effects {
                     c.apply(effect)
                 }
@@ -135,6 +134,7 @@ priv fn Controller.apply<B: Backend<R>, R: std.Storable>(mut c: Controller<B, R>
             }
         }
         .CloseSelector => c.backend.close_selector(),
+        .ShowReady { id, target } => c.backend.show_ready(id, target),
         .ShowCountdown { id, target, seconds } => c.backend.show_countdown(id, target, seconds),
         .StartCapture { id, target } => c.backend.start_capture(id, target),
         .ShowIndicator { id, target } => {
@@ -189,7 +189,6 @@ struct TestRecording {
 @derive(std.Show)
 struct FakeBackend {
     started: Vec<u64>
-    countdown: u32
     paused: Vec<(u64, bool)>
     finished: Vec<u64>
     discarded: Vec<u64>
@@ -198,17 +197,6 @@ struct FakeBackend {
 fn FakeBackend.new() -> FakeBackend {
     FakeBackend {
         started: [],
-        countdown: 0u32,
-        paused: [],
-        finished: [],
-        discarded: [],
-    }
-}
-
-fn FakeBackend.with_countdown(countdown: u32) -> FakeBackend {
-    FakeBackend {
-        started: [],
-        countdown,
         paused: [],
         finished: [],
         discarded: [],
@@ -222,7 +210,7 @@ fn FakeBackend.rec(b: FakeBackend, id: SessionId) -> TestRecording {
 impl Backend<TestRecording> for FakeBackend {
     fn open_selector(mut b: Self, id: SessionId) -> bool { true }
     fn close_selector(mut b: Self) {}
-    fn countdown_secs(b: Self) -> u32 { b.countdown }
+    fn show_ready(mut b: Self, id: SessionId, target: Target) {}
     fn show_countdown(mut b: Self, id: SessionId, target: Target, seconds: u32) {}
     fn start_capture(mut b: Self, id: SessionId, target: Target) {
         b.started.push(id.value)
@@ -251,19 +239,34 @@ fn controller_target() -> Target {
     }
 }
 
-priv fn select(mut c: Controller<FakeBackend, TestRecording>) -> SessionId {
+priv fn select(mut c: Controller<FakeBackend, TestRecording>, start: RecordingStart) -> SessionId {
     c.dispatch(Event.Hotkey)
     let id = c.session.current_id() ?? SessionId { value: 0u64 }
-    c.dispatch(Event.SelectionConfirmed { id, target: controller_target() })
+    c.dispatch(Event.SelectionConfirmed { id, target: controller_target(), start })
     id
 }
 
-test "cancelled or duplicate countdowns cannot start a capture" {
-    for countdown in [3u32, 5u32] {
-        let c = Controller.new(FakeBackend.with_countdown(countdown))
-        let old = select(mut c)
+test "manual recording waits for Play or the shortcut and ignores stale clicks" {
+    for shortcut in [false, true] {
+        let c = Controller.new(FakeBackend.new())
+        let old = select(mut c, .Manual)
         c.dispatch(Event.CancelRequested { id: old })
-        let id = select(mut c)
+        let id = select(mut c, .Manual)
+        c.dispatch(Event.PlayRequested { id: old })
+        c.dispatch(Event.CountdownElapsed { id })
+        assert c.session.phase is .Ready { .. } && c.backend.started.is_empty()
+        c.dispatch(if shortcut { Event.Hotkey } else { Event.PlayRequested { id } })
+        c.dispatch(Event.PlayRequested { id })
+        assert c.backend.started == [id.value]
+    }
+}
+
+test "cancelled or duplicate countdowns cannot start a capture" {
+    for start in [RecordingStart.AfterThree, RecordingStart.AfterFive] {
+        let c = Controller.new(FakeBackend.new())
+        let old = select(mut c, start)
+        c.dispatch(Event.CancelRequested { id: old })
+        let id = select(mut c, start)
         assert old != id
         c.dispatch(Event.CountdownElapsed { id: old })
         assert c.backend.started.is_empty()
@@ -277,7 +280,7 @@ test "cancelled or duplicate countdowns cannot start a capture" {
 test "pause retains the capture until save or discard" {
     for idx in 0u64..3u64 {
         let c = Controller.new(FakeBackend.new())
-        let id = select(mut c)
+        let id = select(mut c, .Immediately)
         let rec = c.backend.rec(id)
         c.capture_ready(id, .Ok(move rec))
         c.dispatch(Event.PauseRequested { id })
@@ -311,10 +314,10 @@ test "pause retains the capture until save or discard" {
 test "a capture from an abandoned session does not replace the active one" {
     let c = Controller.new(FakeBackend.new())
     // Session 1 is abandoned (shortcut) before its capture finished starting.
-    let old = select(mut c)
+    let old = select(mut c, .Immediately)
     c.dispatch(Event.Hotkey)
     // Session 2 starts and records.
-    let new = select(mut c)
+    let new = select(mut c, .Immediately)
     let rec = c.backend.rec(new)
     c.capture_ready(new, .Ok(move rec))
     assert c.recording_id() == .Some(new)
@@ -329,7 +332,7 @@ test "a capture from an abandoned session does not replace the active one" {
 
 test "a full session finishes its recording" {
     let c = Controller.new(FakeBackend.new())
-    let id = select(mut c)
+    let id = select(mut c, .Immediately)
     assert c.backend.started == [id.value]
     let rec = c.backend.rec(id)
     c.capture_ready(id, .Ok(move rec))

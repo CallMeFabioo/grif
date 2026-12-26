@@ -7,7 +7,7 @@ pub const SETTINGS_SIZE: (f32, f32) = (620.0, 492.0)
 
 const FPS_CHOICES: [u32; 4] = [10u32, 15u32, 20u32, 30u32]
 const MAX_SECS: [u32; 4] = [30u32, 60u32, 120u32, 300u32]
-const COUNTDOWNS: [u32; 3] = [0u32, 3u32, 5u32]
+const STARTS: [RecordingStart; 4] = [.Manual, .Immediately, .AfterThree, .AfterFive]
 const AFTER_SAVE: [AfterSave; 3] = [AfterSave.Preview, AfterSave.CopyAndPreview, AfterSave.CopyOnly]
 
 /// The switches of the Demo tab.
@@ -19,7 +19,7 @@ pub enum SettingsMsg {
     Tab { index: u64 }
     Fps { index: u64 }
     MaxDuration { index: u64 }
-    Countdown { index: u64 }
+    RecordingStart { index: u64 }
     AfterSave { index: u64 }
     Cursor
     Updates
@@ -86,7 +86,7 @@ pub fn SettingsForm.apply(mut f: SettingsForm, move msg: SettingsMsg, mut out: V
         }
         .Fps { index } => f.settings.fps = FPS_CHOICES[index],
         .MaxDuration { index } => f.settings.max_duration_secs = MAX_SECS[index],
-        .Countdown { index } => f.settings.countdown_secs = COUNTDOWNS[index],
+        .RecordingStart { index } => f.settings.recording_start = STARTS[index],
         .AfterSave { index } => f.settings.after_save = AFTER_SAVE[index],
         .Cursor => f.settings.cursor = !f.settings.cursor,
         .Updates => f.settings.check_for_updates = !f.settings.check_for_updates,
@@ -276,7 +276,7 @@ priv fn place_of<T: std.Eq>(items: [T], item: T) -> Option<u64> {
 priv fn recording_tab(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
     let s = f.settings
     section(mut v, k, "recording", "Recording") { mut v =>
-        setting_row(mut v, k, "row-shortcut", "Shortcut", "Select a region or stop and save") { mut v => recorder_control(mut v, k, f) }
+        setting_row(mut v, k, "row-shortcut", "Shortcut", "Select a region, start or stop and save") { mut v => recorder_control(mut v, k, f) }
         separator(mut v, k, "sep1")
         setting_row(mut v, k, "row-fps", "Frames per second", "More frames give smoother motion and larger files") { mut v =>
             choice(mut v, k, "fps", "Frames per second", 200.0, ["10", "15", "20", "30"], place_of(FPS_CHOICES, s.fps), |i| sets(.Fps { index: i }))
@@ -288,8 +288,8 @@ priv fn recording_tab(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
             choice(mut v, k, "max", "Maximum duration", 232.0, ["30 s", "1 min", "2 min", "5 min"], place_of(MAX_SECS, s.max_duration_secs), |i| sets(.MaxDuration { index: i }))
         }
         separator(mut v, k, "sep4")
-        setting_row(mut v, k, "row-countdown", "Countdown", "Press Esc to cancel before recording starts") { mut v =>
-            choice(mut v, k, "countdown", "Countdown", 200.0, ["Off", "3 s", "5 s"], place_of(COUNTDOWNS, s.countdown_secs), |i| sets(.Countdown { index: i }))
+        setting_row(mut v, k, "row-start", "Recording start", "Manual waits for Play") { mut v =>
+            choice(mut v, k, "start", "Recording start", 352.0, ["Manual", "Immediately", "3 s", "5 s"], place_of(STARTS, s.recording_start), |i| sets(.RecordingStart { index: i }))
         }
     }
 }
@@ -358,7 +358,12 @@ priv fn demo_tab(mut v: ui.View<UiMsg>, k: Skin, f: SettingsForm) {
 
 priv fn profile_info(p: Profile) -> str {
     let info = "${p.fps} fps · ${p.max_duration_secs} s limit"
-    if p.countdown_secs != 0u32 { info.push(" · ${p.countdown_secs} s countdown") }
+    match p.recording_start {
+        .Manual => info.push(" · Manual"),
+        .Immediately => info.push(" · Immediate"),
+        .AfterThree => info.push(" · 3 s countdown"),
+        .AfterFive => info.push(" · 5 s countdown"),
+    }
     if p.cursor { info.push(" · Cursor") }
     if p.demo.enabled() { info.push(" · Demo") }
     info

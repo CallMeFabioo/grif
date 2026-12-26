@@ -74,7 +74,7 @@ priv fn session_items(shortcut: str, phase: Phase) -> Option<Vec<TrayItem>> {
             tray_item("save-${id.value}", "Stop and save ($shortcut)"),
             tray_item("discard-${id.value}", "Discard recording"),
         ],
-        .Countdown { id, .. } | .Starting { id, .. } => [tray_item("discard-${id.value}", "Cancel recording")],
+        .Ready { id, .. } | .Countdown { id, .. } | .Starting { id, .. } => [tray_item("discard-${id.value}", "Cancel recording")],
         .Selecting { id } => [tray_item("cancel-selection-${id.value}", "Cancel selection")],
         .Finishing { .. } => [tray_label("finishing", "Saving GIF…")],
         _ => return .None,

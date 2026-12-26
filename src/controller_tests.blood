@@ -18,7 +18,7 @@ enum Pending {
 @derive(Copy, Eq, std.Show)
 enum Step {
     Send { event: Tap, id: SessionId }
-    Confirm { countdown: u32 }
+    Confirm { start: RecordingStart }
     /// The pending answer at `at` arrives.
     Deliver { at: u64, ok: bool }
 }
@@ -27,7 +27,6 @@ enum Step {
 enum Tap { Hotkey, CancelSelection, Stop, Pause, Resume, Esc, Dismiss, CaptureLost }
 
 struct AnyOrder {
-    countdown_secs: u32
     pending: Vec<Pending>
     selector: Option<SessionId>
     indicator: Option<SessionId>
@@ -42,7 +41,6 @@ struct AnyOrder {
 
 fn AnyOrder.new() -> AnyOrder {
     AnyOrder {
-        countdown_secs: 0u32,
         pending: [],
         selector: .None,
         indicator: .None,
@@ -66,7 +64,7 @@ impl Backend<TestRecording> for AnyOrder {
         true
     }
     fn close_selector(mut b: Self) { b.selector = .None }
-    fn countdown_secs(b: Self) -> u32 { b.countdown_secs }
+    fn show_ready(mut b: Self, id: SessionId, target: Target) { b.indicator = .Some(id) }
     fn show_countdown(mut b: Self, id: SessionId, target: Target, seconds: u32) {
         b.countdown = .Some(id)
         b.pending.push(Pending.Countdown { id })
@@ -102,7 +100,7 @@ fn steps(c: Controller<AnyOrder, TestRecording>) -> Vec<Step> {
     let nobody = SessionId { value: 0u64 }
     let out: Vec<Step> = [Step.Send { event: .Hotkey, id: nobody }, Step.Send { event: .Hotkey, id: nobody }]
     if b.selector is .Some(id) {
-        for countdown in [0u32, 0u32, 0u32, 3u32, 5u32] { out.push(Step.Confirm { countdown }) }
+        for start in [RecordingStart.Manual, .Immediately, .Immediately, .AfterThree, .AfterFive] { out.push(Step.Confirm { start }) }
         out.push(Step.Send { event: .CancelSelection, id })
     }
     if b.indicator is .Some(id) {
@@ -128,9 +126,8 @@ fn steps(c: Controller<AnyOrder, TestRecording>) -> Vec<Step> {
 
 fn take(mut c: Controller<AnyOrder, TestRecording>, step: Step) {
     match step {
-        .Confirm { countdown } => {
-            c.backend.countdown_secs = countdown
-            c.dispatch(Event.SelectionConfirmed { id: c.backend.last, target: controller_target() })
+        .Confirm { start } => {
+            c.dispatch(Event.SelectionConfirmed { id: c.backend.last, target: controller_target(), start })
         }
         .Send { event, id } => c.dispatch(match event {
             .Hotkey => Event.Hotkey,
@@ -178,7 +175,8 @@ fn disagreement(c: Controller<AnyOrder, TestRecording>) -> str {
     if b.selector != selecting { return "selector" }
     if b.countdown != counting { return "countdown" }
     if b.paused != paused { return "paused" }
-    if b.indicator != recording { return "indicator" }
+    let visible: Option<SessionId> = match c.session.phase { .Ready { id, .. } => .Some(id), _ => recording }
+    if b.indicator != visible { return "indicator" }
     if c.recording_id() != recording { return "the controller holds the wrong capture" }
     if b.result != ended { return "result window" }
     // One dropped by the controller stays live for ever, as in the app.
