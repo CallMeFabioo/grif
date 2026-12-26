@@ -119,15 +119,25 @@ priv fn output_of(program: str, args: [str]) -> str needs { std.sys.Process } fa
 }
 
 /// The manifest that offers the installer `name` with the contents `setup`.
-priv fn manifest_text(version: str, name: str, setup: [u8], notes: str) -> str {
+priv fn manifest_text(version: str, name: str, setup: [u8], notes: str, image: [u8]) -> str {
     let sha256 = std.enc.hex_str(std.crypto.sha256(setup))
-    "{\n  \"version\": ${std.json.encode(version)},\n  \"installer\": ${std.json.encode(name)},\n  \"size\": ${setup.len()},\n  \"sha256\": \"$sha256\",\n  \"notes\": ${std.json.encode(notes)}\n}\n"
+    let mac = if image.len() == 0u64 { "" } else {
+        let digest = std.enc.hex_str(std.crypto.sha256(image))
+        ",\n  \"macos_arm64\": {\"installer\": \"Grif-$version-macos-arm64.dmg\", \"size\": ${image.len()}, \"sha256\": \"$digest\"}"
+    }
+    "{\n  \"version\": ${std.json.encode(version)},\n  \"installer\": ${std.json.encode(name)},\n  \"size\": ${setup.len()},\n  \"sha256\": \"$sha256\",\n  \"notes\": ${std.json.encode(notes)}$mac\n}\n"
 }
 
 /// Writes `latest.json` and its signature into `folder`, for the installer already there.
 priv fn write_manifest(folder: str, name: str, version: str, notes: str, seed: [u8; 32], accepted: [u8; 32]) needs { std.sys.Fs } fails { ExportError } {
     let staged = "$folder/$UPDATE_MANIFEST.new"
-    write_file(staged, manifest_text(version, name, read_bytes("$folder/$name")?.view_of(), notes))?
+    let dmg = "$folder/Grif-$version-macos-arm64.dmg"
+    let image: Vec<u8> = if is_file(dmg) {
+        let bytes = read_bytes(dmg)?
+        if bytes.len() == 0u64 { fail ExportError { message: "$dmg is empty" } }
+        move bytes
+    } else { [] }
+    write_file(staged, manifest_text(version, name, read_bytes("$folder/$name")?.view_of(), notes, image.view_of()))?
     try {
         let _ = sign_manifest(staged, seed, accepted)?
         // Signature first, then the manifest: a copy reading the feed meanwhile sees the old pair or a new
@@ -257,7 +267,10 @@ pub fn package_release(args: [str]) -> str needs { HostSys, ExeResources, std.sy
 
     let result = "not published (--github or --feed does that)"
     if o.github {
+        let dmg = "Grif-$label-macos-arm64.dmg"
+        if !is_file("dist/$dmg") { fail ExportError { message: "Build and copy dist/$dmg from the Mac before staging GitHub assets." } }
         fresh_folder("dist/github")?
+        copy_to("dist/$dmg", "dist/github/$dmg")?
         copy_to("dist/$name", "dist/github/$name")?
         write_manifest("dist/github", name, label, o.notes, seed, RELEASE_PUBLIC_KEY)?
         let notes = release_notes(read_file("CHANGELOG.md")?, label)
@@ -267,7 +280,7 @@ pub fn package_release(args: [str]) -> str needs { HostSys, ExeResources, std.sy
             step("Publishing v$label on GitHub")
             run_program("gh", [
                 "release", "create", "v$label", "--verify-tag", "--title", "Grif $label", "--notes-file", "dist/github/notes.md",
-                "dist/github/$name", "dist/github/$UPDATE_MANIFEST", "dist/github/$UPDATE_SIGNATURE",
+                "dist/github/$name", "dist/github/$dmg", "dist/github/$UPDATE_MANIFEST", "dist/github/$UPDATE_SIGNATURE",
             ], "")?
             result = "published on GitHub"
         }
@@ -321,6 +334,7 @@ test "a published manifest is signed and names its installer" {
         defer d.close_quiet()
         let name = "Grif-9.9.9-windows-x64-setup.exe"
         std.sys.write_text(host_join(d.path(), name), "setup")?
+        std.sys.write_text(host_join(d.path(), "Grif-9.9.9-macos-arm64.dmg"), "disk image")?
         // Twice: the second one replaces the first.
         for notes in ["Old", "A \"quoted\" note"] {
             write_manifest(d.path(), name, "9.9.9", notes, TEST_SEED, test_public())?
@@ -329,7 +343,9 @@ test "a published manifest is signed and names its installer" {
         verify_with(test_public(), manifest.view_of(), std.sys.Fs.read(host_join(d.path(), UPDATE_SIGNATURE))?.view_of())?
         let release = Release.parse(std.text.from_utf8_slice(manifest.view_of())?)?
         assert release.installer == name && release.size == 5u64 && release.notes == "A \"quoted\" note"
-        assert std.sys.Fs.list(d.path())?.len() == 3u64
+        let mac = Release.parse_for(std.text.from_utf8_slice(manifest.view_of())?, true)?
+        assert mac.size == 10u64 && mac.sha256 == std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("disk image").view_of()))
+        assert std.sys.Fs.list(d.path())?.len() == 4u64
     }
 }
 

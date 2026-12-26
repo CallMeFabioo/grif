@@ -1,7 +1,7 @@
-//! `https://` URLs for the update check. Only `https` is accepted; WinHTTP performs the request.
+//! `https://` URLs for the update check. Only `https` is accepted; the native HTTP client performs the request.
 namespace grif
 
-/// An `https://host[:port]/path` URL split for WinHTTP.
+/// An `https://host[:port]/path` URL split for the native client.
 @derive(Eq, std.Show)
 pub struct HttpsUrl {
     pub host: str
@@ -69,9 +69,9 @@ pub service WebGet {
     fn get(url: str, limit: u64) -> Vec<u8> fails { WebError };
 }
 
-/// Downloads through WinHTTP: system TLS and proxy settings, and nothing sent but the request
+/// Downloads through WinHTTP or URLSession: system TLS and proxy settings, and nothing sent but the request
 /// line and Grif's User-Agent.
-pub layer WebGet.WinHttp: WebGet needs { HttpSys } {
+pub layer WebGet.System: WebGet needs { HttpSys } {
     fn get(url: str, limit: u64) -> Vec<u8> fails { WebError } {
         let out: Vec<u8> = Vec.new()
         web_read(url, limit, |chunk| out.push_bytes(chunk))?

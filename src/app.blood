@@ -440,7 +440,10 @@ priv fn App.hear_update(mut a: App, move news: UpdateNews) needs { HostSys } {
             HostSys.log("update: $message")
             a.tell(.Update { status: .Failed { message } })
         }
-        .Progress { status } => a.tell(.Update { status }),
+        .Progress { status } => {
+            if on_mac() && status is .Installing { a.quit = true }
+            a.tell(.Update { status })
+        }
         .InstallFailed { label, message } => {
             HostSys.log("update $label: $message")
             a.installing = false
@@ -481,6 +484,7 @@ priv fn App.report(mut a: App, failure: Option<str>) {
 
 /// Carries out a tray action.
 priv fn App.act(mut a: App, mut tray: Tray, action: TrayAction) needs { ShellSys, FileSys, HostSys, std.sys.Fs } {
+    if a.installing && (action is .Send { .. } || action is .RecordRegion || action is .StartReplay || action is .Favorite { .. } || action is .RecordAgain) { return }
     match action {
         .Send { event } => {
             if a.flow.session.available() { a.reload_settings(mut tray) }

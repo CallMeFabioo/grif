@@ -1,7 +1,7 @@
 /// Grif: selects a screen region, records, and generates a GIF.
 Package {
     name: "grif"
-    version: "0.8.0"
+    version: "0.9.0"
     src: "src"
     deps: [
         Dep { name: "capture", source: .Path { path: "pkg/capture" } }
@@ -18,7 +18,7 @@ Package {
         macos: Link {
             c_sources: ["native/grif_mac.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-unused-parameter"]
-            frameworks: ["AppKit", "Carbon", "CoreGraphics", "CoreMedia", "CoreText", "CoreVideo", "ScreenCaptureKit", "ServiceManagement", "UserNotifications"]
+            frameworks: ["AppKit", "Carbon", "CoreGraphics", "CoreMedia", "CoreText", "CoreVideo", "ScreenCaptureKit", "Security", "ServiceManagement", "UserNotifications"]
         }
         windows: Link {
             c_sources: ["native/grif_win.c"]

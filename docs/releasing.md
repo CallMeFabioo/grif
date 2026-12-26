@@ -1,7 +1,7 @@
 # Releasing Grif
 
 A public release consists of an annotated tag, release notes, three assets for Windows and a
-[disk image for macOS](#macos-package). Users download the setup executable or the disk image. Installed copies on Windows read `latest.json` and its detached Ed25519 signature,
+[disk image for macOS](#macos-package). Users download the setup executable or the disk image. Installed copies read `latest.json` and its detached Ed25519 signature,
 `latest.json.sig`, before offering an update.
 
 Use PowerShell in a clean checkout on Windows. Follow [Contributing](../CONTRIBUTING.md) for
@@ -58,6 +58,9 @@ it from that backup. Existing installations trust only the public key in [src/up
 .\release-tool.exe public
 ```
 
+Build the [macOS package](#macos-package) at this commit first. Copy its signed DMG into `dist` on Windows.
+The GitHub packaging command includes its size and SHA-256 in the signed manifest.
+
 Replace the example summary with a one-line description for the update notification.
 `--no-publish` recreates `dist\github` locally, without creating a release or requiring a tag.
 
@@ -70,13 +73,15 @@ $manifest = Get-Content -Raw dist\github\latest.json | ConvertFrom-Json
 $setup = Join-Path 'dist\github' $manifest.installer
 if ((Get-Item -LiteralPath $setup).Length -ne $manifest.size) { throw "Size mismatch" }
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash -ne $manifest.sha256) { throw "SHA-256 mismatch" }
+$dmg = Join-Path 'dist\github' $manifest.macos_arm64.installer
+if ((Get-Item -LiteralPath $dmg).Length -ne $manifest.macos_arm64.size) { throw "DMG size mismatch" }
+if ((Get-FileHash -LiteralPath $dmg).Hash -ne $manifest.macos_arm64.sha256) { throw "DMG hash mismatch" }
 ```
 
 [`package`](../src/release_package.blood) builds the executable, checks its embedded
 version and scans for local profile and checkout paths. It runs [Inno Setup](../packaging/windows/grif.iss)
 and writes the installer and `SHA256SUMS.txt` under `dist`. Review the staged version, notes and
-filename against the candidate. The feed reader verifies the signature. The last two checks verify
-the setup bytes. A matching current version should report `up to date`.
+filename against the candidate. The feed reader verifies the signature. Check both staged files against the manifest. A matching current version should report `up to date`.
 
 ## Publish the reviewed files
 
@@ -92,7 +97,7 @@ $tag = "v$version"
 git tag -a $tag -m "Release $tag"
 git push origin $tag
 gh release create $tag --verify-tag --title "Grif $version" --notes-file dist\github\notes.md `
-    $setup dist\github\latest.json dist\github\latest.json.sig "dist\Grif-$version-macos-arm64.dmg"
+    $setup dist\github\latest.json dist\github\latest.json.sig "dist\github\Grif-$version-macos-arm64.dmg"
 ```
 
 Running `release-tool.exe package --github --notes "..."` without `--no-publish` instead builds
@@ -121,13 +126,13 @@ Authenticode signature, so SmartScreen may warn on first install.
 
 ## macOS package
 
-Build the disk image at the tagged commit, record with it once, and add it to the same release. It needs a
+Build the disk image at the candidate commit and record with it once before tagging. It needs a
 Mac with Apple Silicon, Blood 0.0.23 and Apple's Command Line Tools.
 
 ```sh
 blood pkg fetch
 blood build grif.release_mac.main -o release-tool
-./release-tool package
+bash packaging/macos/package-signed.sh
 ```
 
 [`package`](../src/release_package_mac.blood) writes `dist/Grif-<version>-macos-arm64.dmg` and
@@ -135,9 +140,31 @@ blood build grif.release_mac.main -o release-tool
 program with paths of this computer, with libraries that macOS does not include, or built for another
 system version than [`Info.plist`](../packaging/macos/Info.plist) names.
 
-The app is signed ad hoc, without an Apple Developer ID:
+The wrapper unlocks the dedicated keychain in `~/Library/Application Support/Grif-release`
+and restores the original keychain search list on exit. For a Windows-controlled build,
+compile the tool on the Mac first, then use the Windows account that provisioned the key.
+Set `$checkout` to the trusted candidate checkout on the Mac, with Blood on the SSH path.
 
-- macOS blocks a downloaded copy the first time. Allow it in **System Settings → Privacy & Security →
-  Open Anyway**.
-- Each build is another program to macOS, so the Screen Recording permission has to be given again.
-- The app does not update itself, and **About Grif…** says so.
+```powershell
+$vault = Join-Path $env:APPDATA 'Grif-release\macOS'
+$credential = [pscredential]::new('release', (Get-Content "$vault\unlock.dpapi" | ConvertTo-SecureString))
+$credential.GetNetworkCredential().Password | ssh mac-mini "cd '$checkout' && bash packaging/macos/package-signed.sh"
+if ($LASTEXITCODE) { throw 'Mac packaging failed' }
+```
+
+The encrypted backup is `Grif.p12` in the same Windows folder. The DPAPI file is bound to that
+Windows account. Keep an independent secure backup of the recovery password before migrating machines.
+
+The package tool signs with the Grif release certificate pinned in `src/release_package_mac.blood`.
+Its designated requirement matches the bundle identifier and leaf certificate. Keep the same
+identity across releases. The Mac signing key is separate from the Ed25519 update key.
+Keep an encrypted PKCS#12 backup and its recovery credential outside the repository. Restore
+the identity to an unlocked keychain on the signing Mac and include it in the user's keychain
+search list for packaging. Verify the identity with `codesign -d -r- dist/build/disk/Grif.app`.
+Remove the signing keychain from the list and lock it afterwards.
+
+CI runs `./release-tool package --ad-hoc` without credentials. Its disk image has an
+`-adhoc.dmg` suffix and automatic updates are disabled. Never publish this image.
+The release identity is self-signed. It does not provide Apple notarization. Gatekeeper may
+require **Open Anyway** on a downloaded copy. Moving from 0.8.0 requires a manual installation
+and another Screen Recording grant. Test subsequent signed upgrades on the Mac before publishing.

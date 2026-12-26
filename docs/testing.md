@@ -43,8 +43,11 @@ macOS asks for the Screen Recording permission first. It belongs to the program 
 such as the terminal.
 
 `grif.main` builds there too, but macOS refuses notifications and opening at login outside an app bundle.
-The [macOS package](releasing.md#macos-package) has one, in `dist/build/disk/Grif.app`. Each build signed
-ad hoc needs the Screen Recording permission again.
+The [macOS package](releasing.md#macos-package) has one, in `dist/build/disk/Grif.app`. Use `./release-tool package --ad-hoc` for an unsigned-by-the-project smoke build.
+It has no update checks. For release validation, install a signed build in a separate writable
+folder, point an isolated `GRIF_CONFIG` at a signed folder feed, and use **About → Install**
+twice with successively newer DMGs. Check the relaunched version, settings and a real recording.
+Repeat with a corrupted download and a differently signed bundle. Both must leave the current app intact.
 
 ### Lint
 

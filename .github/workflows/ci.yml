@@ -158,7 +158,7 @@ jobs:
       - name: Build the disk image
         run: |
           blood build grif.release_mac.main -o release-tool
-          ./release-tool package
+          ./release-tool package --ad-hoc
 
       # Recording needs a permission that only a person can give.
       - name: Start and quit the app

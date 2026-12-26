@@ -170,8 +170,8 @@ after startup. These switches do not change the saved configuration.
 ## Update feed
 
 Automatic checks run only in an installed release copy. A copy built with a plain
-`blood build` is marked as development and does not poll. A packaged executable without the sibling Inno
-Setup uninstaller is also treated as non-installed.
+`blood build` is marked as development and does not poll. Windows looks for the Inno Setup uninstaller beside the executable.
+macOS requires a release app bundle outside the mounted disk image and App Translocation.
 
 When enabled, the installed app checks five seconds after startup. A folder feed is checked every
 minute. A web feed is checked every six hours. The About window's **Check now** action runs a check
@@ -183,12 +183,13 @@ Grif uses `update_source` first, then a folder embedded by `--feed`, then the Gi
 https://github.com/CallMeFabioo/grif/releases/latest/download/
 ```
 
-Each feed must contain these three files.
+A cross-platform feed contains these four files. A Windows-only folder feed can omit the disk image.
 
 ```text
 latest.json
 latest.json.sig
 Grif-<version>-windows-x64-setup.exe
+Grif-<version>-macos-arm64.dmg
 ```
 
 `latest.json` must be signed by Grif's Ed25519 release key. To trigger an offer, its `version` must be valid SemVer and
@@ -197,7 +198,13 @@ feed. `size` must be positive and `sha256` must be 64 hexadecimal characters. Th
 value is shown in About. The manifest is capped at 64 KiB and the signature at 1 KiB before
 verification.
 
-When you choose **Install**, Grif copies the installer to `%TEMP%\Grif-update`, checks the
+macOS reads `installer`, `size` and `sha256` from the signed `macos_arm64` object in the same
+manifest. The DMG name must match the version exactly. Grif mounts it read-only, copies Grif.app
+to a temporary directory on the installation volume and checks the bundle version and code
+signature against the running app's designated requirement. It swaps the two bundles atomically.
+If Launch Services rejects the launch, Grif attempts to restore the previous bundle.
+
+On Windows, when you choose **Install**, Grif copies the installer to `%TEMP%\Grif-update`, checks the
 declared size and SHA-256, writes an installer log, and runs the setup silently. The installer asks
 the running copy to close, replaces the installed files, and starts the new copy. The new copy
 reads a short-lived `update-pending` note and reports success or failure in About. A failed update
@@ -223,8 +230,8 @@ The custom feed still needs the same signed manifest and installer contract. HTT
 URL schemes are rejected. Maintainers can publish a folder feed with
 `release-tool.exe package --feed FOLDER`. See [`releasing.md`](releasing.md).
 
-Web update checks and installer downloads use Windows WinHTTP, the system proxy,
-HTTPS, 30-second timeouts, response-size caps, and the user agent `Grif/<version>`. GitHub sees the
+Web update checks and installer downloads use WinHTTP on Windows and URLSession on macOS,
+HTTPS, timeouts, response-size caps, and the user agent `Grif/<version>`. GitHub sees the
 request's normal network metadata such as the IP address. Grif sends no recordings, settings, or
 usage data.
 
