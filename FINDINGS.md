@@ -533,6 +533,20 @@ The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) i
 - **Update notification**, decided with the user on December 26, 2026: like Runeshot, Grif announces a
   release found by the automatic check once per run, and keeps that only in memory. The notice waits for
   an active session to end, so it cannot be recorded, and a click opens About. **Check now** does not notify.
+- **Moving a ready area**, decided with the user on December 26, 2026: while the outline is amber, before
+  Play, a drag that starts inside the area moves it, also to another display, with the same rule as the
+  selector. It belongs to the display under the pointer and stays whole there. It keeps its size in physical
+  pixels and its masks. Over a gap, or where it does not fit, it stays on the last display with room. A
+  recording is still one area on one monitor. The user accepted that the application below gets no clicks
+  inside the area while it is ready; a click there does nothing, and clicks outside still reach it. The
+  scroll wheel is held back there in the same way, which was not discussed. During a countdown or a
+  recording the outline lets every click through and cannot be moved.
+  Tests with simulated displays cover the rule. On Windows, desktop tests cover a drag on one display, with
+  posted messages and with the real mouse. On macOS, a development build on two displays of 1920 × 1080 at
+  scale 1 went through the default flow with posted input, without E: the outline and the bar, read from the
+  window server, followed a drag within a display, to the other display and back, stopped at the edge, and
+  Esc ended a drag. Play was not pressed there, since that build has no permission to record. This has not
+  run on a second monitor on Windows.
 - **Selector on every display**, decided with the user on December 26, 2026: the selector covers every
   display at once, up to eight, and a recording is still one region on one monitor. While editing, dragging
   the area or pressing Tab moves it to another display. It keeps its size in physical pixels and its masks.
@@ -540,7 +554,9 @@ The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) i
   Tests with simulated displays cover this. On macOS 26.7 with two 1920 × 1080 displays at scale 1, a
   development build was driven with real pointer and key events, and the window server reported one
   selector window on each display and the outline of the confirmed area where each drag or Tab should
-  leave it. Nothing was recorded in that run, and Windows has had no run on a second monitor (section 14.3).
+  leave it. The signed 0.12.0 build then moved an area from the first display to the second there and
+  recorded it: the GIF has the area's 640 × 360 pixels. Its content was not compared with the screen.
+  Windows has had no run on a second monitor (section 14.3).
 - **Upgrade evidence** covers two separate checks. Version 0.1.4 installed 0.1.5 from a local
   folder containing the downloaded public assets. The installed 0.1.5 then queried GitHub and
   reported that it was up to date. A direct upgrade from the public feed needs a newer release.
@@ -572,8 +588,8 @@ The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) i
   Windows 10 x64 version 2004 or later. Native evidence so far covers Windows 11 x64 with two
   1920 × 1080 displays at 100%. A primary-only diagnostic ran with both displays connected.
 - The selector on every display, and moving an area between displays by drag or Tab, on a real second
-  monitor on Windows. On macOS: a recording after such a move, displays of different sizes or scales, and
-  a display to the left of or above the main one.
+  monitor on Windows. On macOS: displays of different sizes or scales, and a display to the left of or
+  above the main one.
 - Broader real-world quality comparisons, including motion-heavy screens.
 
 See the [roadmap](PLAN.md) for possible improvements and [release procedure](docs/releasing.md)

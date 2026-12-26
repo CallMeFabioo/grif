@@ -45,6 +45,52 @@ pub struct Display {
     pub monitor: MonitorGeometry
 }
 
+/// The display with a global desktop pixel; `None` in a gap between displays.
+pub fn display_at(displays: [Display], p: (i32, i32)) -> Option<u64> {
+    for i in 0u64..displays.len() {
+        if displays[i].monitor.contains(p) { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether the display is large enough for the size of `rect`.
+pub fn Display.has_room(d: Display, rect: MonitorRect) -> bool {
+    rect.w <= d.monitor.size.0 && rect.h <= d.monitor.size.1
+}
+
+/// An area held by the global desktop pixel where a drag began.
+@derive(Copy, Eq, std.Show)
+pub struct Grip {
+    /// The display the area was on.
+    pub home: u64
+    pub rect: MonitorRect
+    pub from: (i32, i32)
+}
+
+/// Where the pointer at desktop pixel `to` carries the area. This is the only rule for moving an area
+/// between displays: it belongs to the display under the pointer, or stays on `on`, the one it had
+/// reached, over a gap or where it has no room. It keeps its size and stays whole on that display.
+pub fn Grip.carry(g: Grip, displays: [Display], on: u64, to: (i32, i32)) -> (u64, MonitorRect) {
+    let display = on
+    if display_at(displays, to) is .Some(i) {
+        if displays[i].has_room(g.rect) { display = i }
+    }
+    let grabbed = displays[g.home].monitor.to_local(g.from)
+    let m = displays[display].monitor
+    let at = m.to_local(to)
+    let x = std.num.clamp<i64>(at.0.to_i64() - grabbed.0.to_i64() + g.rect.x.to_i64(), 0i64, (m.size.0 - g.rect.w).to_i64())
+    let y = std.num.clamp<i64>(at.1.to_i64() - grabbed.1.to_i64() + g.rect.y.to_i64(), 0i64, (m.size.1 - g.rect.h).to_i64())
+    (display, MonitorRect { x: x.to_u32(), y: y.to_u32(), w: g.rect.w, h: g.rect.h })
+}
+
+/// Whether the pointer at `p` is still where the press at `from` was, within two points.
+pub fn is_click(from: (i32, i32), p: (i32, i32), scale: f64) -> bool {
+    let slack = points(2i32, scale).to_i64()
+    let dx = p.0.to_i64() - from.0.to_i64()
+    let dy = p.1.to_i64() - from.1.to_i64()
+    dx <= slack && -dx <= slack && dy <= slack && -dy <= slack
+}
+
 /// Smallest accepted side, in physical pixels.
 pub const MIN_SIDE: u32 = 8u32
 
@@ -243,6 +289,44 @@ test "a desktop pixel belongs to one of two touching monitors" {
     assert main.contains((0, 0)) && !left.contains((0, 0))
     assert !left.contains((-1, 880)) && !left.contains((-1920, -201))
     assert left.to_local((-1, 0)) == (1919, 200)
+}
+
+/// At 150% to the left and above, the main one, a gap of 80 pixels and a small one at 200%.
+priv fn carry_displays() -> Vec<Display> {
+    [
+        Display { hmonitor: 11, monitor: mon((-2560, -300), (2560, 1440), 1.5) },
+        Display { hmonitor: 22, monitor: mon((0, 0), (1920, 1080), 1.0) },
+        Display { hmonitor: 33, monitor: mon((2000, 200), (800, 600), 2.0) },
+    ]
+}
+
+test "a carried area stops at the edge until the pointer crosses" {
+    let all = carry_displays()
+    let rect = MonitorRect { x: 100, y: 100, w: 400, h: 300 }
+    let grip = Grip { home: 1, rect, from: (150, 150) }
+    assert grip.carry(all, 1, (150, 150)) == (1u64, rect)
+    assert grip.carry(all, 1, (0, 150)) == (1u64, MonitorRect { x: 0, y: 100, w: 400, h: 300 })
+    // Same pixels on a display with another scale and a negative origin.
+    assert grip.carry(all, 1, (-1, 150)) == (0u64, MonitorRect { x: 2160, y: 400, w: 400, h: 300 })
+    assert grip.carry(all, 0, (-1000, 0)) == (0u64, MonitorRect { x: 1510, y: 250, w: 400, h: 300 })
+    assert grip.carry(all, 1, (2300, 500)) == (2u64, MonitorRect { x: 250, y: 250, w: 400, h: 300 })
+}
+
+test "a carried area waits on the last display with room for it" {
+    let all = carry_displays()
+    let grip = Grip { home: 1, rect: MonitorRect { x: 100, y: 100, w: 400, h: 300 }, from: (150, 150) }
+    // Over the gap, wherever it came from.
+    assert grip.carry(all, 1, (1950, 500)) == (1u64, MonitorRect { x: 1520, y: 450, w: 400, h: 300 })
+    assert grip.carry(all, 2, (1950, 500)) == (2u64, MonitorRect { x: 0, y: 250, w: 400, h: 300 })
+    // Too large for the small display.
+    let large = Grip { home: 1, rect: MonitorRect { x: 100, y: 100, w: 1000, h: 700 }, from: (150, 150) }
+    assert !all[2u64].has_room(large.rect) && all[1u64].has_room(large.rect)
+    assert large.carry(all, 1, (2100, 300)) == (1u64, MonitorRect { x: 920, y: 250, w: 1000, h: 700 })
+}
+
+test "a click has the same slack in points at any scale" {
+    assert is_click((-10, 5), (-12, 7), 1.0) && !is_click((-10, 5), (-13, 5), 1.0)
+    assert is_click((0, 0), (0, -4), 2.0) && !is_click((0, 0), (0, -5), 2.0)
 }
 
 test "empty or tiny area is rejected" {

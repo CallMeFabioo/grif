@@ -117,10 +117,69 @@ pub fn IndicatorState.color(state: IndicatorState) -> u32 {
     }
 }
 
-/// The frame window's drawing; everything inside the line stays transparent.
+/// The frame window's drawing. Everything inside the line stays transparent, and clickable while Ready.
 pub fn frame_drawing(layout: IndicatorLayout, scale: f64, state: IndicatorState) -> Drawing {
     let rect = PxRect.new(0i32, 0i32, layout.frame.w, layout.frame.h)
-    Drawing { shapes: [Shape.Border { rect, width: points(FRAME_WIDTH, scale), color: state.color() }] }
+    let d = if state is .Ready { grip_drawing(layout) } else { Drawing.new() }
+    d.shapes.push(Shape.Border { rect, width: points(FRAME_WIDTH, scale), color: state.color() })
+    d
+}
+
+/// The frame window while its area is dragged: it holds the pointer, and the guides show the area.
+pub fn grip_drawing(layout: IndicatorLayout) -> Drawing {
+    // Not fully transparent: Windows sends clicks on empty pixels to the app below.
+    Drawing { shapes: [Shape.Replace { rect: PxRect.new(0i32, 0i32, layout.frame.w, layout.frame.h), color: 0x0100_0000u32 }] }
+}
+
+/// A press on the outline while Ready, and where it has the area by now.
+@derive(Eq, std.Show)
+pub struct ReadyDrag {
+    pub displays: Vec<Display>
+    grip: Grip
+    /// `None` until the pointer leaves the place of the press.
+    at: Option<(u64, MonitorRect)>
+}
+
+/// Begins with a press at a desktop pixel. `found` are the displays of the desktop.
+pub fn ReadyDrag.new(target: Target, found: [Display], from: (i32, i32)) -> ReadyDrag {
+    let (displays, home) = selector_displays(found, Display { hmonitor: target.hmonitor, monitor: target.monitor })
+    ReadyDrag { displays, grip: Grip { home, rect: target.rect, from }, at: .None }
+}
+
+/// Follows the pointer to a desktop pixel.
+pub fn ReadyDrag.follow(mut d: ReadyDrag, p: (i32, i32)) {
+    let on = match d.at { .Some((display, _)) => display, .None => d.grip.home }
+    if d.at is .None && is_click(d.grip.from, p, d.displays[on].monitor.scale) { return }
+    d.at = .Some(d.grip.carry(d.displays, on, p))
+}
+
+/// Whether it became more than a click.
+pub fn ReadyDrag.is_moving(d: ReadyDrag) -> bool { d.at is .Some(_) }
+
+/// What to record when the area is dropped now; `None` when it did not move.
+pub fn ReadyDrag.dropped(d: ReadyDrag) -> Option<Target> {
+    let .Some((display, rect)) = d.at else { return .None }
+    if display == d.grip.home && rect == d.grip.rect { return .None }
+    .Some(Target { hmonitor: d.displays[display].hmonitor, monitor: d.displays[display].monitor, rect })
+}
+
+/// The guide of every display, in the order of `displays`: the outline and size of the area on its
+/// own, nothing on the others.
+pub fn ReadyDrag.guides(d: ReadyDrag) -> Vec<Drawing> needs { OverlaySys } {
+    let drawings: Vec<Drawing> = []
+    for i in 0u64..d.displays.len() {
+        let drawing = Drawing.new()
+        if d.at is .Some((display, rect)) {
+            if display == i {
+                let Display { hmonitor, monitor } = d.displays[i]
+                let outline = indicator_layout(Target { hmonitor, monitor, rect }).frame
+                drawing.shapes.push(Shape.Border { rect: outline, width: points(FRAME_WIDTH, monitor.scale), color: READY_COLOR })
+                draw_size(mut drawing, monitor, rect)
+            }
+        }
+        drawings.push(move drawing)
+    }
+    drawings
 }
 
 /// The controls window's drawing.
@@ -208,6 +267,76 @@ test "both windows fit any monitor and the frame encloses the selection" {
                 }
             }
         }
+    }
+}
+
+test "only the ready outline is filled" {
+    let l = indicator_layout(indicator_target((1920u32, 1080u32), 1.5, MonitorRect { x: 100u32, y: 100u32, w: 400u32, h: 300u32 }))
+    let rect = PxRect.new(0i32, 0i32, 406i32, 306i32)
+    let fill = Shape.Replace { rect, color: 0x0100_0000u32 }
+    let ready: Vec<Shape> = [fill.clone(), Shape.Border { rect, width: 3i32, color: READY_COLOR }]
+    assert frame_drawing(l, 1.5, .Ready).shapes == ready
+    let held: Vec<Shape> = [fill]
+    assert grip_drawing(l).shapes == held
+    let running = IndicatorState.Recording { seconds: 1u64, paused: false, bytes: 0u64, replay_secs: .None }
+    let paused = IndicatorState.Recording { seconds: 1u64, paused: true, bytes: 0u64, replay_secs: .None }
+    for state in [IndicatorState.Countdown { seconds: 3u64 }, running, paused] {
+        let line: Vec<Shape> = [Shape.Border { rect, width: 3i32, color: state.color() }]
+        assert frame_drawing(l, 1.5, state).shapes == line
+    }
+}
+
+/// A drag of a 400 × 300 area of the main display, from (150, 150). There is one display at 150% to the
+/// left and above and, after a gap, a small one at 200%.
+priv fn ready_drag() -> ReadyDrag {
+    let main = MonitorGeometry { origin: (0i32, 0i32), size: (1920u32, 1080u32), scale: 1.0 }
+    let found = [
+        Display { hmonitor: 22i64, monitor: main },
+        Display { hmonitor: 33i64, monitor: MonitorGeometry { origin: (2000i32, 200i32), size: (800u32, 600u32), scale: 2.0 } },
+        Display { hmonitor: 11i64, monitor: MonitorGeometry { origin: (-2560i32, -300i32), size: (2560u32, 1440u32), scale: 1.5 } },
+    ]
+    let target = Target { hmonitor: 22i64, monitor: main, rect: MonitorRect { x: 100u32, y: 100u32, w: 400u32, h: 300u32 } }
+    ReadyDrag.new(target, found, (150i32, 150i32))
+}
+
+test "a click on the ready outline moves nothing" {
+    let d = ready_drag()
+    for p in [(150i32, 150i32), (152i32, 148i32), (148i32, 152i32)] {
+        d.follow(p)
+        assert !d.is_moving() && d.dropped() is .None
+    }
+    // Back to the very same place after a drag.
+    d.follow((160i32, 150i32))
+    assert d.is_moving() && d.dropped() is .Some(_)
+    d.follow((150i32, 150i32))
+    assert d.is_moving() && d.dropped() is .None
+}
+
+test "a dropped area takes the handle and geometry of its new display" {
+    let d = ready_drag()
+    d.follow((-1000i32, 0i32))
+    let left = MonitorGeometry { origin: (-2560i32, -300i32), size: (2560u32, 1440u32), scale: 1.5 }
+    assert d.dropped() == .Some(Target { hmonitor: 11i64, monitor: left, rect: MonitorRect { x: 1510u32, y: 250u32, w: 400u32, h: 300u32 } })
+    // Over the gap it stays on the display it had reached.
+    d.follow((1950i32, 150i32))
+    assert d.dropped() == .Some(Target { hmonitor: 11i64, monitor: left, rect: MonitorRect { x: 2160u32, y: 400u32, w: 400u32, h: 300u32 } })
+    d.follow((2300i32, 500i32))
+    let .Some(small) = d.dropped() else { assert false; return }
+    assert small.hmonitor == 33i64 && small.monitor.scale == 2.0
+    assert small.rect == MonitorRect { x: 250u32, y: 250u32, w: 400u32, h: 300u32 }
+}
+
+test "only the display with the area shows its outline and size" {
+    provide { Native } {
+        let d = ready_drag()
+        d.follow((-1000i32, 0i32))
+        let line = Shape.Border { rect: PxRect.new(1507i32, 247i32, 406i32, 306i32), width: 3i32, color: READY_COLOR }
+        let g = d.guides()
+        assert g.len() == 3u64 && g[0u64].shapes.contains(line) && g[0u64].shows("400 × 300 px")
+        assert g[1u64].shapes.is_empty() && g[2u64].shapes.is_empty()
+        d.follow((160i32, 150i32))
+        let g = d.guides()
+        assert g[0u64].shapes.is_empty() && g[1u64].shows("400 × 300 px") && g[2u64].shapes.is_empty()
     }
 }
 

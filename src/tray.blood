@@ -270,8 +270,11 @@ pub fn Tray.set_shortcut(mut t: Tray, next: Option<Shortcut>) -> () needs { Shel
 
 /// Makes Esc discard this session's recording. The indicator never has the keyboard focus, so
 /// Esc is a global shortcut, held only while recording. When this fails, Stop, the menu and the
-/// shortcut keep working.
+/// shortcut keep working. Held already for this session it stays, so an Esc on its way still counts.
 pub fn Tray.arm_escape(mut t: Tray, session: SessionId) -> () needs { ShellSys } fails { ShortcutError } {
+    if t.escape is .Some(held) {
+        if held.1 == session { return }
+    }
     t.disarm_escape()
     let id = t.register(Shortcut.parse("escape")?)?
     t.escape = .Some((id, session))

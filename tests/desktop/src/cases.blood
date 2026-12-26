@@ -55,6 +55,7 @@ pub fn cases() -> Vec<Case> {
         Case { name: "a clicked window is recorded whole", needs: .Backdrop },
         Case { name: "masked pixels are black", needs: .Backdrop },
         Case { name: "a moved area is recorded where it was dropped", needs: .Backdrop },
+        Case { name: "a ready area is dragged to another place", needs: .Backdrop },
         Case { name: "five recordings in a row do not pile up memory", needs: .Backdrop },
         Case { name: "a pause is left out", needs: .Backdrop },
         Case { name: "a manual selection waits without recording", needs: .Backdrop },
@@ -76,6 +77,7 @@ pub fn cases() -> Vec<Case> {
         Case { name: "a new shortcut works at once", needs: .Input, args: "--settings" },
         Case { name: "the shortcut starts a ready recording", needs: .Input, settings: "\"shortcut\":\"ctrl+alt+shift+f22\"" },
         Case { name: "esc discards a recording", needs: .Input },
+        Case { name: "the mouse drags a ready area", needs: .Input },
         Case { name: "the GIF can be dragged into another program", needs: .Input },
     ]
 }
@@ -111,10 +113,10 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
             press(selector, KEY_M)
             drag(selector, At { x: 400, y: 330 }, At { x: 560, y: 430 })
             press(selector, KEY_ENTER)
-            // Clicks go through the frame to the window below.
+            let _ = g.start_recording(g.need(.Bar)?)?
+            // While recording, clicks go through the frame to the window below.
             let frame = g.need(.Frame)?
             check(Sys.window_at(500, 380) != frame, "the frame takes the clicks")?
-            let _ = g.start_recording(g.need(.Bar)?)?
             Sys.sleep(700u32)
             g.click_tray()
             g.check_colors(g.need_saved(1u64)?[0u64], .Some((At { x: 100, y: 70 }, At { x: 260, y: 170 })))?
@@ -135,6 +137,7 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
             check(width == 400u32 && height == 240u32, "recorded $width × $height")?
             g.check_colors(name, .None)?
         }
+        "a ready area is dragged to another place" => g.move_ready_area()?,
         "five recordings in a row do not pile up memory" => {
             let first = 0u64
             for n in 1u64..6u64 {
@@ -343,9 +346,60 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
             Sys.sleep(400u32)
             check(g.files().is_empty(), "it left a file")?
         }
+        "the mouse drags a ready area" => g.mouse_moves_ready_area()?,
         "the GIF can be dragged into another program" => g.drag_out()?,
         other => fail Failed { why: "no test called $other" },
     }
+}
+
+fn Grif.move_ready_area(g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
+    // 40 pixels right and down of the test area, whose colors are known.
+    drag(g.open_selector()?, At { x: 340, y: 300 }, At { x: 740, y: 540 })
+    let bar = g.need(.Bar)?
+    let frame = g.need(.Frame)?
+    let place = frame_of(frame)
+    check(place == [338i32, 298i32, 742i32, 542i32], "the outline is at ${place[0u64]}, ${place[1u64]}")?
+    check(is_uncovered(frame, At { x: 200, y: 120 }), "clicks inside the ready area reach the window below")?
+    tap(frame, At { x: 200, y: 120 })
+    let same = g.find(.Frame, "", 0u32) == frame && g.find(.Bar, "", 0u32) == bar && frame_of(frame) == place
+    check(same && g.find(.Guide, "", 0u32) == 0, "a click changed the ready area")?
+
+    // The window with the mouse stays in its place, so its pixels are the same until the drop.
+    let (from, to) = (At { x: 200, y: 120 }, At { x: 160, y: 80 })
+    post_mouse(frame, WM_MOUSEMOVE, 0u64, from)
+    post_mouse(frame, WM_LBUTTONDOWN, 1u64, from)
+    post_mouse(frame, WM_MOUSEMOVE, 1u64, At { x: 180, y: 100 })
+    post_mouse(frame, WM_MOUSEMOVE, 1u64, to)
+    check(g.find(.Guide, "", 1_000u32) != 0, "nothing shows where the area goes")?
+    check(g.find(.Frame, "", 0u32) == frame && frame_of(frame) == place, "the window with the mouse moved")?
+    check(g.find(.Bar, "", 0u32) == 0, "the bar stayed during the drag")?
+    post_mouse(frame, WM_LBUTTONUP, 0u64, to)
+
+    let ready = g.need(.Bar)?
+    let dropped = frame_of(g.need(.Frame)?)
+    check(dropped == [298i32, 258i32, 702i32, 502i32], "the outline was dropped at ${dropped[0u64]}, ${dropped[1u64]}")?
+    check(g.find(.Guide, "", 0u32) == 0, "a guide stayed open")?
+    let recording = g.start_recording(ready)?
+    Sys.sleep(700u32)
+    tap(recording, BAR_STOP)
+    let name = g.need_saved(1u64)?[0u64].clone()
+    let (width, height, _) = g.length(name)?
+    check(width == 400u32 && height == 240u32, "recorded $width × $height")?
+    g.check_colors(name, .None)?
+
+    // The last region is where the area was dropped.
+    let _ = g.need_window("Grif")?
+    let _ = g.menu("last region")?
+    check(frame_of(g.need(.Frame)?) == dropped, "the last region is elsewhere")?
+    // The shortcut's own action ends a drag as well.
+    let again = g.need(.Frame)?
+    post_mouse(again, WM_LBUTTONDOWN, 1u64, from)
+    post_mouse(again, WM_MOUSEMOVE, 1u64, to)
+    check(g.find(.Guide, "", 1_000u32) != 0, "the second drag shows nothing")?
+    g.click_tray()
+    let _ = g.need_recording_bar()?
+    check(g.find(.Guide, "", 0u32) == 0, "a guide stayed open while recording")?
+    check(frame_of(g.need(.Frame)?) == dropped, "an unfinished drag moved the area")?
 }
 
 fn Grif.edit_and_recycle(g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
@@ -439,6 +493,32 @@ fn Grif.shortcut_starts_ready(g: Grif) needs { Sys, std.sys.Fs } fails { Failed 
     Sys.sleep(500u32)
     type_keys([KEY_CTRL, KEY_ALT, KEY_SHIFT, KEY_F22])
     let _ = g.need_saved(1u64)?
+}
+
+/// The real mouse, unlike a posted message, only reaches the outline where Windows finds it under the
+/// pointer, and keeps reaching it outside its window only while the outline holds the mouse.
+fn Grif.mouse_moves_ready_area(g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
+    drag(g.open_selector()?, At { x: 340, y: 300 }, At { x: 740, y: 540 })
+    let _ = g.need(.Bar)?
+    let frame = g.need(.Frame)?
+    check(is_uncovered(frame, At { x: 200, y: 120 }), "the pointer does not find the ready area")?
+    let start = on_screen(frame, At { x: 200, y: 120 })
+    Sys.move_to(start.x, start.y)
+    Sys.sleep(50u32)
+    Sys.button(1u32)
+    Sys.sleep(80u32)
+    // Ends 240 pixels left and 200 up, outside the window that was pressed.
+    for step in 1i32..13i32 {
+        Sys.move_to(start.x - 20 * step, start.y - 200 * step / 12)
+        Sys.sleep(50u32)
+    }
+    let shown = g.find(.Guide, "", 1_000u32) != 0
+    Sys.button(0u32)
+    check(shown, "the mouse did not take the area")?
+    let _ = g.need(.Bar)?
+    let dropped = frame_of(g.need(.Frame)?)
+    check(dropped == [98i32, 98i32, 502i32, 342i32], "the outline was dropped at ${dropped[0u64]}, ${dropped[1u64]}")?
+    check(g.find(.Guide, "", 0u32) == 0, "a guide stayed open")?
 }
 
 fn dropped() -> (u32, str) needs { Sys } {

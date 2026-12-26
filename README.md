@@ -24,7 +24,7 @@ system tray, saves the GIF on your computer and opens a preview so you can share
 
 1. Download `Grif-<version>-windows-x64-setup.exe` from the [latest release](https://github.com/CallMeFabioo/grif/releases/latest). Run it to install Grif for your Windows account. No administrator rights are required.
 2. Open Grif. **Settings** appears the first time. Close it.
-3. Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>G</kbd> and drag around the area, on any monitor. The amber outline marks the area ready to record.
+3. Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>G</kbd> and drag around the area, on any monitor. The amber outline marks the area ready to record. Drag inside it to move the area, also to another monitor.
 4. Click **Play** or press the shortcut to start. Use **Pause** and **Play** to skip parts.
 5. Click **Stop** or press the shortcut to save, even while paused.
 
@@ -77,6 +77,7 @@ new copy in Applications. Subsequent releases use the same signing identity to p
 | Adjusting | Arrows / Shift + arrows | Move / resize by one physical pixel |
 | Adjusting | M, then drag / Ctrl + Z | Cover an area / undo the last mask |
 | Adjusting | F / H / Enter | Toggle favorite / move the controls / confirm |
+| Ready (amber outline) | Drag inside the area | Move it, also to another monitor. Clicks and the scroll wheel inside it do not reach the app below until you start recording |
 | Ready | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>G</kbd> | Start recording |
 | Recording, paused or replaying | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>G</kbd> | Stop and save |
 | Selecting, ready, counting down, recording or paused | <kbd>Esc</kbd> | Cancel and discard |
@@ -131,7 +132,8 @@ Open **Settings…**, click **Shortcut** and press a new key combination. You ca
 <details><summary>Can I record across multiple monitors?</summary>
 
 Each recording stays on one monitor. The selector covers every monitor, so you can choose an area on any of them.
-To send an area to another monitor, press **E** before selecting it, then drag it there or press <kbd>Tab</kbd>.
+To send an area to another monitor, drag it there while its outline is amber. You can also press **E** before
+selecting it, then drag it or press <kbd>Tab</kbd>.
 Its size in pixels never changes, so it only moves to a monitor where it fits.
 </details>
 

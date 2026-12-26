@@ -117,6 +117,7 @@ Windows wait, in every short order of events. They do not test the C code itself
 
 The usual path is `Idle → Selecting → Ready → Starting → Recording → Finishing → Done`.
 In `Ready`, Play or the shortcut starts capture. The clock and encoder have not started yet.
+A drag inside the area sends `TargetMoved`, which stays in `Ready` with the new target. Every other phase ignores it.
 Immediate start skips `Ready`, and timed start replaces it with `Countdown`. A `Paused` session can resume, save or cancel.
 Cancellation returns the session to `Idle`. A matching `CaptureFailed` during startup or recording,
 or `FinishFailed` during finalization, enters `Error` and produces a `ShowError` effect.
@@ -178,7 +179,7 @@ A selector window reports the pointer in pixels of its own display, also while a
 another one. `App` adds the origin of that display and gives the selector a global desktop pixel. The
 selector finds the display under it and keeps the area in pixels local to its display. The distance
 between the pointer and the corner of an area being moved stays in physical pixels, whatever the
-scales. On macOS, where points do not carry over between displays of different scales,
+scales. `Grip.carry` in `src/geometry.blood` is the one rule for this move, also for a drag in `Ready`. On macOS, where points do not carry over between displays of different scales,
 `native/grif_mac.m` computes a pixel outside the window from the pointer's global place.
 
 ## Capture and encoding pipeline
@@ -244,7 +245,15 @@ response from updating the next result.
 
 The selector and the recording controls are native layered windows drawn from a list of shapes. The
 selector has one window for each display. They are topmost and take the focus, so Esc works after a click on
-any of them. Only the display with the area shows the toolbar, and a window is redrawn only when its drawing changed. The controls never take the focus. Their window requests
+any of them. Only the display with the area shows the toolbar, and a window is redrawn only when its drawing changed. The controls never take the focus.
+
+The outline lets every click through, except in `Ready`: there it takes the pointer, but never the focus, so
+that a drag inside it moves the area. The pressed window holds the mouse and stays open in its place until the
+drag ends. Meanwhile one click-through guide window on each display shows where the area is, in the slots of
+the closed selector, and the bar is hidden. A drop opens the outline and the bar at the new place. Anything
+that leaves `Ready` closes the guides and drops the drag.
+
+The window of the controls requests
 `WDA_EXCLUDEFROMCAPTURE` and places the timer and Stop button above or below the crop when space permits. The
 exclusion result is reported as a capability and the final GIF is the acceptance check. Windows
 display affinity is not a security boundary, and Windows 10 may draw its yellow capture border if

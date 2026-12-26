@@ -109,6 +109,8 @@ priv struct IndicatorView {
     hover: Option<IndicatorButton>
     pressed: Option<IndicatorButton>
     drawn: Option<Drawing>
+    /// A press on the outline while Ready. It ends with this view.
+    drag: Option<ReadyDrag>
 }
 
 /// What the running recording was asked to do.
@@ -135,6 +137,8 @@ pub struct App {
     /// When the countdown of this session ends, in clock ticks.
     countdown: Option<(SessionId, i64)>
     indicator: Option<IndicatorView>
+    /// What each guide shows while a ready area is dragged, one for each display.
+    guides: Vec<Option<Drawing>>
     /// Let the compositor remove the selector or result while the user waits for Play.
     capture_after: i64
     /// A capture to start once the current turn is over.
@@ -187,6 +191,7 @@ priv fn App.new(
         last: .None,
         countdown: .None,
         indicator: .None,
+        guides: [],
         capture_after: 0i64,
         start: .None,
         order: RecordingOrder.Continue,
@@ -279,6 +284,7 @@ priv fn app_task(
     let app = App.new(config, mail.sink(), updates.sink())
     app.begin(mut tray, launch, loaded.created, loaded.error)
     app.run(mut tray, inbox)
+    app.close_guides(tray)
     app.tell(.Quit)
     let _ = tray.detach()
     let App { ui, updates: feed, .. } = move app
@@ -482,10 +488,11 @@ priv fn App.handle(mut a: App, mut tray: Tray, input: ShellInput) needs { Displa
         .Pointer { kind, phase, at, shift } => match kind {
             .Selector { pane } => a.selector_pointer(tray, pane.to_u64(), phase, at, shift),
             .Controls => a.controls_pointer(tray, phase, at),
-            .Frame => {}
+            .Frame | .ReadyFrame => a.frame_pointer(tray, phase, at),
+            .Guide { .. } => {}
         },
         .Key { kind, key, mods, repeated } => {
-            if kind is .Frame || kind is .Controls { return }
+            if !(kind is .Selector { .. }) { return }
             let .Some(s) = std.mem.take(mut a.selector) else { return }
             s.key(key, mods, repeated)
             a.selector = .Some(move s)
@@ -629,6 +636,11 @@ priv fn App.run_command(mut a: App, mut tray: Tray, command: AppCommand) needs {
         }
         .ShowReady { id, target } => {
             a.hold_escape(mut tray, id)
+            // After a drag, the last region is where the area was dropped.
+            if std.mem.take(mut a.last) is .Some(choice) {
+                choice.target = target
+                a.last = .Some(move choice)
+            }
             a.open_indicator(tray, id, target, IndicatorState.Ready)
         }
         .ShowCountdown { id, target, seconds } => {
@@ -648,6 +660,7 @@ priv fn App.run_command(mut a: App, mut tray: Tray, command: AppCommand) needs {
         .HideIndicator => {
             a.countdown = .None
             a.indicator = .None
+            a.close_guides(tray)
             tray.close_overlay(OverlayKind.Controls)
             tray.close_overlay(OverlayKind.Frame)
             tray.disarm_escape()
@@ -745,11 +758,7 @@ priv fn App.build_selector(a: App, id: SessionId) -> Result<Selector, str> needs
     let .Some(monitor) = monitor_geometry(hmonitor) else { return .Err(gone) }
     let max = (a.settings.max_width, a.settings.max_height)
     let full = favorite is .None && a.favorites.items.len() >= FAVORITES_LIMIT
-    let found: Vec<Display> = []
-    for handle in monitors() {
-        if monitor_geometry(handle) is .Some(geometry) { found.push(Display { hmonitor: handle, monitor: geometry }) }
-    }
-    let (displays, home) = selector_displays(found, Display { hmonitor, monitor })
+    let (displays, home) = selector_displays(all_displays(), Display { hmonitor, monitor })
     let selector = Selector.new(id, move displays, home, max, full)
     if favorite is .Some(f) {
         if f.monitor != monitor { return .Err("${FavoriteError.DisplayChanged}") }
@@ -757,6 +766,14 @@ priv fn App.build_selector(a: App, id: SessionId) -> Result<Selector, str> needs
     }
     if a.request == SelectionRequest.Replay { selector.replay_secs = .Some(10u32) }
     .Ok(selector)
+}
+
+priv fn all_displays() -> Vec<Display> needs { DisplaySys } {
+    let found: Vec<Display> = []
+    for handle in monitors() {
+        if monitor_geometry(handle) is .Some(geometry) { found.push(Display { hmonitor: handle, monitor: geometry }) }
+    }
+    found
 }
 
 /// `at` is a pixel of window `pane`; during a drag it may lie on another display.
@@ -855,16 +872,20 @@ priv fn App.open_indicator(mut a: App, tray: Tray, id: SessionId, target: Target
     let layout = indicator_layout(target)
     let scale = target.monitor.scale
     let origin = target.monitor.origin
+    let ready = state is .Ready
     try {
-        tray.open_overlay(OverlayKind.Frame, on_desktop(origin, layout.frame))?
+        tray.open_overlay(if ready { OverlayKind.ReadyFrame } else { OverlayKind.Frame }, on_desktop(origin, layout.frame))?
         tray.draw_overlay(OverlayKind.Frame, frame_drawing(layout, scale, state))?
+        if ready { tray.set_pointer(OverlayKind.Frame, PointerShape.Move) }
         tray.open_overlay(OverlayKind.Controls, on_desktop(origin, layout.bar))?
     } catch {
         // The menu, the shortcut and Esc still control the recording.
         TrayError { code } => HostSys.log("could not show the recording controls: ${win_error_text(code)}")
     }
-    a.indicator = .Some(IndicatorView { id, scale, layout, state, hover: .None, pressed: .None, drawn: .None })
+    a.indicator = .Some(IndicatorView { id, scale, layout, state, hover: .None, pressed: .None, drawn: .None, drag: .None })
     a.draw_indicator(tray)
+    // Last, so the outline never blinks after a drag.
+    a.close_guides(tray)
 }
 
 priv fn on_desktop(origin: (i32, i32), r: PxRect) -> PxRect {
@@ -915,6 +936,84 @@ priv fn App.controls_pointer(mut a: App, tray: Tray, phase: PointerPhase, at: (i
     a.indicator = .Some(move view)
     if event is .Some(e) { a.flow.dispatch(e) }
     a.draw_indicator(tray)
+}
+
+/// Moves the area while Ready. The outline's window holds the mouse, so it stays open and in its place
+/// until the drag ends; `at` is one of its pixels, or lies outside it.
+priv fn App.frame_pointer(mut a: App, tray: Tray, phase: PointerPhase, at: (i32, i32)) needs { DisplaySys, OverlaySys, HostSys } {
+    let .Ready { id, target } = a.phase() else { return }
+    let .Some(view) = std.mem.take(mut a.indicator) else { return }
+    if view.id != id {
+        a.indicator = .Some(move view)
+        return
+    }
+    let corner = on_desktop(target.monitor.origin, view.layout.frame)
+    let p = (corner.x + at.0, corner.y + at.1)
+    let drag = std.mem.take(mut view.drag)
+    let layout = view.layout
+    a.indicator = .Some(move view)
+    if phase == PointerPhase.Down && drag is .None {
+        a.hold_drag(ReadyDrag.new(target, all_displays(), p))
+        return
+    }
+    let .Some(d) = move drag else { return }
+    if phase != PointerPhase.Cancel { d.follow(p) }
+    if phase == PointerPhase.Up || phase == PointerPhase.Cancel {
+        if !d.is_moving() { return }
+        let dropped: Option<Target> = if phase == PointerPhase.Up { d.dropped() } else { .None }
+        match dropped {
+            .Some(moved) => a.flow.dispatch(Event.TargetMoved { id, target: moved }),
+            // The outline and the bar come back where they were.
+            .None => a.open_indicator(tray, id, target, IndicatorState.Ready),
+        }
+        return
+    }
+    if d.is_moving() {
+        try { a.draw_guides(tray, layout, d)? } catch {
+            TrayError { code } => {
+                HostSys.log("could not show where the area goes: ${win_error_text(code)}")
+                a.open_indicator(tray, id, target, IndicatorState.Ready)
+                return
+            }
+        }
+    }
+    a.hold_drag(move d)
+}
+
+priv fn App.hold_drag(mut a: App, move drag: ReadyDrag) {
+    let .Some(view) = std.mem.take(mut a.indicator) else { return }
+    view.drag = .Some(move drag)
+    a.indicator = .Some(move view)
+}
+
+/// Shows the dragged area on the guides instead of the outline and the bar. Sends each display its
+/// drawing when it changed.
+priv fn App.draw_guides(mut a: App, tray: Tray, layout: IndicatorLayout, drag: ReadyDrag) -> () needs { OverlaySys } fails { TrayError } {
+    let first = a.guides.is_empty()
+    if first {
+        for i in 0u64..drag.displays.len() {
+            let m = drag.displays[i].monitor
+            // Counted first: closing the guides then also closes what did open.
+            a.guides.push(.None)
+            tray.open_overlay(OverlayKind.Guide { pane: i.to_u32() }, PxRect.new(m.origin.0, m.origin.1, m.size.0.to_i32(), m.size.1.to_i32()))?
+        }
+    }
+    let drawings = drag.guides()
+    for i in 0u64..drawings.len() {
+        let current = match a.guides[i] { .Some(d) => d == drawings[i], .None => false }
+        if current { continue }
+        tray.draw_overlay(OverlayKind.Guide { pane: i.to_u32() }, drawings[i])?
+        a.guides[i] = .Some(drawings[i].clone())
+    }
+    if first {
+        tray.draw_overlay(OverlayKind.Frame, grip_drawing(layout))?
+        tray.close_overlay(OverlayKind.Controls)
+    }
+}
+
+priv fn App.close_guides(mut a: App, tray: Tray) needs { OverlaySys } {
+    for i in 0u64..a.guides.len() { tray.close_overlay(OverlayKind.Guide { pane: i.to_u32() }) }
+    a.guides.clear()
 }
 
 // ---- Recording ---------------------------------------------------------------------------

@@ -26,7 +26,8 @@ its own. Four files try random cases and shrink a failure to its shortest form:
 - `src/pipeline_tests.blood` records random frames into real files, with small queues, long still stretches
   and names already in use, then decodes each GIF to check its time, order and files.
 - `src/selector.blood` drags an area and presses Tab over random layouts of displays, and checks that the area stays
-  whole on one display and keeps its size and masks. The displays are simulated.
+  whole on one display and keeps its size and masks. It also tries the rule for moving an area by itself, which
+  a drag in the ready state shares. The displays are simulated.
 
 A failure prints a `bt1_...` replay token. Keep it when reporting the failure.
 
@@ -76,7 +77,7 @@ Pop-Location
 ```
 
 Without `--input`, clicks are posted to Grif's own windows, so you can keep the mouse. With it, each of the
-last three tests waits until nobody has used the computer for five seconds, then **takes over the mouse and
+last five tests waits until nobody has used the computer for five seconds, then **takes over the mouse and
 keyboard** for a few seconds. Leave the computer alone until it ends.
 
 The program prints one line a test and exits 1 when one failed, 2 when it was called wrongly. A skipped test
@@ -87,7 +88,7 @@ says why. After changing the layout of a window, update the positions at the top
 Check these by hand when a change touches them, and say in the pull request what you tried:
 
 - a second monitor, a negative monitor origin, and scales other than 100%;
-- selecting on each monitor, dragging an area between them, Tab, and Esc after a click on another monitor;
+- selecting on each monitor, dragging an area between them in the selector and while ready, Tab, and Esc after a click on another monitor;
 - a resolution change while recording: the recording stops and is saved;
 - click and zoom effects from real clicks;
 - a real restart of Explorer (the tests send its message), Windows 10, Narrator and NVDA.
