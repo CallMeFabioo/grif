@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="900" height="212" viewBox="0 0 900 212" font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#fff">
+  <title>Grif recording controls — Ready, Recording and Paused</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#63569a"/>
+      <stop offset=".68" stop-color="#ff9571"/>
+      <stop offset="1" stop-color="#ffda91"/>
+    </linearGradient>
+    <g id="scene">
+      <rect width="270" height="102" fill="url(#sky)"/>
+      <circle cx="192" cy="43" r="22" fill="#ffedb4"/>
+      <path fill="#81557e" d="M0 30L30 50 80 27 140 64 170 46 240 76 270 48V102H0"/>
+      <path fill="#423963" d="M0 39L80 74 121 55 192 83 260 54 270 60V102H0"/>
+      <path fill="#151e38" d="M0 75L78 88 180 96 270 71V102H0"/>
+    </g>
+    <g id="balloon" fill="#311f40">
+      <path d="M0 0C-13 0 -16 12 -7 23L-3 28H3L7 23C16 12 13 0 0 0M-2 30h4v4h-4"/>
+      <path fill="#e36251" d="M0 1Q-10 5 -2 27H2Q10 5 0 1"/>
+    </g>
+    <g id="stop" fill="#090909">
+      <rect x="190" y="5" width="70" height="30" rx="8" fill="#f67c7c"/>
+      <path d="M202 16h9v9h-9z"/>
+      <text x="217" y="25">Stop</text>
+    </g>
+  </defs>
+  <rect width="900" height="212" rx="14" fill="#202229"/>
+  <g transform="translate(15 42)">
+    <text y="-15" font-size="16">Ready</text>
+    <use xlink:href="#scene"/>
+    <use xlink:href="#balloon" x="45" y="14"/>
+    <rect width="270" height="102" fill="none" stroke="#ffbf58" stroke-width="2"/>
+    <g transform="translate(0 110)">
+      <rect width="270" height="40" rx="12" fill="#050506"/>
+      <circle cx="15" cy="20" r="5" fill="#ffbf58"/>
+      <text x="28" y="18">00:00</text>
+      <text x="28" y="33" font-size="12" font-weight="400" fill="#bbb">Ready</text>
+      <rect x="112" y="5" width="70" height="30" rx="8" fill="#ffbf58"/>
+      <g fill="#090909"><path d="M125 14v12l9-6z"/><text x="140" y="25">Play</text></g>
+      <rect x="190" y="5" width="70" height="30" rx="8" fill="#323233"/><text x="225" y="25" text-anchor="middle">Cancel</text>
+    </g>
+  </g>
+  <g transform="translate(315 42)">
+    <text y="-15" font-size="16">Recording</text>
+    <use xlink:href="#scene"/>
+    <use xlink:href="#balloon" x="113" y="17"/>
+    <rect width="270" height="102" fill="none" stroke="#f67c7c" stroke-width="2"/>
+    <g transform="translate(0 110)">
+      <rect width="270" height="40" rx="12" fill="#050506"/>
+      <circle cx="15" cy="20" r="5" fill="#f67c7c"/>
+      <text x="28" y="18">00:03</text>
+      <text x="28" y="33" font-size="12" font-weight="400" fill="#bbb">≈ 812 KB</text>
+      <rect x="112" y="5" width="70" height="30" rx="8" fill="#323233"/>
+      <path d="M122 15h3v11h-3zm6 0h3v11h-3z"/><text x="136" y="25">Pause</text>
+      <use xlink:href="#stop"/>
+    </g>
+  </g>
+  <g transform="translate(615 42)">
+    <text y="-15" font-size="16">Paused</text>
+    <use xlink:href="#scene"/>
+    <use xlink:href="#balloon" x="181" y="20"/>
+    <rect width="270" height="102" fill="none" stroke="#bec3cd" stroke-width="2"/>
+    <g transform="translate(0 110)">
+      <rect width="270" height="40" rx="12" fill="#050506"/>
+      <circle cx="15" cy="20" r="5" fill="#bec3cd"/>
+      <text x="28" y="18">00:05</text>
+      <text x="28" y="33" font-size="12" font-weight="400" fill="#bbb">Paused</text>
+      <rect x="112" y="5" width="70" height="30" rx="8" fill="#323233"/>
+      <g fill="#fff"><path d="M125 14v12l9-6z"/><text x="140" y="25">Play</text></g>
+      <use xlink:href="#stop"/>
+    </g>
+  </g>
+</svg>

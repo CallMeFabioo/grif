@@ -14,7 +14,7 @@ keys or command-line aliases.
   "shortcut": "ctrl+alt+g",
   "fps": 15,
   "cursor": true,
-  "countdown_secs": 0,
+  "recording_start": "manual",
   "after_save": "preview",
   "demo": {
     "cursor_highlight": false,
@@ -38,10 +38,10 @@ keys or command-line aliases.
 | `shortcut` | string | `ctrl+alt+g` | Modifiers and one key, joined with `+`. An empty value loads as the default. A conflicting replacement keeps the previous registration. |
 | `fps` | integer | `15` | `1..=50` in JSON. The Settings window offers `10`, `15`, `20`, and `30`. |
 | `cursor` | boolean | `true` | Include the cursor in captured monitor frames when true. |
-| `countdown_secs` | integer | `0` | Start after 0, 3 or 5 seconds. |
+| `recording_start` | string | `manual` | Wait for Play (`manual`), start `immediately`, or count down for 3 or 5 seconds (`after_three`, `after_five`). |
 | `after_save` | string | `preview` | `preview`, `copy_and_preview` or `copy_only`. Automatic copy applies to new recordings only. |
 | `demo` | object | all off | Enable the pointer halo, click rings, scroll arrows, shortcut badges and zoom independently. |
-| `profiles` | array | `[]` | Up to four named sets of `fps`, `cursor`, `max_duration_secs`, `countdown_secs` and `demo`. |
+| `profiles` | array | `[]` | Up to four named sets of `fps`, `cursor`, `max_duration_secs`, `recording_start` and `demo`. |
 | `output_dir` | string path | `%USERPROFILE%\Videos\Grif` | Empty paths load as the default. The folder is created when a recording starts. |
 | `max_duration_secs` | integer | `60` | `1..=600` in JSON. The Settings window offers `30`, `60`, `120`, and `300`. |
 | `max_width` | integer | `1920` | `16..=7680` physical pixels. This is a per-session selection limit. |
@@ -77,10 +77,17 @@ recording. A change of display geometry or invalid mask prevents reuse. Unstar a
 to remove a favorite. **Record last region** reuses the last confirmed area and masks in this
 process. Verify that the content is still aligned with the masks before repeating.
 
-**Pause** stops the recording clock. **Resume** continues it. Static intervals still count
+![Grif controls in Ready, Recording and Paused states](recording-controls.svg)
+
+By default, the amber **Ready** outline stays at 00:00 until you click **Play** or press the
+shortcut. **Cancel** or Esc closes it without creating a file. **Recording start** also applies
+to **Record last region**. Replay skips the manual wait.
+
+A red outline means recording. **Pause** turns the outline gray and stops the clock.
+**Play** continues the same GIF. Static intervals still count
 while recording. **Stop**, the shortcut or the time limit saves the GIF. The control panel
 estimates size from encoded bytes, so a pending frame or a busy encoder can delay the estimate.
-Esc cancels selection, countdown or recording, including during a pause. The tray also
+Esc cancels selection, waiting, countdown or recording, including during a pause. The tray also
 offers **Discard recording** if Esc is unavailable.
 
 The **Demo** tab enables visual effects on the saved pixels. Mouse events are limited to
