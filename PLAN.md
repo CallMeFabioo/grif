@@ -8,7 +8,7 @@ releases and [technical findings](FINDINGS.md#14-decision-status) for evidence a
 
 | Milestone | What works |
 | --- | --- |
-| Selection | Drag or select a window, adjust a crop in physical pixels, mask private areas and save favorite regions. |
+| Selection | Drag or select a window on any display, move an area between displays, adjust a crop in physical pixels, mask private areas and save favorite regions. |
 | Recording | A countdown, pause and resume, input highlights and an optional 10, 20 or 30 second replay share one capture session. |
 | GIF output | The encoder preserves pauses, limits queued memory and publishes a unique file after finalization. |
 | Preview and sharing | Preview, drag, copy, rename, recycle and reopen recent GIFs. Record the last area again with its masks. |
@@ -22,7 +22,8 @@ releases and [technical findings](FINDINGS.md#14-decision-status) for evidence a
 - On the next release, upgrade a previous GitHub-enabled installation directly from the public
   feed. Confirm the offer, download, installation, relaunch and preserved settings.
 - Exercise display scales of 125%, 150% and 200%, mixed DPI and a secondary display with a negative
-  origin. Record results separately from simulated geometry tests.
+  origin. Include dragging an area between displays and sending it with Tab. Record results separately
+  from simulated geometry tests.
 - Test Windows 10 x64 starting at version 2004 before claiming support. Check the system capture
   border as well as Grif's own controls.
 
@@ -32,7 +33,6 @@ These are open proposals with no assigned release.
 
 - Sign the installer and executable with Authenticode.
 - Evaluate dithering against the current changed-region encoder on additional motion-heavy captures.
-- Explore showing a selector on each display while still recording one region on one monitor.
 
 See [Testing](docs/testing.md) for acceptance criteria and [Releasing](docs/releasing.md)
 for the steps to publish a candidate.

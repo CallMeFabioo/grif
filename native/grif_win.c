@@ -41,6 +41,28 @@ int64_t grif_monitor_at(int32_t x, int32_t y) {
     return (int64_t)(intptr_t)MonitorFromPoint(p, MONITOR_DEFAULTTONULL);
 }
 
+typedef struct {
+    int64_t *out;
+    size_t len;
+    int32_t count;
+} MonitorList;
+
+static BOOL CALLBACK monitor_visit(HMONITOR monitor, HDC dc, LPRECT rect, LPARAM l) {
+    MonitorList *list = (MonitorList *)l;
+    (void)dc;
+    (void)rect;
+    if ((size_t)list->count >= list->len) return FALSE;
+    list->out[list->count++] = (int64_t)(intptr_t)monitor;
+    return TRUE;
+}
+
+// Fills the handles of the monitors, as many as fit, and returns how many.
+int32_t grif_monitors(int64_t *out, size_t len) {
+    MonitorList list = {out, len, 0};
+    EnumDisplayMonitors(NULL, NULL, monitor_visit, (LPARAM)&list);
+    return list.count;
+}
+
 // Fills `[left, top, width, height, dpi]`; 0 when the monitor no longer exists.
 int32_t grif_monitor_geometry(int64_t monitor, int32_t *out, size_t len) {
     MONITORINFO info = {.cbSize = sizeof info};
@@ -864,7 +886,7 @@ enum { SHELL_ACTIVATE = 1, SHELL_MENU = 2, SHELL_HOTKEY = 3, SHELL_POINTER = 4, 
 enum { POINTER_MOVE = 0, POINTER_DOWN = 1, POINTER_UP = 2, POINTER_CANCEL = 3 };
 enum { OVERLAY_FOCUS = 1, OVERLAY_CLICK_THROUGH = 2, OVERLAY_PRIVATE = 4 };
 enum { MENU_ACTION = 0, MENU_DISABLED = 1, MENU_SEPARATOR = 2 };
-enum { SHELL_ID_CAP = 64, SHELL_QUEUE = 64, SHELL_DATA = 5, OVERLAYS = 3 };
+enum { SHELL_ID_CAP = 64, SHELL_QUEUE = 64, SHELL_DATA = 5, OVERLAYS = 10 };
 enum {
     SHELL_CALLBACK = WM_APP + 1,
     SHELL_TIP = WM_APP + 2,
@@ -1762,7 +1784,7 @@ static LRESULT CALLBACK overlay_procedure(HWND window, UINT message, WPARAM w, L
         break;
     case WM_SETCURSOR: {
         LONG cursor = InterlockedCompareExchange(&o->cursor, 0, 0);
-        SetCursor(LoadCursorW(NULL, cursor == 1 ? IDC_CROSS : cursor == 2 ? IDC_HAND : IDC_ARROW));
+        SetCursor(LoadCursorW(NULL, cursor == 1 ? IDC_CROSS : cursor == 2 ? IDC_HAND : cursor == 3 ? IDC_SIZEALL : IDC_ARROW));
         return TRUE;
     }
     default:
@@ -2076,7 +2098,8 @@ uint32_t grif_shell_notice(uint64_t handle, const uint8_t *title, size_t title_l
     return code;
 }
 
-// Creates overlay `slot` (0 to 2) at physical desktop pixels; the first drawing shows it.
+// Creates overlay `slot` at physical desktop pixels; the first drawing shows it. The selector has 0 and
+// 3 to 9, one for each display; 1 and 2 are the recording outline and controls.
 // `flags`: 1 takes the keyboard focus, 2 lets every click through, 4 stays out of recordings.
 uint32_t grif_overlay_open(uint64_t handle, uint32_t slot, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t flags) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
@@ -2099,7 +2122,7 @@ uint32_t grif_overlay_draw(uint64_t handle, uint32_t slot, const int64_t *words,
     return (uint32_t)SendMessageW(s->window, SHELL_OVERLAY_DRAW, 0, (LPARAM)&drawing);
 }
 
-// 0 arrow, 1 crosshair, 2 hand; Windows asks for it at the next pointer move.
+// 0 arrow, 1 crosshair, 2 hand, 3 move; Windows asks for it at the next pointer move.
 void grif_overlay_cursor(uint64_t handle, uint32_t slot, uint32_t cursor) {
     TrayShell *s = (TrayShell *)(uintptr_t)handle;
     if (slot < OVERLAYS) InterlockedExchange(&s->overlays[slot].cursor, (LONG)cursor);

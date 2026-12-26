@@ -126,6 +126,9 @@ pub struct App {
     favorites: Favorites
     recent: Recent
     selector: Option<Selector>
+    /// What each window of the selector shows, one for each display, and their pointer.
+    panes: Vec<Option<Drawing>>
+    pane_pointer: PointerShape
     request: SelectionRequest
     /// The last confirmed area, for Record last region.
     last: Option<Confirmation>
@@ -178,6 +181,8 @@ priv fn App.new(
         favorites: Favorites.load(config),
         recent: Recent.load(config),
         selector: .None,
+        panes: [],
+        pane_pointer: PointerShape.Arrow,
         request: SelectionRequest.Region,
         last: .None,
         countdown: .None,
@@ -475,12 +480,12 @@ priv fn App.handle(mut a: App, mut tray: Tray, input: ShellInput) needs { Displa
     match input {
         .Tray { action } => a.act(mut tray, action),
         .Pointer { kind, phase, at, shift } => match kind {
-            .Selector => a.selector_pointer(tray, phase, at, shift),
+            .Selector { pane } => a.selector_pointer(tray, pane.to_u64(), phase, at, shift),
             .Controls => a.controls_pointer(tray, phase, at),
             .Frame => {}
         },
         .Key { kind, key, mods, repeated } => {
-            if kind != OverlayKind.Selector { return }
+            if kind is .Frame || kind is .Controls { return }
             let .Some(s) = std.mem.take(mut a.selector) else { return }
             s.key(key, mods, repeated)
             a.selector = .Some(move s)
@@ -619,7 +624,8 @@ priv fn App.run_command(mut a: App, mut tray: Tray, command: AppCommand) needs {
         .CloseSelector => {
             a.request = SelectionRequest.Region
             a.selector = .None
-            tray.close_overlay(OverlayKind.Selector)
+            for i in 0u64..a.panes.len() { tray.close_overlay(OverlayKind.Selector { pane: i.to_u32() }) }
+            a.panes.clear()
         }
         .ShowReady { id, target } => {
             a.hold_escape(mut tray, id)
@@ -688,17 +694,22 @@ priv fn App.refresh_tray(mut a: App, tray: Tray) needs { ShellSys, HostSys } {
 
 // ---- Selector ----------------------------------------------------------------------------
 
-/// Opens the selector on the monitor under the pointer, or on the favorite's.
+/// Opens the selector on every display. The one under the pointer, or the favorite's, gets the keyboard.
 priv fn App.open_selector(mut a: App, tray: Tray, id: SessionId) needs { DisplaySys, OverlaySys, HostSys } {
     let opened: Result<Selector, str> = a.build_selector(id)
     match move opened {
         .Ok(selector) => {
-            let m = selector.monitor
-            let area = PxRect.new(m.origin.0, m.origin.1, m.size.0.to_i32(), m.size.1.to_i32())
+            let displays = selector.displays.clone()
             a.selector = .Some(selector)
+            a.pane_pointer = PointerShape.Arrow
             try {
-                tray.open_overlay(OverlayKind.Selector, area)?
-                tray.set_pointer(OverlayKind.Selector, PointerShape.Crosshair)
+                for i in 0u64..displays.len() {
+                    let m = displays[i].monitor
+                    let area = PxRect.new(m.origin.0, m.origin.1, m.size.0.to_i32(), m.size.1.to_i32())
+                    // Counted first: closing the selector then also closes what did open.
+                    a.panes.push(.None)
+                    tray.open_overlay(OverlayKind.Selector { pane: i.to_u32() }, area)?
+                }
             } catch {
                 TrayError { code } => {
                     a.refuse_selection(id, "Could not open the selector: ${win_error_text(code)}")
@@ -734,7 +745,12 @@ priv fn App.build_selector(a: App, id: SessionId) -> Result<Selector, str> needs
     let .Some(monitor) = monitor_geometry(hmonitor) else { return .Err(gone) }
     let max = (a.settings.max_width, a.settings.max_height)
     let full = favorite is .None && a.favorites.items.len() >= FAVORITES_LIMIT
-    let selector = Selector.new(id, hmonitor, monitor, max, full)
+    let found: Vec<Display> = []
+    for handle in monitors() {
+        if monitor_geometry(handle) is .Some(geometry) { found.push(Display { hmonitor: handle, monitor: geometry }) }
+    }
+    let (displays, home) = selector_displays(found, Display { hmonitor, monitor })
+    let selector = Selector.new(id, move displays, home, max, full)
     if favorite is .Some(f) {
         if f.monitor != monitor { return .Err("${FavoriteError.DisplayChanged}") }
         selector.load(f) catch { e => return .Err("$e") }
@@ -743,11 +759,20 @@ priv fn App.build_selector(a: App, id: SessionId) -> Result<Selector, str> needs
     .Ok(selector)
 }
 
-priv fn App.selector_pointer(mut a: App, tray: Tray, phase: PointerPhase, at: (i32, i32), shift: bool) needs { DisplaySys, OverlaySys, HostSys, std.sys.Fs } {
+/// `at` is a pixel of window `pane`; during a drag it may lie on another display.
+priv fn App.selector_pointer(mut a: App, tray: Tray, pane: u64, phase: PointerPhase, at: (i32, i32), shift: bool) needs { DisplaySys, OverlaySys, HostSys, std.sys.Fs } {
     let .Some(s) = std.mem.take(mut a.selector) else { return }
-    let window: Option<MonitorRect> = if s.wants_window(phase) { window_under(s.monitor, at) } else { .None }
-    s.pointer(phase, at, shift, window)
-    tray.set_pointer(OverlayKind.Selector, s.pointer_shape())
+    if pane < s.displays.len() {
+        let origin = s.displays[pane].monitor.origin
+        let p = (origin.0 + at.0, origin.1 + at.1)
+        let window: Option<MonitorRect> = if s.wants_window(phase) {
+            let m = s.displays[s.display_at(p) ?? s.home].monitor
+            window_under(m, m.to_local(p))
+        } else {
+            .None
+        }
+        s.pointer(phase, p, shift, window)
+    }
     a.selector = .Some(move s)
     a.after_selector(tray)
 }
@@ -764,17 +789,31 @@ priv fn App.after_selector(mut a: App, tray: Tray) needs { OverlaySys, HostSys, 
     }
 }
 
+/// Sends each display its drawing when it changed.
 priv fn App.draw_selector(mut a: App, tray: Tray) needs { OverlaySys, HostSys } {
     let .Some(s) = std.mem.take(mut a.selector) else { return }
-    let drawing = s.draw()
-    let id = s.id
+    let drawings = s.draw()
+    let (id, home, shape) = (s.id, s.home, s.pointer_shape())
     a.selector = .Some(move s)
-    tray.draw_overlay(OverlayKind.Selector, drawing) catch {
-        TrayError { code } => {
-            if id is .Some(session) {
-                a.refuse_selection(session, "Could not show the selector: ${win_error_text(code)}")
+    let count = drawings.len()
+    if a.pane_pointer != shape {
+        a.pane_pointer = shape
+        for i in 0u64..count { tray.set_pointer(OverlayKind.Selector { pane: i.to_u32() }, shape) }
+    }
+    for step in 0u64..count {
+        // The home display comes last: the first drawing of each window takes the keyboard.
+        let i = (home + 1u64 + step) % count
+        let current = match a.panes[i] { .Some(d) => d == drawings[i], .None => false }
+        if current { continue }
+        tray.draw_overlay(OverlayKind.Selector { pane: i.to_u32() }, drawings[i]) catch {
+            TrayError { code } => {
+                if id is .Some(session) {
+                    a.refuse_selection(session, "Could not show the selector: ${win_error_text(code)}")
+                }
+                return
             }
         }
+        a.panes[i] = .Some(drawings[i].clone())
     }
 }
 

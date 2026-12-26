@@ -75,12 +75,12 @@ all of them as `Native`.
 
 | Port | What it does | macOS |
 | --- | --- | --- |
-| `DisplaySys` | Displays, the pointer and the window under it | Yes |
+| `DisplaySys` | The list of displays, their geometry, the pointer and the window under it | Yes |
 | `CaptureSys` | Frames of one display's crop | Yes |
 | `FileSys` | Rename without replacing, open, reveal, recycle, copy and drag | Yes |
 | `HostSys` | Local time, environment, log, error texts, single instance, launching a program | Yes, including verified app replacement and relaunch |
 | `InputSys` | Presses and wheel turns, for the demo effects | Yes |
-| `OverlaySys` | The selector and the recording controls | Yes |
+| `OverlaySys` | The selector, one window for each display, and the recording controls | Yes |
 | `ShellSys` | Tray icon, menu, notices and global shortcuts | Yes, in the menu bar |
 | `WindowSys` | Theme, icon, fonts, focus, folder dialog and key recorder for ordinary windows | Yes |
 | `HttpSys` | HTTPS for the update check | Yes, via URLSession |
@@ -123,11 +123,16 @@ or `FinishFailed` during finalization, enters `Error` and produces a `ShowError`
 The user can dismiss a result or error, or start a new session directly from either state.
 
 1. A registered shortcut or the tray's Record action dispatches `Event.Hotkey`.
-2. `Session` allocates a `SessionId` and asks the backend to open the selector. The backend reads
-   the cursor position, resolves its `HMONITOR`, and places a full-monitor selector window there.
-3. The selector converts a drag from logical UI points to physical pixels local to that monitor.
-   It normalizes all drag directions, clamps to the monitor, rejects areas smaller than 8 px on
-   either side, and applies `max_width` and `max_height`. Esc or the shortcut cancels selection.
+2. `Session` allocates a `SessionId` and asks the backend to open the selector. The backend lists
+   the displays and places one selector window on each, up to eight. The display under the pointer,
+   or the favorite's, is always among them and gets the keyboard. Keys and pointer events from any
+   of the windows reach the one `Selector`.
+3. The selector converts a drag from global desktop pixels to physical pixels local to the monitor
+   where it began. It normalizes all drag directions, clamps to that monitor, rejects areas smaller
+   than 8 px on either side, and applies `max_width` and `max_height`. While editing, a drag inside
+   the area or Tab can take it to another display. The area always lies on one display and keeps its
+   size in pixels and its masks. A display without room for it is refused, never made to fit.
+   Esc or the shortcut cancels selection.
 4. The selector returns the target, crop-local masks, favorite state and optional replay
    interval together. The shell accepts this result only for the active selecting ID. Repeating
    a region retains its masks. A new session ID prevents implicit replay activation.
@@ -168,6 +173,13 @@ Three spaces stay explicit throughout selection and capture.
 DPI scale applies to local offsets and dimensions. The global monitor origin is added without
 scaling. The native `HMONITOR` is carried with the target and passed to capture. Enumeration
 order and monitor names are not used as identity. Selections stay within one monitor.
+
+A selector window reports the pointer in pixels of its own display, also while a drag is over
+another one. `App` adds the origin of that display and gives the selector a global desktop pixel. The
+selector finds the display under it and keeps the area in pixels local to its display. The distance
+between the pointer and the corner of an area being moved stays in physical pixels, whatever the
+scales. On macOS, where points do not carry over between displays of different scales,
+`native/grif_mac.m` computes a pixel outside the window from the pointer's global place.
 
 ## Capture and encoding pipeline
 
@@ -231,7 +243,8 @@ response from updating the next result.
 ## UI and capture exclusion
 
 The selector and the recording controls are native layered windows drawn from a list of shapes. The
-selector is topmost and focused, so it receives Esc. The controls never take the focus. Their window requests
+selector has one window for each display. They are topmost and take the focus, so Esc works after a click on
+any of them. Only the display with the area shows the toolbar, and a window is redrawn only when its drawing changed. The controls never take the focus. Their window requests
 `WDA_EXCLUDEFROMCAPTURE` and places the timer and Stop button above or below the crop when space permits. The
 exclusion result is reported as a capability and the final GIF is the acceptance check. Windows
 display affinity is not a security boundary, and Windows 10 may draw its yellow capture border if

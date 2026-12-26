@@ -1,8 +1,9 @@
-//! Region selector: a full-monitor overlay. Release a drag, or click a window, to record; press E
-//! to edit the area first.
+//! Region selector: an overlay on every display. Release a drag, or click a window, to record;
+//! press E to edit the area first. The area is always on one display.
 //!
-//! All coordinates are physical pixels of the monitor. The caller supplies the window under the
-//! pointer, so nothing here inspects the desktop.
+//! The pointer comes in global desktop pixels; areas and windows are physical pixels of their
+//! display. The caller supplies the displays and the window under the pointer, so nothing here
+//! inspects the desktop.
 namespace grif
 
 @derive(Copy, Eq, std.Show)
@@ -49,11 +50,23 @@ pub enum PointerPhase {
     Cancel
 }
 
+/// A drag from one desktop pixel to another.
+@derive(Copy, Eq, std.Show)
+priv struct Drag {
+    from: (i32, i32)
+    to: (i32, i32)
+    /// Where a new area is anchored, or where the area being moved is by now.
+    display: u64
+}
+
+const NO_FIT: str = "This area does not fit on that display."
+
 pub struct Selector {
     /// `None` once the selection ended; every input is then ignored.
     pub id: Option<SessionId>
-    pub hmonitor: i64
-    pub monitor: MonitorGeometry
+    pub displays: Vec<Display>
+    /// The display with the area; while there is none, the one under the pointer.
+    pub home: u64
     max: (u32, u32)
     pub message: Option<str>
     pub replay_secs: Option<u32>
@@ -63,22 +76,44 @@ pub struct Selector {
     masks: Vec<MonitorRect>
     favorite: bool
     toolbar_top: bool
-    drag: Option<((i32, i32), (i32, i32))>
-    /// The window a click would select.
-    under: Option<MonitorRect>
+    drag: Option<Drag>
+    /// The last known pointer.
+    at: Option<(i32, i32)>
+    /// The window a click would select, and its display.
+    under: Option<(u64, MonitorRect)>
     locked: bool
+    /// The buttons shown, in desktop pixels.
     buttons: Vec<(PxRect, SelectorButton)>
     pressed: Option<SelectorButton>
     hover: Option<SelectorButton>
     outcome: Option<SelectorOutcome>
 }
 
-/// Starts a selection on a monitor, with areas of at most `max`.
-pub fn Selector.new(id: SessionId, hmonitor: i64, monitor: MonitorGeometry, max: (u32, u32), favorites_full: bool) -> Selector {
+/// The displays to cover, from left to right, and where `chosen` is among them. With more than the
+/// selector can cover, `chosen` is always one of them.
+pub fn selector_displays(found: [Display], chosen: Display) -> (Vec<Display>, u64) {
+    let displays: Vec<Display> = [chosen]
+    for d in found {
+        if displays.len() < SELECTOR_PANES && d.hmonitor != chosen.hmonitor { displays.push(d) }
+    }
+    displays.sort_by { a, b =>
+        let ((ax, ay), (bx, by)) = (a.monitor.origin, b.monitor.origin)
+        if ax < bx || (ax == bx && ay < by) { Ordering.Less } else if ax == bx && ay == by { Ordering.Equal } else { Ordering.Greater }
+    }
+    let home = 0u64
+    for i in 0u64..displays.len() {
+        if displays[i].hmonitor == chosen.hmonitor { home = i }
+    }
+    (displays, home)
+}
+
+/// Starts a selection over the displays, with areas of at most `max`. `home` is the display under
+/// the pointer, or the one of the favorite to load.
+pub fn Selector.new(id: SessionId, move displays: Vec<Display>, home: u64, max: (u32, u32), favorites_full: bool) -> Selector {
     Selector {
         id: .Some(id),
-        hmonitor,
-        monitor,
+        displays,
+        home,
         max,
         message: .None,
         replay_secs: .None,
@@ -89,6 +124,7 @@ pub fn Selector.new(id: SessionId, hmonitor: i64, monitor: MonitorGeometry, max:
         favorite: false,
         toolbar_top: false,
         drag: .None,
+        at: .None,
         under: .None,
         locked: false,
         buttons: [],
@@ -98,18 +134,34 @@ pub fn Selector.new(id: SessionId, hmonitor: i64, monitor: MonitorGeometry, max:
     }
 }
 
-priv fn Selector.check(s: Selector, rect: MonitorRect, masks: [MonitorRect]) -> () fails { FavoriteError } {
-    if !rect.fits(s.monitor.size) { fail FavoriteError.DisplayChanged }
-    let copied: Vec<MonitorRect> = []
-    for mask in masks { copied.push(mask) }
-    let f = Favorite { monitor: s.monitor, rect, masks: copied }
-    f.validate(s.monitor, s.max)?
+priv fn Selector.monitor(s: Selector) -> MonitorGeometry { s.displays[s.home].monitor }
+
+/// The display with a desktop pixel; `None` in a gap between displays.
+pub fn Selector.display_at(s: Selector, p: (i32, i32)) -> Option<u64> {
+    for i in 0u64..s.displays.len() {
+        if s.displays[i].monitor.contains(p) { return .Some(i) }
+    }
+    .None
 }
 
-/// Opens a saved area for editing. Nothing is recorded until the user confirms, and an invalid
+/// Whether the display is large enough for the size of `rect`.
+priv fn Selector.has_room(s: Selector, display: u64, rect: MonitorRect) -> bool {
+    let size = s.displays[display].monitor.size
+    rect.w <= size.0 && rect.h <= size.1
+}
+
+priv fn Selector.check(s: Selector, monitor: MonitorGeometry, rect: MonitorRect, masks: [MonitorRect]) -> () fails { FavoriteError } {
+    if !rect.fits(monitor.size) { fail FavoriteError.DisplayChanged }
+    let copied: Vec<MonitorRect> = []
+    for mask in masks { copied.push(mask) }
+    let f = Favorite { monitor, rect, masks: copied }
+    f.validate(monitor, s.max)?
+}
+
+/// Opens a saved area for editing, on the home display. Nothing is recorded until the user confirms, and an invalid
 /// mask is never dropped.
 pub fn Selector.load(mut s: Selector, f: Favorite) -> () fails { FavoriteError } {
-    s.check(f.rect, f.masks)?
+    s.check(s.monitor(), f.rect, f.masks)?
     s.mode = SelectorMode.Edit
     s.rect = .Some(f.rect)
     s.masks = f.masks.clone()
@@ -135,7 +187,7 @@ pub fn Selector.confirm(mut s: Selector) {
     s.id = .None
     let choice = Confirmation {
         id,
-        target: Target { hmonitor: s.hmonitor, monitor: s.monitor, rect },
+        target: Target { hmonitor: s.displays[s.home].hmonitor, monitor: s.monitor(), rect },
         masks: s.masks.clone(),
         favorite: s.favorite,
         replay_secs: s.replay_secs,
@@ -143,13 +195,14 @@ pub fn Selector.confirm(mut s: Selector) {
     s.outcome = .Some(SelectorOutcome.Confirmed { choice })
 }
 
-/// Takes a valid area; outside editing that ends the selection.
-priv fn Selector.select(mut s: Selector, rect: MonitorRect) {
-    let problem: Option<str> = if !rect.fits(s.monitor.size) && rect.w >= MIN_SIDE && rect.h >= MIN_SIDE {
+/// Takes a valid area on a display; outside editing that ends the selection.
+priv fn Selector.select(mut s: Selector, display: u64, rect: MonitorRect) {
+    let monitor = s.displays[display].monitor
+    let problem: Option<str> = if !rect.fits(monitor.size) && rect.w >= MIN_SIDE && rect.h >= MIN_SIDE {
         .Some("This area does not fit on this display.")
     } else {
         try {
-            s.check(rect, s.masks)?
+            s.check(monitor, rect, s.masks)?
             .None
         } catch {
             // Below the minimum side an area may also not fit; say only that it is empty.
@@ -163,6 +216,7 @@ priv fn Selector.select(mut s: Selector, rect: MonitorRect) {
     }
     s.message = .None
     s.under = .None
+    s.home = display
     s.rect = .Some(rect)
     if s.mode == SelectorMode.Quick { s.confirm() }
 }
@@ -173,10 +227,10 @@ priv fn Selector.preset(mut s: Selector, w: u32, h: u32) {
         s.message = .Some("Undo masks before changing presets.")
         return
     }
-    let x = std.u32.saturating_sub(s.monitor.size.0, w) / 2u32
-    let y = std.u32.saturating_sub(s.monitor.size.1, h) / 2u32
+    let x = std.u32.saturating_sub(s.monitor().size.0, w) / 2u32
+    let y = std.u32.saturating_sub(s.monitor().size.1, h) / 2u32
     s.mode = SelectorMode.Edit
-    s.select(MonitorRect { x, y, w, h })
+    s.select(s.home, MonitorRect { x, y, w, h })
 }
 
 priv fn nudged(value: u32, by: i32) -> u32 {
@@ -186,11 +240,35 @@ priv fn nudged(value: u32, by: i32) -> u32 {
 /// Moves the area, or resizes it, by whole pixels.
 priv fn Selector.adjust(mut s: Selector, dx: i32, dy: i32, resize: bool) {
     let .Some(r) = s.rect else { return }
-    s.select(if resize {
+    s.select(s.home, if resize {
         MonitorRect { x: r.x, y: r.y, w: nudged(r.w, dx), h: nudged(r.h, dy) }
     } else {
         MonitorRect { x: nudged(r.x, dx), y: nudged(r.y, dy), w: r.w, h: r.h }
     })
+}
+
+/// `from` in the middle of a display `was` wide, at the same share of one `now` wide.
+priv fn same_share(from: u32, side: u32, was: u32, now: u32) -> u32 {
+    let (w, a, b) = (side.to_i64(), was.to_i64(), now.to_i64())
+    let middle = (from.to_i64() * 2i64 + w) * b
+    std.num.clamp<i64>((middle - w * a + a) / (2i64 * a), 0i64, b - w).to_u32()
+}
+
+/// Sends the area to the next display with room for it, or to the previous one.
+priv fn Selector.send(mut s: Selector, back: bool) {
+    let .Some(r) = s.rect else { return }
+    let count = s.displays.len()
+    if count < 2u64 { return }
+    let was = s.monitor().size
+    for step in 1u64..count {
+        let i = (s.home + (if back { count - step } else { step })) % count
+        if !s.has_room(i, r) { continue }
+        let now = s.displays[i].monitor.size
+        s.hover = .None
+        s.select(i, MonitorRect { x: same_share(r.x, r.w, was.0, now.0), y: same_share(r.y, r.h, was.1, now.1), w: r.w, h: r.h })
+        return
+    }
+    s.message = .Some(NO_FIT)
 }
 
 /// What a toolbar button or its key does.
@@ -226,31 +304,57 @@ priv fn clamped(value: i32, size: u32) -> u32 {
     std.num.clamp<i64>(value.to_i64(), 0i64, size.to_i64()).to_u32()
 }
 
-priv fn Selector.pixel(s: Selector, p: (i32, i32)) -> (u32, u32) {
-    (clamped(p.0, s.monitor.size.0), clamped(p.1, s.monitor.size.1))
+/// A desktop pixel as one of the display, clamped to it.
+priv fn Selector.pixel(s: Selector, display: u64, p: (i32, i32)) -> (u32, u32) {
+    let m = s.displays[display].monitor
+    let at = m.to_local(p)
+    (clamped(at.0, m.size.0), clamped(at.1, m.size.1))
 }
 
 priv fn slid(origin: u32, from: u32, to: u32, limit: u32) -> u32 {
     std.num.clamp<i64>(origin.to_i64() + to.to_i64() - from.to_i64(), 0i64, limit.to_i64()).to_u32()
 }
 
-/// The area a drag describes. With an area to edit, a drag inside moves it, or draws a mask; one
-/// outside starts over, unless that would silently reuse or discard a mask.
-priv fn Selector.dragged(s: Selector, from: (i32, i32), to: (i32, i32)) -> Option<MonitorRect> {
-    let a = s.pixel(from)
-    let b = s.pixel(to)
+/// Whether a drag from this desktop pixel moves the area.
+priv fn Selector.moves(s: Selector, p: (i32, i32)) -> bool {
+    let .Some(r) = s.rect else { return false }
+    s.mode != SelectorMode.Mask && r.px().contains(s.monitor().to_local(p))
+}
+
+/// The area `r` held by the pixel where the drag began, kept inside the drag's display.
+priv fn Selector.carried(s: Selector, r: MonitorRect, d: Drag) -> MonitorRect {
+    let grabbed = s.monitor().to_local(d.from)
+    let m = s.displays[d.display].monitor
+    let at = m.to_local(d.to)
+    let x = std.num.clamp<i64>(at.0.to_i64() - grabbed.0.to_i64() + r.x.to_i64(), 0i64, (m.size.0 - r.w).to_i64())
+    let y = std.num.clamp<i64>(at.1.to_i64() - grabbed.1.to_i64() + r.y.to_i64(), 0i64, (m.size.1 - r.h).to_i64())
+    MonitorRect { x: x.to_u32(), y: y.to_u32(), w: r.w, h: r.h }
+}
+
+/// Follows the pointer. The area being moved changes display only where it has room.
+priv fn Selector.drag_to(mut s: Selector, p: (i32, i32)) {
+    let .Some(d) = s.drag else { return }
+    d.to = p
+    if s.moves(d.from) && s.rect is .Some(r) {
+        if s.display_at(p) is .Some(i) {
+            if s.has_room(i, r) { d.display = i }
+        }
+    }
+    s.drag = .Some(d)
+}
+
+/// The area a drag describes, and its display. With an area to edit, a drag inside moves it, or
+/// draws a mask; one outside starts over, unless that would silently reuse or discard a mask.
+priv fn Selector.dragged(s: Selector, d: Drag) -> Option<(u64, MonitorRect)> {
+    let a = s.pixel(d.display, d.from)
+    let b = s.pixel(d.display, d.to)
     if s.rect is .Some(r) {
-        let inside = a.0 >= r.x && a.0 < r.right() && a.1 >= r.y && a.1 < r.bottom()
         if s.mode == SelectorMode.Mask {
-            if !inside { return .None }
+            if !r.px().contains(s.monitor().to_local(d.from)) { return .None }
             let end = (slid(0u32, r.x, b.0, r.w), slid(0u32, r.y, b.1, r.h))
-            return .Some(MonitorRect.between((a.0 - r.x, a.1 - r.y), end))
+            return .Some((s.home, MonitorRect.between((a.0 - r.x, a.1 - r.y), end)))
         }
-        if inside {
-            let x = slid(r.x, a.0, b.0, s.monitor.size.0 - r.w)
-            let y = slid(r.y, a.1, b.1, s.monitor.size.1 - r.h)
-            return .Some(MonitorRect { x, y, w: r.w, h: r.h })
-        }
+        if s.moves(d.from) { return .Some((d.display, s.carried(r, d))) }
         if s.masks.len() > 0u64 { return .None }
     }
     let rect = MonitorRect.between(a, b)
@@ -262,7 +366,7 @@ priv fn Selector.dragged(s: Selector, from: (i32, i32), to: (i32, i32)) -> Optio
         if b.0 < a.0 { rect.x = a.0 - rect.w }
         if b.1 < a.1 { rect.y = a.1 - rect.h }
     }
-    .Some(rect)
+    .Some((d.display, rect))
 }
 
 priv fn Selector.button_at(s: Selector, p: (i32, i32)) -> Option<SelectorButton> {
@@ -277,28 +381,38 @@ pub fn Selector.wants_window(s: Selector, phase: PointerPhase) -> bool {
     s.id is .Some(_) && s.rect is .None && (s.drag is .None || phase == PointerPhase.Up)
 }
 
-/// Handles the pointer at a monitor pixel. `window` is the window there, when asked for.
+/// Handles the pointer at a desktop pixel. `window` is the window there, when asked for, in pixels
+/// of the display under the pointer.
 pub fn Selector.pointer(mut s: Selector, phase: PointerPhase, p: (i32, i32), shift: bool, window: Option<MonitorRect>) {
     if s.id is .None { return }
     s.locked = shift
+    // A lost pointer has no place.
+    let here = s.display_at(p) ?? s.home
+    if phase != PointerPhase.Cancel {
+        s.at = .Some(p)
+        if s.rect is .None && s.drag is .None && s.pressed is .None { s.home = here }
+    }
+    let shown: Option<(u64, MonitorRect)> = match window { .Some(rect) => .Some((here, rect)), .None => .None }
     match phase {
         .Move => {
             s.hover = if s.drag is .None { s.button_at(p) } else { .None }
-            if s.drag is .Some((from, _)) {
+            if s.drag is .Some(d) {
                 // Returning to the start after dragging must not record a whole window.
-                if !s.is_click(from, p) { s.under = .None }
-                s.drag = .Some((from, p))
+                if !s.is_click(d, p) { s.under = .None }
+                s.drag_to(p)
             } else if s.pressed is .None && s.rect is .None {
-                s.under = window
+                s.under = shown
             }
         }
         .Down => {
             s.pressed = s.button_at(p)
             if s.pressed is .Some(_) { return }
             s.message = .None
-            s.drag = .Some((p, p))
+            // Moving the area and masking it start on its own display.
+            let inside = match s.rect { .Some(r) => r.px().contains(s.monitor().to_local(p)), .None => false }
+            s.drag = .Some(Drag { from: p, to: p, display: if inside { s.home } else { here } })
             // The selector can open under a pointer that never moved.
-            if s.rect is .None { s.under = window }
+            if s.rect is .None { s.under = shown }
         }
         .Up => {
             if s.pressed is .Some(button) {
@@ -306,9 +420,10 @@ pub fn Selector.pointer(mut s: Selector, phase: PointerPhase, p: (i32, i32), shi
                 if s.button_at(p) == .Some(button) { s.press(button) }
                 return
             }
-            let .Some((from, _)) = s.drag else { return }
+            s.drag_to(p)
+            let .Some(d) = s.drag else { return }
             s.drag = .None
-            s.released(from, p, window)
+            s.released(d, shown)
         }
         .Cancel => {
             s.pressed = .None
@@ -317,25 +432,27 @@ pub fn Selector.pointer(mut s: Selector, phase: PointerPhase, p: (i32, i32), shi
     }
 }
 
-priv fn Selector.is_click(s: Selector, a: (i32, i32), b: (i32, i32)) -> bool {
-    let slack = points(2i32, s.monitor.scale).to_i64()
-    let dx = b.0.to_i64() - a.0.to_i64()
-    let dy = b.1.to_i64() - a.1.to_i64()
+/// Whether the pointer at `p` is still where the drag began.
+priv fn Selector.is_click(s: Selector, d: Drag, p: (i32, i32)) -> bool {
+    let slack = points(2i32, s.displays[d.display].monitor.scale).to_i64()
+    let dx = p.0.to_i64() - d.from.0.to_i64()
+    let dy = p.1.to_i64() - d.from.1.to_i64()
     dx <= slack && -dx <= slack && dy <= slack && -dy <= slack
 }
 
-priv fn Selector.released(mut s: Selector, from: (i32, i32), p: (i32, i32), window: Option<MonitorRect>) {
-    if s.is_click(from, p) && s.under is .Some(_) {
+priv fn Selector.released(mut s: Selector, d: Drag, window: Option<(u64, MonitorRect)>) {
+    if s.is_click(d, d.to) && s.under is .Some(_) {
         let shown = std.mem.take(mut s.under)
         if window != shown {
             s.message = .Some("The window moved. Select it again.")
             return
         }
-        if shown is .Some(rect) { s.select(rect) }
+        if shown is .Some((display, rect)) { s.select(display, rect) }
         return
     }
     s.under = .None
-    let .Some(rect) = s.dragged(from, p) else {
+    let moved = s.moves(d.from)
+    let .Some((display, rect)) = s.dragged(d) else {
         s.message = .Some("Start inside the selection.")
         return
     }
@@ -347,7 +464,11 @@ priv fn Selector.released(mut s: Selector, from: (i32, i32), p: (i32, i32), wind
             s.masks.push(rect)
         }
     } else if rect.w >= MIN_SIDE && rect.h >= MIN_SIDE {
-        s.select(rect)
+        s.select(display, rect)
+        // It stayed behind on the last display with room for it.
+        if moved && s.display_at(d.to) is .Some(i) {
+            if !s.has_room(i, rect) { s.message = .Some(NO_FIT) }
+        }
     }
 }
 
@@ -363,6 +484,8 @@ pub fn Selector.key(mut s: Selector, key: i32, mods: u32, repeated: bool) {
     if s.drag is .Some(_) { return }
     match key {
         0x0di32 => { if !repeated { s.confirm() } }
+        // Tab
+        0x09i32 => { if !repeated && chord == 0u32 { s.send(shift) } }
         0x25i32 => s.adjust(-1i32, 0i32, shift),
         0x27i32 => s.adjust(1i32, 0i32, shift),
         0x26i32 => s.adjust(0i32, -1i32, shift),
@@ -401,7 +524,10 @@ priv fn Selector.letter(mut s: Selector, key: i32, editing: bool) {
 
 /// The pointer to show at its last position.
 pub fn Selector.pointer_shape(s: Selector) -> PointerShape {
-    if s.hover is .Some(_) { PointerShape.Hand } else { PointerShape.Crosshair }
+    if s.hover is .Some(_) { return PointerShape.Hand }
+    let from: Option<(i32, i32)> = match s.drag { .Some(d) => .Some(d.from), .None => s.at }
+    let moving = match from { .Some(p) => s.moves(p), .None => false }
+    if moving { PointerShape.Move } else { PointerShape.Crosshair }
 }
 
 /// The toolbar: its lines from top to bottom.
@@ -430,6 +556,8 @@ priv fn Selector.toolbar(s: Selector) -> Vec<ToolbarLine> {
         lines.push(ToolbarLine.Buttons { items })
         if masking {
             "Drag inside to hide pixels · H moves controls · Esc cancels"
+        } else if s.displays.len() > 1u64 {
+            "Drag or arrows to move · Tab next display · Shift + arrows to resize · H moves controls · Esc cancels"
         } else {
             "Drag or arrows to move · Shift + arrows to resize · H moves controls · Esc cancels"
         }
@@ -450,9 +578,10 @@ priv fn Selector.toolbar(s: Selector) -> Vec<ToolbarLine> {
     lines
 }
 
-/// Draws the toolbar and remembers where its buttons are.
+/// Draws the toolbar on the home display and remembers where its buttons are.
 priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { OverlaySys } {
-    let scale = s.monitor.scale
+    let m = s.monitor()
+    let scale = m.scale
     let lines = s.toolbar()
     let widths: Vec<i32> = []
     let height = points(20i32, scale) + points(7i32, scale) * (lines.len().to_i32() - 1i32)
@@ -470,7 +599,7 @@ priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { OverlaySy
         widest = std.num.max<i32>(widest, w)
         height += h
     }
-    let (vw, vh) = (s.monitor.size.0.to_i32(), s.monitor.size.1.to_i32())
+    let (vw, vh) = (m.size.0.to_i32(), m.size.1.to_i32())
     let strip = points(110i32, scale)
     let top = if s.toolbar_top { 0i32 } else { std.num.max<i32>(vh - strip, 0i32) }
     let panel = PxRect.new((vw - widest) / 2i32 - points(10i32, scale), top + (strip - height) / 2i32, widest + points(20i32, scale), height)
@@ -494,7 +623,7 @@ priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { OverlaySy
                     d.fill(rect, points(6i32, scale), if active { SELECTOR_ACCENT } else { faded(WHITE, 12u32) })
                     if s.hover == .Some(button) { d.fill(rect, points(6i32, scale), faded(WHITE, 16u32)) }
                     d.text(rect, label, TextStyle.Title, scale, WHITE, true)
-                    s.buttons.push((rect, button))
+                    s.buttons.push((PxRect { x: m.origin.0 + rect.x, y: m.origin.1 + rect.y, w: rect.w, h: rect.h }, button))
                     x += w + points(6i32, scale)
                 }
                 y += points(35i32, scale)
@@ -503,50 +632,62 @@ priv fn Selector.draw_toolbar(mut s: Selector, mut d: Drawing) needs { OverlaySy
     }
 }
 
-/// The whole overlay as it is now.
-pub fn Selector.draw(mut s: Selector) -> Drawing needs { OverlaySys } {
-    let d = Drawing.new()
+/// Every display's overlay as it is now, in the order of `displays`.
+pub fn Selector.draw(mut s: Selector) -> Vec<Drawing> needs { OverlaySys } {
     s.buttons.clear()
-    let (vw, vh) = (s.monitor.size.0.to_i32(), s.monitor.size.1.to_i32())
-    let scale = s.monitor.scale
-    // Light, so live content stays visible while choosing.
-    d.fill(PxRect.new(0i32, 0i32, vw, vh), 0i32, faded(BLACK, 20u32))
-    let preview: Option<MonitorRect> = match s.drag {
-        .Some((a, b)) => s.dragged(a, b),
+    let preview: Option<(u64, MonitorRect)> = match s.drag {
+        .Some(d) => s.dragged(d),
         .None => .None,
     }
     let masking = s.mode == SelectorMode.Mask
-    let crop: Option<MonitorRect> = if masking || (s.rect is .Some(_) && preview is .None) {
-        s.rect
+    let settled: Option<(u64, MonitorRect)> = match s.rect { .Some(r) => .Some((s.home, r)), .None => .None }
+    let crop: Option<(u64, MonitorRect)> = if masking || (settled is .Some(_) && preview is .None) {
+        settled
     } else if s.under is .Some(_) {
         // Still a click: keep showing the window it selects.
         s.under
     } else {
         preview
     }
-    if crop is .Some(area) {
-        let r = area.px()
-        // Not fully transparent: Windows sends clicks on empty pixels to the app below.
-        d.shapes.push(Shape.Replace { rect: r, color: 0x0100_0000u32 })
-        for mask in s.masks { d.fill(mask_px(r, mask), 0i32, BLACK) }
-        if masking {
-            if preview is .Some(mask) { d.fill(mask_px(r, mask), 0i32, BLACK) }
+    let drawings: Vec<Drawing> = []
+    for i in 0u64..s.displays.len() {
+        let d = Drawing.new()
+        let size = s.displays[i].monitor.size
+        // Light, so live content stays visible while choosing.
+        d.fill(PxRect.new(0i32, 0i32, size.0.to_i32(), size.1.to_i32()), 0i32, faded(BLACK, 20u32))
+        if crop is .Some((on, area)) {
+            if on == i {
+                let mask: Option<MonitorRect> = match preview { .Some((_, r)) if masking => .Some(r), _ => .None }
+                s.draw_crop(mut d, s.displays[i].monitor, area, mask)
+            }
         }
-        d.shapes.push(Shape.Border { rect: r, width: points(2i32, scale), color: SELECTOR_ACCENT })
-        let dims = "${area.w} × ${area.h} px"
-        let w = text_width(dims, TextStyle.Label, scale) + points(12i32, scale)
-        let h = points(20i32, scale)
-        let y = if r.bottom() + points(30i32, scale) < vh {
-            r.bottom() + points(6i32, scale)
-        } else {
-            std.num.max<i32>(r.y - points(24i32, scale), 0i32)
-        }
-        let label = PxRect.new(std.num.min<i32>(r.x, std.num.max<i32>(vw - w, 0i32)), y, w, h)
-        d.fill(label, points(4i32, scale), faded(BLACK, 85u32))
-        d.text(label, dims, TextStyle.Label, scale, WHITE, true)
+        if i == s.home && s.drag is .None { s.draw_toolbar(mut d) }
+        drawings.push(move d)
     }
-    if s.drag is .None { s.draw_toolbar(mut d) }
-    d
+    drawings
+}
+
+/// Draws the area with its masks, the one being drawn included, and its size.
+priv fn Selector.draw_crop(s: Selector, mut d: Drawing, m: MonitorGeometry, area: MonitorRect, drawn: Option<MonitorRect>) needs { OverlaySys } {
+    let (vw, vh) = (m.size.0.to_i32(), m.size.1.to_i32())
+    let scale = m.scale
+    let r = area.px()
+    // Not fully transparent: Windows sends clicks on empty pixels to the app below.
+    d.shapes.push(Shape.Replace { rect: r, color: 0x0100_0000u32 })
+    for mask in s.masks { d.fill(mask_px(r, mask), 0i32, BLACK) }
+    if drawn is .Some(mask) { d.fill(mask_px(r, mask), 0i32, BLACK) }
+    d.shapes.push(Shape.Border { rect: r, width: points(2i32, scale), color: SELECTOR_ACCENT })
+    let dims = "${area.w} × ${area.h} px"
+    let w = text_width(dims, TextStyle.Label, scale) + points(12i32, scale)
+    let h = points(20i32, scale)
+    let y = if r.bottom() + points(30i32, scale) < vh {
+        r.bottom() + points(6i32, scale)
+    } else {
+        std.num.max<i32>(r.y - points(24i32, scale), 0i32)
+    }
+    let label = PxRect.new(std.num.min<i32>(r.x, std.num.max<i32>(vw - w, 0i32)), y, w, h)
+    d.fill(label, points(4i32, scale), faded(BLACK, 85u32))
+    d.text(label, dims, TextStyle.Label, scale, WHITE, true)
 }
 
 priv fn mask_px(crop: PxRect, mask: MonitorRect) -> PxRect {
@@ -556,10 +697,22 @@ priv fn mask_px(crop: PxRect, mask: MonitorRect) -> PxRect {
 priv fn test_selector(scale: f64) -> Selector {
     let size = ((800.0 * scale).to_u32(), (600.0 * scale).to_u32())
     let monitor = MonitorGeometry { origin: (-1600i32, 0i32), size, scale }
-    Selector.new(SessionId { value: 9u64 }, 77i64, monitor, (1920u32, 1200u32), false)
+    Selector.new(SessionId { value: 9u64 }, [Display { hmonitor: 77i64, monitor }], 0u64, (1920u32, 1200u32), false)
 }
 
+/// The pointer at a pixel of the first display.
+priv fn test_pointer(mut s: Selector, phase: PointerPhase, p: (i32, i32), shift: bool, window: Option<MonitorRect>) {
+    let origin = s.displays[0u64].monitor.origin
+    s.pointer(phase, (origin.0 + p.0, origin.1 + p.1), shift, window)
+}
+
+/// A drag between pixels of the first display.
 priv fn test_drag(mut s: Selector, a: (i32, i32), b: (i32, i32), shift: bool, window: Option<MonitorRect>) {
+    let o = s.displays[0u64].monitor.origin
+    desktop_drag(mut s, (o.0 + a.0, o.1 + a.1), (o.0 + b.0, o.1 + b.1), shift, window)
+}
+
+priv fn desktop_drag(mut s: Selector, a: (i32, i32), b: (i32, i32), shift: bool, window: Option<MonitorRect>) {
     s.pointer(PointerPhase.Down, a, shift, window)
     s.pointer(PointerPhase.Move, b, shift, window)
     s.pointer(PointerPhase.Up, b, shift, window)
@@ -570,7 +723,7 @@ priv fn test_click(mut s: Selector, button: SelectorButton) -> bool needs { Over
     for (rect, known) in s.buttons.clone() {
         if known == button {
             let p = (rect.x + rect.w / 2i32, rect.y + rect.h / 2i32)
-            test_drag(mut s, p, p, false, .None)
+            desktop_drag(mut s, p, p, false, .None)
             return true
         }
     }
@@ -606,8 +759,8 @@ test "esc and a lost pointer cancel" {
     s.key(0x1bi32, 0u32, false)
     assert s.take_outcome() == .Some(SelectorOutcome.Cancelled { id })
     let s = test_selector(1.0)
-    s.pointer(PointerPhase.Down, (10i32, 10i32), false, .None)
-    s.pointer(PointerPhase.Cancel, (0i32, 0i32), false, .None)
+    test_pointer(mut s, PointerPhase.Down, (10i32, 10i32), false, .None)
+    test_pointer(mut s, PointerPhase.Cancel, (0i32, 0i32), false, .None)
     assert s.take_outcome() == .Some(SelectorOutcome.Cancelled { id })
 }
 
@@ -626,13 +779,13 @@ test "a window click respects the limit and records only the highlighted window"
     assert (s.message ?? "").contains("800×600")
     let frame = area(20u32, 30u32, 500u32, 400u32)
     // Dragging away and back is not a click.
-    s.pointer(PointerPhase.Down, (60i32, 60i32), false, .Some(frame))
-    s.pointer(PointerPhase.Move, (300i32, 200i32), false, .None)
-    s.pointer(PointerPhase.Up, (60i32, 60i32), false, .Some(frame))
+    test_pointer(mut s, PointerPhase.Down, (60i32, 60i32), false, .Some(frame))
+    test_pointer(mut s, PointerPhase.Move, (300i32, 200i32), false, .None)
+    test_pointer(mut s, PointerPhase.Up, (60i32, 60i32), false, .Some(frame))
     assert s.take_outcome() is .None
     // The window moved between press and release.
-    s.pointer(PointerPhase.Down, (60i32, 60i32), false, .Some(frame))
-    s.pointer(PointerPhase.Up, (60i32, 60i32), false, .Some(area(21u32, 30u32, 500u32, 400u32)))
+    test_pointer(mut s, PointerPhase.Down, (60i32, 60i32), false, .Some(frame))
+    test_pointer(mut s, PointerPhase.Up, (60i32, 60i32), false, .Some(area(21u32, 30u32, 500u32, 400u32)))
     assert s.take_outcome() is .None
     assert (s.message ?? "").contains("moved")
     test_drag(mut s, (60i32, 60i32), (60i32, 60i32), false, .Some(frame))
@@ -717,10 +870,10 @@ test "a favorite opens for editing and refuses bad masks" {
     let rect = area(50u32, 50u32, 320u32, 180u32)
     let mask = area(290u32, 0u32, 30u32, 10u32)
     for bad in [area(std.u32.MAX, 0u32, 8u32, 8u32), area(300u32, 0u32, 21u32, 10u32), area(0u32, 0u32, 0u32, 1u32)] {
-        assert !loads(mut s, Favorite { monitor: s.monitor, rect, masks: [bad] })
+        assert !loads(mut s, Favorite { monitor: s.monitor(), rect, masks: [bad] })
     }
-    assert !loads(mut s, Favorite { monitor: s.monitor, rect: area(500u32, 0u32, 320u32, 180u32), masks: [mask] })
-    assert loads(mut s, Favorite { monitor: s.monitor, rect, masks: [mask] })
+    assert !loads(mut s, Favorite { monitor: s.monitor(), rect: area(500u32, 0u32, 320u32, 180u32), masks: [mask] })
+    assert loads(mut s, Favorite { monitor: s.monitor(), rect, masks: [mask] })
     assert s.take_outcome() is .None
     s.key(0x46i32, 0u32, false)
     s.key(0x27i32, 0u32, false)
@@ -740,13 +893,361 @@ priv fn loads(mut s: Selector, f: Favorite) -> bool {
 test "the drawing keeps the selection clickable and hides the toolbar while dragging" {
     provide { Native } {
         let s = test_selector(1.0)
-        assert s.draw().shows("Drag or click a window to record · E to edit first · Esc cancels")
-        s.pointer(PointerPhase.Down, (100i32, 100i32), false, .None)
-        s.pointer(PointerPhase.Move, (300i32, 200i32), false, .None)
-        let d = s.draw()
+        assert s.draw()[0u64].shows("Drag or click a window to record · E to edit first · Esc cancels")
+        test_pointer(mut s, PointerPhase.Down, (100i32, 100i32), false, .None)
+        test_pointer(mut s, PointerPhase.Move, (300i32, 200i32), false, .None)
+        let d = s.draw()[0u64].clone()
         assert d.shows("200 × 100 px")
         assert !d.shows("Drag or click a window to record · E to edit first · Esc cancels")
         let hole = Shape.Replace { rect: PxRect.new(100i32, 100i32, 200i32, 100i32), color: 0x0100_0000u32 }
         assert d.shapes.contains(hole)
+    }
+}
+
+
+/// A display to the left and above at 150%, the main one, a gap of 80 pixels and a small one at 200%.
+priv fn three_displays(home: u64) -> Selector {
+    let all: Vec<Display> = [
+        Display { hmonitor: 11i64, monitor: MonitorGeometry { origin: (-2560i32, -300i32), size: (2560u32, 1440u32), scale: 1.5 } },
+        Display { hmonitor: 22i64, monitor: MonitorGeometry { origin: (0i32, 0i32), size: (1920u32, 1080u32), scale: 1.0 } },
+        Display { hmonitor: 33i64, monitor: MonitorGeometry { origin: (2000i32, 200i32), size: (800u32, 600u32), scale: 2.0 } },
+    ]
+    Selector.new(SessionId { value: 9u64 }, move all, home, (1920u32, 1200u32), false)
+}
+
+/// Editing an area between two pixels of the main display, whose corner is the desktop's.
+priv fn edited(a: (i32, i32), b: (i32, i32)) -> Selector {
+    let s = three_displays(1u64)
+    s.key(0x45i32, 0u32, false)
+    desktop_drag(mut s, a, b, false, .None)
+    s
+}
+
+/// Where the area is, or where a drag has it.
+priv fn placed(s: Selector) -> Option<(u64, MonitorRect)> {
+    if s.drag is .Some(d) { return s.dragged(d) }
+    match s.rect { .Some(r) => .Some((s.home, r)), .None => .None }
+}
+
+priv fn small_display(x: i32, y: i32, hmonitor: i64) -> Display {
+    Display { hmonitor, monitor: MonitorGeometry { origin: (x, y), size: (800u32, 600u32), scale: 1.0 } }
+}
+
+test "the displays go from left to right and always include the chosen one" {
+    let (main, left, above) = (small_display(0i32, 0i32, 1i64), small_display(-800i32, 50i32, 2i64), small_display(0i32, -600i32, 3i64))
+    let (displays, home) = selector_displays([main, left, above], main)
+    let expected: Vec<Display> = [left, above, main]
+    assert displays == expected && home == 2u64
+    let many: Vec<Display> = []
+    for i in 0i32..12i32 { many.push(small_display(i * 800i32, 0i32, i.to_i64() + 1i64)) }
+    let (displays, home) = selector_displays(many, many[11u64])
+    assert displays.len() == SELECTOR_PANES && displays[home] == many[11u64]
+    // The system listed none.
+    let (displays, home) = selector_displays([], main)
+    assert displays.len() == 1u64 && home == 0u64
+}
+
+test "a drag carries the area with its masks to another display" {
+    let s = edited((100i32, 100i32), (500i32, 400i32))
+    s.key(0x4di32, 0u32, false)
+    desktop_drag(mut s, (110i32, 120i32), (150i32, 180i32), false, .None)
+    s.key(0x4di32, 0u32, false)
+    let masks: Vec<MonitorRect> = [area(10u32, 20u32, 40u32, 60u32)]
+    assert s.masks == masks
+    desktop_drag(mut s, (150i32, 150i32), (-1000i32, 0i32), false, .None)
+    assert s.message is .None
+    s.key(0x0di32, 0u32, false)
+    let .Some(choice) = confirmed(mut s) else { assert false; return }
+    assert choice.target.hmonitor == 11i64 && choice.target.monitor == s.displays[0u64].monitor
+    assert choice.target.rect == area(1510u32, 250u32, 400u32, 300u32) && choice.masks == masks
+}
+
+test "the area stops at the edge until the pointer crosses it" {
+    let s = edited((100i32, 100i32), (500i32, 400i32))
+    s.pointer(PointerPhase.Down, (150i32, 150i32), false, .None)
+    s.pointer(PointerPhase.Move, (0i32, 150i32), false, .None)
+    assert placed(s) == .Some((1u64, area(0u32, 100u32, 400u32, 300u32)))
+    s.pointer(PointerPhase.Move, (-1i32, 150i32), false, .None)
+    assert placed(s) == .Some((0u64, area(2160u32, 400u32, 400u32, 300u32)))
+    // Tab waits for the drag to end.
+    s.key(0x09i32, 0u32, false)
+    assert placed(s) == .Some((0u64, area(2160u32, 400u32, 400u32, 300u32)))
+    // Over the gap it stays on the display it had reached.
+    s.pointer(PointerPhase.Move, (1950i32, 150i32), false, .None)
+    assert placed(s) == .Some((0u64, area(2160u32, 400u32, 400u32, 300u32)))
+    s.pointer(PointerPhase.Up, (2300i32, 500i32), false, .None)
+    assert placed(s) == .Some((2u64, area(250u32, 250u32, 400u32, 300u32)))
+}
+
+test "a pointer between displays leaves the area where it was" {
+    let s = edited((100i32, 100i32), (500i32, 400i32))
+    desktop_drag(mut s, (150i32, 150i32), (1950i32, 500i32), false, .None)
+    assert placed(s) == .Some((1u64, area(1520u32, 450u32, 400u32, 300u32))) && s.message is .None
+}
+
+test "an area without room on a display stays and says so" {
+    let s = edited((100i32, 100i32), (1100i32, 800i32))
+    s.key(0x4di32, 0u32, false)
+    desktop_drag(mut s, (110i32, 120i32), (150i32, 180i32), false, .None)
+    s.key(0x4di32, 0u32, false)
+    let masks = s.masks.clone()
+    desktop_drag(mut s, (150i32, 150i32), (2100i32, 300i32), false, .None)
+    assert s.message == .Some(NO_FIT)
+    assert placed(s) == .Some((1u64, area(920u32, 250u32, 1000u32, 700u32))) && s.masks == masks
+    s.key(0x0di32, 0u32, false)
+    let .Some(choice) = confirmed(mut s) else { assert false; return }
+    assert choice.target.hmonitor == 22i64
+}
+
+test "tab sends the area around the displays with room for it" {
+    let s = edited((760i32, 390i32), (1160i32, 690i32))
+    let (left, main, small) = (area(1080u32, 570u32, 400u32, 300u32), area(760u32, 390u32, 400u32, 300u32), area(200u32, 150u32, 400u32, 300u32))
+    for (shift, home, rect) in [(0u32, 2u64, small), (0u32, 0u64, left), (0u32, 1u64, main), (MOD_SHIFT, 0u64, left), (MOD_SHIFT, 2u64, small)] {
+        s.key(0x09i32, shift, false)
+        assert placed(s) == .Some((home, rect)) && s.message is .None
+    }
+    // A held Tab goes on once, and Ctrl+Tab is something else.
+    s.key(0x09i32, 0u32, true)
+    s.key(0x09i32, MOD_CTRL, false)
+    assert placed(s) == .Some((2u64, small))
+
+    // Too large for the small display, in both directions.
+    let s = edited((0i32, 0i32), (1000i32, 700i32))
+    s.key(0x09i32, 0u32, false)
+    assert placed(s) == .Some((0u64, area(167u32, 117u32, 1000u32, 700u32)))
+    s.key(0x09i32, MOD_SHIFT, false)
+    assert s.home == 1u64
+
+    // Too large for every other display.
+    let s = three_displays(0u64)
+    s.key(0x45i32, 0u32, false)
+    desktop_drag(mut s, (-2500i32, -250i32), (-600i32, 940i32), false, .None)
+    let before = placed(s)
+    s.key(0x09i32, 0u32, false)
+    assert before is .Some(_) && placed(s) == before && s.message == .Some(NO_FIT)
+}
+
+test "tab does nothing without an area or another display" {
+    let s = three_displays(1u64)
+    s.key(0x45i32, 0u32, false)
+    s.key(0x09i32, 0u32, false)
+    assert s.home == 1u64 && s.rect is .None && s.message is .None
+    let s = test_selector(1.0)
+    s.key(0x31i32, 0u32, false)
+    let before = placed(s)
+    s.key(0x09i32, 0u32, false)
+    assert before is .Some(_) && placed(s) == before && s.message is .None
+}
+
+test "a new area belongs to the display where its drag began" {
+    let s = three_displays(1u64)
+    desktop_drag(mut s, (2100i32, 300i32), (5000i32, 5000i32), false, .None)
+    let .Some(choice) = confirmed(mut s) else { assert false; return }
+    assert choice.target.hmonitor == 33i64 && choice.target.rect == area(100u32, 100u32, 700u32, 500u32)
+    // Over the main display, the end is clamped to the small one.
+    let s = three_displays(1u64)
+    desktop_drag(mut s, (2100i32, 300i32), (900i32, 400i32), false, .None)
+    let .Some(choice) = confirmed(mut s) else { assert false; return }
+    assert choice.target.hmonitor == 33i64 && choice.target.rect == area(0u32, 100u32, 100u32, 100u32)
+    // The same with an area already on another display. A drag too small to be one keeps it.
+    let s = edited((100i32, 100i32), (500i32, 400i32))
+    desktop_drag(mut s, (-2000i32, 0i32), (-1998i32, 1i32), false, .None)
+    assert placed(s) == .Some((1u64, area(100u32, 100u32, 400u32, 300u32)))
+    desktop_drag(mut s, (-2000i32, 0i32), (-1800i32, 100i32), false, .None)
+    assert placed(s) == .Some((0u64, area(560u32, 300u32, 200u32, 100u32)))
+}
+
+test "a click selects a window on another display" {
+    let s = three_displays(1u64)
+    let window = area(10u32, 20u32, 900u32, 400u32)
+    desktop_drag(mut s, (-2000i32, 0i32), (-2000i32, 0i32), false, .Some(window))
+    let .Some(choice) = confirmed(mut s) else { assert false; return }
+    assert choice.target.hmonitor == 11i64 && choice.target.rect == window
+}
+
+test "a favorite moved to another display confirms there" {
+    let s = three_displays(1u64)
+    let masks: Vec<MonitorRect> = [area(0u32, 0u32, 30u32, 30u32)]
+    assert loads(mut s, Favorite { monitor: s.monitor(), rect: area(100u32, 100u32, 400u32, 300u32), masks: masks.clone() })
+    // The pointer elsewhere does not take the area along.
+    s.pointer(PointerPhase.Move, (-500i32, 0i32), false, .None)
+    assert s.home == 1u64
+    s.key(0x09i32, MOD_SHIFT, false)
+    s.key(0x0di32, 0u32, false)
+    let .Some(choice) = confirmed(mut s) else { assert false; return }
+    assert choice.favorite && choice.masks == masks
+    assert choice.target.hmonitor == 11i64 && choice.target.monitor == s.displays[0u64].monitor
+}
+
+test "the pointer shows where a drag moves the area" {
+    provide { Native } {
+        let s = edited((100i32, 100i32), (1000i32, 1060i32))
+        s.pointer(PointerPhase.Move, (50i32, 50i32), false, .None)
+        assert s.pointer_shape() == PointerShape.Crosshair
+        s.pointer(PointerPhase.Move, (150i32, 150i32), false, .None)
+        assert s.pointer_shape() == PointerShape.Move
+        s.key(0x4di32, 0u32, false)
+        assert s.pointer_shape() == PointerShape.Crosshair
+        s.key(0x4di32, 0u32, false)
+        // A button over the area comes first.
+        let _ = s.draw()
+        let r = s.buttons[0u64].0
+        assert r.x < 990i32 && r.y < 1050i32
+        s.pointer(PointerPhase.Move, (r.x + 5i32, r.y + 5i32), false, .None)
+        assert s.pointer_shape() == PointerShape.Hand
+        // The same pixel of another display is no button.
+        s.pointer(PointerPhase.Move, (r.x + 5i32 - 2560i32, r.y + 5i32 - 300i32), false, .None)
+        assert s.pointer_shape() == PointerShape.Crosshair
+    }
+}
+
+/// Which drawings have a hole.
+priv fn holes(drawings: [Drawing]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..drawings.len() {
+        for shape in drawings[i].shapes { if shape is .Replace { .. } { out.push(i) } }
+    }
+    out
+}
+
+/// Which drawings have this line.
+priv fn showing(drawings: [Drawing], text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..drawings.len() { if drawings[i].shows(text) { out.push(i) } }
+    out
+}
+
+test "each display draws its own part" {
+    provide { Native } {
+        let title = "Drag or click a window to record · E to edit first · Esc cancels"
+        let hint = "Drag or arrows to move · Tab next display · Shift + arrows to resize · H moves controls · Esc cancels"
+        let (none, left, main): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [0u64], [1u64])
+        let s = three_displays(1u64)
+        let d = s.draw()
+        assert d.len() == 3u64 && holes(d) == none && showing(d, title) == main
+        for i in 0u64..3u64 {
+            let size = s.displays[i].monitor.size
+            assert d[i].shapes[0u64] == Shape.Fill { rect: PxRect.new(0i32, 0i32, size.0.to_i32(), size.1.to_i32()), radius: 0i32, color: faded(BLACK, 20u32) }
+        }
+        // The toolbar follows the pointer, and the window under it is lit on its own display.
+        s.pointer(PointerPhase.Move, (-2000i32, 0i32), false, .Some(area(10u32, 20u32, 900u32, 400u32)))
+        let d = s.draw()
+        assert showing(d, title) == left && holes(d) == left && showing(d, "900 × 400 px") == left
+
+        let s = edited((100i32, 100i32), (500i32, 400i32))
+        let d = s.draw()
+        assert holes(d) == main && showing(d, "400 × 300 px") == main && showing(d, hint) == main
+        s.pointer(PointerPhase.Down, (150i32, 150i32), false, .None)
+        s.pointer(PointerPhase.Move, (-1000i32, 0i32), false, .None)
+        let d = s.draw()
+        assert holes(d) == left && showing(d, "400 × 300 px") == left && showing(d, hint) == none
+        assert d[0u64].shapes.contains(Shape.Replace { rect: PxRect.new(1510i32, 250i32, 400i32, 300i32), color: 0x0100_0000u32 })
+        s.pointer(PointerPhase.Up, (-1000i32, 0i32), false, .None)
+        assert showing(s.draw(), hint) == left
+
+        // One display says what it always said.
+        let s = test_selector(1.0)
+        s.key(0x31i32, 0u32, false)
+        let d = s.draw()
+        assert d.len() == 1u64 && d[0u64].shows("Drag or arrows to move · Shift + arrows to resize · H moves controls · Esc cancels")
+    }
+}
+
+/// Displays side by side, some with a gap between them, at random heights and scales.
+priv fn random_displays(mut t: std.Tape) -> Vec<Display> {
+    let all: Vec<Display> = []
+    let x = -(t.pick(5000u64).to_i32())
+    for i in 0u64..1u64 + t.pick(4u64) {
+        let size = (300u32 + t.pick(2000u64).to_u32(), 300u32 + t.pick(1200u64).to_u32())
+        let scale = [1.0f64, 1.25, 1.5, 2.0][t.pick(4u64)]
+        let origin = (x, t.pick(1000u64).to_i32() - 500i32)
+        all.push(Display { hmonitor: i.to_i64() + 1i64, monitor: MonitorGeometry { origin, size, scale } })
+        x += size.0.to_i32() + (if t.pick(2u64) == 0u64 { 0i32 } else { t.pick(200u64).to_i32() })
+    }
+    all
+}
+
+/// A pixel of some display, or now and then one around it.
+priv fn random_pixel(mut t: std.Tape, s: Selector) -> (i32, i32) {
+    let m = s.displays[t.pick(s.displays.len())].monitor
+    let around = if t.pick(4u64) == 0u64 { 150i32 } else { 0i32 }
+    let x = t.pick(m.size.0.to_u64() + 2u64 * around.to_u64()).to_i32() - around
+    let y = t.pick(m.size.1.to_u64() + 2u64 * around.to_u64()).to_i32() - around
+    (m.origin.0 + x, m.origin.1 + y)
+}
+
+/// What is wrong with the place of the area, or "".
+priv fn misplaced(s: Selector) -> str {
+    let .Some((display, rect)) = placed(s) else { return "" }
+    if !rect.fits(s.displays[display].monitor.size) { return "the area leaves its display" }
+    let area = s.displays[display].monitor.to_desktop(rect)
+    let corners = [(area.x, area.y), (area.x + area.w.to_i32() - 1i32, area.y + area.h.to_i32() - 1i32)]
+    for i in 0u64..s.displays.len() {
+        for p in corners { if s.displays[i].monitor.contains(p) != (i == display) { return "the area is not on its display alone" } }
+    }
+    if s.drag is .None && display != s.home { return "the area is not on the home display" }
+    ""
+}
+
+test "an area stays whole on one display wherever the pointer goes" {
+    verify.property(seed: 13, trials: 1500) { mut t =>
+        let displays = random_displays(mut t)
+        t.show("displays", displays)
+        let home = t.pick(displays.len())
+        let s = Selector.new(SessionId { value: 9u64 }, move displays, home, (4000u32, 4000u32), false)
+        let m = s.monitor()
+        let size = (40u32 + t.pick(m.size.0.to_u64() - 40u64).to_u32(), 40u32 + t.pick(m.size.1.to_u64() - 40u64).to_u32())
+        let rect = area(t.pick((m.size.0 - size.0).to_u64() + 1u64).to_u32(), t.pick((m.size.1 - size.1).to_u64() + 1u64).to_u32(), size.0, size.1)
+        let masks: Vec<MonitorRect> = if t.pick(2u64) == 0u64 { [] } else { [area(3u32, 5u32, 20u32, 30u32)] }
+        let wrong = if loads(mut s, Favorite { monitor: m, rect, masks: masks.clone() }) { "" } else { "the area does not load" }
+        // A drag that begins outside, without masks, may choose an area of another size.
+        let fresh = false
+        for _ in 0u64..25u64 {
+            if wrong.len() > 0u64 { break }
+            let before = placed(s)
+            let dragging = s.drag is .Some(_)
+            let p = random_pixel(mut t, s)
+            // Often inside the area, so that most drags move it.
+            if !dragging && t.pick(3u64) > 0u64 {
+                if s.rect is .Some(r) {
+                    let at = s.monitor().to_desktop(r)
+                    p = (at.x + t.pick(r.w.to_u64()).to_i32(), at.y + t.pick(r.h.to_u64()).to_i32())
+                }
+            }
+            let step = t.pick(6u64)
+            t.show("step", (step, p))
+            match step {
+                0u64 | 1u64 => {
+                    if !dragging {
+                        fresh = !s.moves(p) && masks.is_empty()
+                        s.pointer(PointerPhase.Down, p, false, .None)
+                    } else {
+                        s.pointer(PointerPhase.Move, p, false, .None)
+                    }
+                }
+                2u64 => s.pointer(PointerPhase.Move, p, false, .None),
+                3u64 => s.pointer(PointerPhase.Up, p, false, .None),
+                4u64 => s.key(0x09i32, 0u32, false),
+                _ => s.key(0x09i32, MOD_SHIFT, false),
+            }
+            if s.drag is .None || !fresh {
+                wrong = misplaced(s)
+                if s.masks != masks { wrong = "the masks changed" }
+            }
+            if !fresh && before is .Some((_, old)) {
+                if placed(s) is .Some((display, now)) {
+                    if (now.w, now.h) != (old.w, old.h) { wrong = "the size changed" }
+                    // With room there, the area is where the pointer is.
+                    if dragging && step < 4u64 && masks.is_empty() && s.display_at(p) is .Some(under) {
+                        if s.has_room(under, now) && display != under { wrong = "the area did not follow the pointer" }
+                    }
+                } else if masks.is_empty() {
+                    wrong = "the area is gone"
+                }
+            }
+            if s.drag is .None { fresh = false }
+        }
+        t.show("wrong", wrong)
+        wrong.len() == 0u64
     }
 }
