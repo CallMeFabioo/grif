@@ -540,7 +540,9 @@ The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) i
   Tests with simulated displays cover this. On macOS 26.7 with two 1920 × 1080 displays at scale 1, a
   development build was driven with real pointer and key events, and the window server reported one
   selector window on each display and the outline of the confirmed area where each drag or Tab should
-  leave it. Nothing was recorded in that run, and Windows has had no run on a second monitor (section 14.3).
+  leave it. The signed 0.12.0 build then moved an area from the first display to the second there and
+  recorded it: the GIF has the area's 640 × 360 pixels. Its content was not compared with the screen.
+  Windows has had no run on a second monitor (section 14.3).
 - **Upgrade evidence** covers two separate checks. Version 0.1.4 installed 0.1.5 from a local
   folder containing the downloaded public assets. The installed 0.1.5 then queried GitHub and
   reported that it was up to date. A direct upgrade from the public feed needs a newer release.
@@ -572,8 +574,8 @@ The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) i
   Windows 10 x64 version 2004 or later. Native evidence so far covers Windows 11 x64 with two
   1920 × 1080 displays at 100%. A primary-only diagnostic ran with both displays connected.
 - The selector on every display, and moving an area between displays by drag or Tab, on a real second
-  monitor on Windows. On macOS: a recording after such a move, displays of different sizes or scales, and
-  a display to the left of or above the main one.
+  monitor on Windows. On macOS: displays of different sizes or scales, and a display to the left of or
+  above the main one.
 - Broader real-world quality comparisons, including motion-heavy screens.
 
 See the [roadmap](PLAN.md) for possible improvements and [release procedure](docs/releasing.md)
