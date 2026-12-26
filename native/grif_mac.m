@@ -64,6 +64,16 @@ int64_t grif_monitor_at(int32_t x, int32_t y) {
     return 0;
 }
 
+// Fills the displays, as many as fit, and returns how many.
+int32_t grif_monitors(int64_t *out, size_t len) {
+    CGDirectDisplayID ids[32];
+    uint32_t n = 0;
+    if (CGGetActiveDisplayList(32, ids, &n) != kCGErrorSuccess) return 0;
+    if (n > len) n = (uint32_t)len;
+    for (uint32_t i = 0; i < n; i++) out[i] = ids[i];
+    return (int32_t)n;
+}
+
 // Fills `[left, top, width, height, dpi]`, where 96 dpi is a scale of 1; 0 when the display is gone.
 int32_t grif_monitor_geometry(int64_t monitor, int32_t *out, size_t len) {
     Geometry g;
@@ -413,7 +423,7 @@ enum { SHELL_MENU = 2, SHELL_HOTKEY = 3, SHELL_POINTER = 4, SHELL_KEY = 5, SHELL
 enum { POINTER_MOVE = 0, POINTER_DOWN = 1, POINTER_UP = 2 };
 enum { OVERLAY_FOCUS = 1, OVERLAY_CLICK_THROUGH = 2, OVERLAY_PRIVATE = 4 };
 enum { MENU_ACTION = 0, MENU_DISABLED = 1, MENU_SEPARATOR = 2 };
-enum { SHELL_ID_CAP = 64, SHELL_QUEUE = 64, SHELL_DATA = 5, OVERLAYS = 3, ICON_POINTS = 18 };
+enum { SHELL_ID_CAP = 64, SHELL_QUEUE = 64, SHELL_DATA = 5, OVERLAYS = 10, ICON_POINTS = 18 };
 // What `Tray.register` expects from every system, with Windows' numbers.
 enum { HOTKEY_NO_KEY = 1168, HOTKEY_TAKEN = 1409 };
 
@@ -981,6 +991,8 @@ static_assert(sizeof(Shape) == SHAPE_WORDS * sizeof(int64_t));
     // Pixels per point, and the overlay's place inside the window, whose frame has whole points.
     CGFloat scale;
     NSPoint inset;
+    // The overlay's corner in desktop pixels.
+    NSPoint corner;
     NSData *shapes, *text;
     NSCursor *cursor;
     bool pressed;
@@ -1075,7 +1087,7 @@ static bool same_shape(const Shape *a, const uint8_t *a_text, const Shape *b, co
 // The key as Windows numbers it, which is what `Selector.key` reads; 0 for one it has no use for.
 static int32_t virtual_key(NSEvent *event) {
     static const struct { uint16_t key; int32_t number; } NUMBERS[] = {
-        {kVK_Escape, 0x1b}, {kVK_Return, 0x0d}, {kVK_ANSI_KeypadEnter, 0x0d}, {kVK_LeftArrow, 0x25}, {kVK_UpArrow, 0x26},
+        {kVK_Escape, 0x1b}, {kVK_Tab, 0x09}, {kVK_Return, 0x0d}, {kVK_ANSI_KeypadEnter, 0x0d}, {kVK_LeftArrow, 0x25}, {kVK_UpArrow, 0x26},
         {kVK_RightArrow, 0x27}, {kVK_DownArrow, 0x28}, {kVK_ANSI_1, 0x31}, {kVK_ANSI_2, 0x32}, {kVK_ANSI_3, 0x33},
         {kVK_ANSI_Keypad1, 0x61}, {kVK_ANSI_Keypad2, 0x62}, {kVK_ANSI_Keypad3, 0x63}};
     for (size_t i = 0; i < sizeof NUMBERS / sizeof *NUMBERS; i++) if (NUMBERS[i].key == event.keyCode) return NUMBERS[i].number;
@@ -1144,6 +1156,13 @@ static int32_t held_keys(NSEventModifierFlags flags) {
 
 - (void)pointer:(NSEvent *)event phase:(int32_t)phase {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    CGEventRef raw = event.CGEvent;
+    int32_t at[2];
+    // A drag may have left for a display with another scale, where this view's points say nothing.
+    if (!NSPointInRect(p, self.bounds) && raw != NULL && desktop_place(CGEventGetLocation(raw), at)) {
+        [self press:NSMakePoint(at[0] - corner.x, at[1] - corner.y) phase:phase flags:event.modifierFlags];
+        return;
+    }
     [self press:NSMakePoint(floor(p.x * scale - inset.x), floor(p.y * scale - inset.y)) phase:phase flags:event.modifierFlags];
 }
 
@@ -1284,6 +1303,7 @@ static uint32_t open_overlay(GrifShell *s, uint32_t slot, CGRect box, uint32_t f
     view->slot = slot;
     view->scale = g.scale;
     view->inset = NSMakePoint(round((exact.origin.x - frame.origin.x) * g.scale), round((exact.origin.y - frame.origin.y) * g.scale));
+    view->corner = NSMakePoint(box.origin.x, box.origin.y);
     view->cursor = NSCursor.arrowCursor;
     panel.contentView = view;
     [panel setFrame:place display:NO];
@@ -1291,7 +1311,8 @@ static uint32_t open_overlay(GrifShell *s, uint32_t slot, CGRect box, uint32_t f
     return 0;
 }
 
-// Creates overlay `slot` (0 to 2) at physical desktop pixels; the first drawing shows it.
+// Creates overlay `slot` at physical desktop pixels; the first drawing shows it. The selector has 0 and
+// 3 to 9, one for each display; 1 and 2 are the recording outline and controls.
 // `flags`: 1 takes the keyboard focus, 2 lets every click through, 4 stays out of recordings.
 uint32_t grif_overlay_open(uint64_t handle, uint32_t slot, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t flags) {
     @autoreleasepool {
@@ -1341,7 +1362,7 @@ uint32_t grif_overlay_draw(uint64_t handle, uint32_t slot, const int64_t *words,
     }
 }
 
-// 0 arrow, 1 crosshair, 2 hand.
+// 0 arrow, 1 crosshair, 2 hand, 3 move.
 void grif_overlay_cursor(uint64_t handle, uint32_t slot, uint32_t cursor) {
     @autoreleasepool {
         GrifShell *s = shell_of(handle);
@@ -1349,7 +1370,8 @@ void grif_overlay_cursor(uint64_t handle, uint32_t slot, uint32_t cursor) {
         later_on_main(^{
             GrifPanel *panel = s->overlays[slot];
             if (panel == nil) return;
-            NSCursor *next = cursor == 1 ? NSCursor.crosshairCursor : cursor == 2 ? NSCursor.pointingHandCursor : NSCursor.arrowCursor;
+            NSCursor *next = cursor == 1 ? NSCursor.crosshairCursor : cursor == 2 ? NSCursor.pointingHandCursor
+                           : cursor == 3 ? NSCursor.openHandCursor : NSCursor.arrowCursor;
             ((GrifOverlay *)panel.contentView)->cursor = next;
             if (panel.visible && NSPointInRect(NSEvent.mouseLocation, panel.frame)) [next set];
         });

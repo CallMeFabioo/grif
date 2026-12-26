@@ -17,7 +17,7 @@ blood lint
 
 `blood test` covers the state machine, geometry, timing, queue limits, output files, GIF encoding and
 decoding, settings, update manifests, and windows without a screen. It uses synthetic frames and folders of
-its own. Three files try random cases and shrink a failure to its shortest form:
+its own. Four files try random cases and shrink a failure to its shortest form:
 
 - `src/controller_tests.blood` sends clicks, keys and late or failed background answers to the controller in
   any order, and checks that the windows and the live capture always match the session.
@@ -25,6 +25,8 @@ its own. Three files try random cases and shrink a failure to its shortest form:
   what the wait promises.
 - `src/pipeline_tests.blood` records random frames into real files, with small queues, long still stretches
   and names already in use, then decodes each GIF to check its time, order and files.
+- `src/selector.blood` drags an area and presses Tab over random layouts of displays, and checks that the area stays
+  whole on one display and keeps its size and masks. The displays are simulated.
 
 A failure prints a `bt1_...` replay token. Keep it when reporting the failure.
 
@@ -85,6 +87,7 @@ says why. After changing the layout of a window, update the positions at the top
 Check these by hand when a change touches them, and say in the pull request what you tried:
 
 - a second monitor, a negative monitor origin, and scales other than 100%;
+- selecting on each monitor, dragging an area between them, Tab, and Esc after a click on another monitor;
 - a resolution change while recording: the recording stops and is saved;
 - click and zoom effects from real clicks;
 - a real restart of Explorer (the tests send its message), Windows 10, Narrator and NVDA.

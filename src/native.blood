@@ -11,6 +11,7 @@ pub shareable extern service DisplaySys {
     fn enable_dpi_awareness() = "grif_enable_dpi_awareness"
     fn monitor_at(x: i32, y: i32) -> i64 = "grif_monitor_at"
     fn monitor_geometry(monitor: i64, mut out: [i32]) -> i32 = "grif_monitor_geometry"
+    fn monitors(mut out: [i64]) -> i32 = "grif_monitors"
     fn cursor(mut out: [i32]) -> i32 = "grif_cursor"
     fn window_at(x: i32, y: i32, mut out: [i32]) -> i32 = "grif_window_at"
     fn ticks() -> i64 = "grif_ticks"
@@ -167,6 +168,15 @@ pub fn monitor_geometry(monitor: i64) -> Option<MonitorGeometry> needs { Display
     })
 }
 
+/// Every monitor of the desktop, in the system's order.
+pub fn monitors() -> Vec<i64> needs { DisplaySys } {
+    let out = [0i64; 32]
+    let count = DisplaySys.monitors(mut out)
+    let found: Vec<i64> = []
+    for i in 0u64..count.to_u64() { found.push(out[i]) }
+    found
+}
+
 /// Cursor position in global physical pixels.
 pub fn cursor_pos() -> (i32, i32) needs { DisplaySys } {
     cursor_now() ?? (0i32, 0i32)
@@ -210,6 +220,7 @@ test "the primary monitor contains the origin" {
         assert geometry.origin == (0i32, 0i32)
         assert geometry.scale >= 1.0
         assert monitor_geometry(0i64) is .None
+        assert monitors().contains(monitor)
         assert local_stamp().year >= 2026u16
     }
 }

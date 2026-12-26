@@ -147,11 +147,14 @@ pub fn text_width(text: str, style: TextStyle, scale: f64) -> i32 needs { Overla
     OverlaySys.text_width(text, style.height(scale).to_u32(), style.weight())
 }
 
-/// The overlay windows. Each is also its native slot.
+/// Most displays the selector covers.
+pub const SELECTOR_PANES: u64 = 8u64
+
+/// The overlay windows. Each has a native slot.
 @derive(Copy, Eq, std.Show)
 pub enum OverlayKind {
-    /// Covers a monitor and takes the keyboard.
-    Selector
+    /// Covers one display and takes the keyboard. There is one for each display, from 0.
+    Selector { pane: u32 }
     /// Around the recorded area. Every click reaches the app below; never recorded.
     Frame
     /// The recording controls. Never takes the keyboard; never recorded.
@@ -159,19 +162,26 @@ pub enum OverlayKind {
 }
 
 pub fn OverlayKind.slot(k: OverlayKind) -> u32 {
-    match k { .Selector => 0u32, .Frame => 1u32, .Controls => 2u32 }
+    match k {
+        .Selector { pane } => if pane == 0u32 { 0u32 } else { pane + 2u32 },
+        .Frame => 1u32,
+        .Controls => 2u32,
+    }
 }
 
 priv fn OverlayKind.flags(k: OverlayKind) -> u32 {
-    match k { .Selector => 1u32, .Frame => 2u32 | 4u32, .Controls => 4u32 }
+    match k { .Selector { .. } => 1u32, .Frame => 2u32 | 4u32, .Controls => 4u32 }
 }
 
 pub fn overlay_kind(slot: i32) -> Option<OverlayKind> {
     match slot {
-        0i32 => .Some(OverlayKind.Selector),
+        0i32 => .Some(OverlayKind.Selector { pane: 0u32 }),
         1i32 => .Some(OverlayKind.Frame),
         2i32 => .Some(OverlayKind.Controls),
-        _ => .None,
+        _ => {
+            if slot < 3i32 || slot >= SELECTOR_PANES.to_i32() + 2i32 { return .None }
+            .Some(OverlayKind.Selector { pane: slot.to_u32() - 2u32 })
+        }
     }
 }
 
@@ -180,6 +190,8 @@ pub enum PointerShape {
     Arrow
     Crosshair
     Hand
+    /// Four arrows, or an open hand on macOS: a drag moves what is under the pointer.
+    Move
 }
 
 /// Creates the window at physical desktop pixels, replacing an open one of the same kind. The
@@ -201,7 +213,7 @@ pub fn Tray.close_overlay(t: Tray, kind: OverlayKind) needs { OverlaySys } {
 }
 
 pub fn Tray.set_pointer(t: Tray, kind: OverlayKind, shape: PointerShape) needs { OverlaySys } {
-    OverlaySys.cursor(t.handle, kind.slot(), match shape { .Arrow => 0u32, .Crosshair => 1u32, .Hand => 2u32 })
+    OverlaySys.cursor(t.handle, kind.slot(), match shape { .Arrow => 0u32, .Crosshair => 1u32, .Hand => 2u32, .Move => 3u32 })
 }
 
 /// The visible part, on monitor `m`, of the topmost window under a monitor pixel.
@@ -227,6 +239,20 @@ test "a window across monitors only offers its visible pixels" {
     assert clip_to_monitor(m, [-500i32, -220i32, 300i32, 550i32]) ==
         .Some(MonitorRect { x: 1420u32, y: 0u32, w: 500u32, h: 750u32 })
     assert clip_to_monitor(m, [0i32, -220i32, 300i32, 550i32]) is .None
+}
+
+test "every overlay has a slot of its own" {
+    let kinds: Vec<OverlayKind> = [OverlayKind.Frame, OverlayKind.Controls]
+    for pane in 0u64..SELECTOR_PANES { kinds.push(OverlayKind.Selector { pane: pane.to_u32() }) }
+    let slots: Vec<u32> = []
+    for kind in kinds {
+        let slot = kind.slot()
+        assert !slots.contains(slot) && slot < 10u32
+        assert overlay_kind(slot.to_i32()) == .Some(kind)
+        slots.push(slot)
+    }
+    assert OverlayKind.Selector { pane: 0u32 }.slot() == 0u32
+    assert overlay_kind(-1i32) is .None && overlay_kind(10i32) is .None
 }
 
 test "a drawing encodes eleven numbers per shape and shares one text block" {

@@ -7,6 +7,15 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The selector now covers every monitor. Start an area or click a window on any of them, without moving
+  the pointer there before pressing the shortcut.
+- While adjusting, drag the area to another monitor or press Tab to send it there. Shift + Tab goes back.
+  The area keeps its size in pixels and its masks. If it does not fit on that monitor, it stays where it is
+  and Grif tells you. Each recording is still one area on one monitor.
+- The pointer shows when a drag will move the area.
+
 ## [0.11.0] - 2026-12-26
 
 ### Added

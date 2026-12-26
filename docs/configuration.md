@@ -61,13 +61,15 @@ name updates it. Applying a profile leaves the folder, clipboard, shortcut and u
 
 ## Recording controls
 
-The default shortcut **Ctrl+Alt+G** opens the selector on the monitor under the pointer.
-Drag in any direction or click the highlighted part of a window. The selected rectangle stays
+The default shortcut **Ctrl+Alt+G** opens the selector on every monitor.
+Drag in any direction or click the highlighted part of a window, on any of them. The selected rectangle stays
 fixed on that display even if the window moves. Hold Shift while dragging for 16∶9, or press
 **1**, **2** or **3** for a centered 640 × 360, 800 × 600 or 1280 × 720 region.
 
 Press **E** before releasing the mouse to adjust the selection first. Drag inside it or move
-it with the arrows. Shift + arrows resize it. Each key moves one physical pixel. **M** toggles
+it with the arrows. Shift + arrows resize it. Each key moves one physical pixel. A drag can also
+take the selection to another monitor, and **Tab** sends it to the next one. It keeps its size in
+pixels, so it only goes where it fits. **M** toggles
 mask drawing. Drag inside to cover sensitive pixels, and press Ctrl+Z to undo the latest of up
 to 32 masks. **F** toggles a favorite. **H** moves the toolbar. Press Enter to confirm.
 

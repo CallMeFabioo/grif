@@ -28,6 +28,7 @@ const KEY_E: u64 = 0x45u64
 const KEY_F: u64 = 0x46u64
 const KEY_M: u64 = 0x4Du64
 const KEY_R: u64 = 0x52u64
+const KEY_TAB: u64 = 0x09u64
 
 @derive(Copy, Eq)
 pub enum Needs {
@@ -53,6 +54,7 @@ pub fn cases() -> Vec<Case> {
         Case { name: "records the area for as long as it ran", needs: .Backdrop },
         Case { name: "a clicked window is recorded whole", needs: .Backdrop },
         Case { name: "masked pixels are black", needs: .Backdrop },
+        Case { name: "a moved area is recorded where it was dropped", needs: .Backdrop },
         Case { name: "five recordings in a row do not pile up memory", needs: .Backdrop },
         Case { name: "a pause is left out", needs: .Backdrop },
         Case { name: "a manual selection waits without recording", needs: .Backdrop },
@@ -116,6 +118,22 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
             Sys.sleep(700u32)
             g.click_tray()
             g.check_colors(g.need_saved(1u64)?[0u64], .Some((At { x: 100, y: 70 }, At { x: 260, y: 170 })))?
+        }
+        "a moved area is recorded where it was dropped" => {
+            let selector = g.open_selector()?
+            press(selector, KEY_E)
+            drag(selector, At { x: 340, y: 300 }, At { x: 740, y: 540 })
+            // Onto the test area, whose colors are known.
+            drag(selector, At { x: 400, y: 360 }, At { x: 360, y: 320 })
+            press(selector, KEY_TAB)
+            press(selector, KEY_ENTER)
+            let _ = g.start_recording(g.need(.Bar)?)?
+            Sys.sleep(700u32)
+            g.click_tray()
+            let name = g.need_saved(1u64)?[0u64].clone()
+            let (width, height, _) = g.length(name)?
+            check(width == 400u32 && height == 240u32, "recorded $width × $height")?
+            g.check_colors(name, .None)?
         }
         "five recordings in a row do not pile up memory" => {
             let first = 0u64
