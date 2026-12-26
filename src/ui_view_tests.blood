@@ -350,7 +350,7 @@ fn tab(mut b: Bench, index: u64) { b.press("root/tabs/choice/segment$index") }
 test "every settings row fits in the window" {
     let b = settings_bench()
     let shown: Vec<(u64, str)> = [
-        (0u64, "root/recording/card/row-shortcut"), (0u64, "root/recording/card/row-countdown"),
+        (0u64, "root/recording/card/row-shortcut"), (0u64, "root/recording/card/row-start"),
         (1u64, "root/files/card/row-after-save/after-save"), (1u64, "root/files/card/row-output-folder/folder/change"),
         (1u64, "root/system/card/row-autostart/autostart"), (1u64, "root/system/card/row-updates"),
         (2u64, "root/effects/card/row-halo"), (2u64, "root/effects/card/row-zoom/zoom"),
@@ -365,7 +365,7 @@ test "every settings row fits in the window" {
 
 test "profiles restore capture and demo choices without changing the file policy" {
     let b = settings_bench()
-    b.press("root/recording/card/row-countdown/countdown/segment2")
+    b.press("root/recording/card/row-start/start/segment3")
     tab(mut b, 2u64)
     b.press("root/effects/card/row-chords/chords")
     b.press("root/effects/card/row-zoom/zoom")
@@ -373,7 +373,7 @@ test "profiles restore capture and demo choices without changing the file policy
     b.enter("root/profiles/card/profile-new/form/name", "", "Instruction")
     b.press("root/profiles/card/profile-new/form/save")
     tab(mut b, 0u64)
-    b.press("root/recording/card/row-countdown/countdown/segment0")
+    b.press("root/recording/card/row-start/start/segment0")
     tab(mut b, 1u64)
     b.press("root/files/card/row-after-save/after-save/segment2")
     tab(mut b, 2u64)
@@ -383,7 +383,7 @@ test "profiles restore capture and demo choices without changing the file policy
     b.press("root/profiles/card/profile-0/actions/apply")
     let (applied, _) = saves(b)
     let .Some(s) = applied else { assert false; return }
-    assert s.countdown_secs == 5u32 && s.after_save is .CopyOnly
+    assert s.recording_start is .AfterFive && s.after_save is .CopyOnly
     assert s.demo.zoom && s.demo.shortcuts && !s.demo.clicks
     b.press("root/profiles/card/profile-0/actions/remove")
     let (cleared, _) = saves(b)

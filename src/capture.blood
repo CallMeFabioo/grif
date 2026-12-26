@@ -99,7 +99,7 @@ pub fn RecordControl.progress(c: RecordControl) -> (u64, bool) needs { std.sys.C
     c.timing.with { mut t => (t.elapsed(now), t.interval == Interval.Paused) }
 }
 
-/// Whether Windows is capturing already.
+/// A GIF can be paused or saved once its first frame is pending. Replay signals when armed.
 pub fn RecordControl.has_started(c: RecordControl) -> bool {
     c.started.load(std.sync.Ordering.Acquire)
 }
@@ -120,17 +120,13 @@ priv fn RecordControl.is_discarded(c: RecordControl) -> bool {
 
 /// The clock starts when capture is actually active; frames composed before that (the initial
 /// frame) appear from zero.
-priv fn begin_recording(
-    timing: std.sync.Mutex<Timing>,
-    started: std.sync.Atomic<bool>,
-) needs { std.sys.Clock } {
+priv fn begin_recording(timing: std.sync.Mutex<Timing>) needs { std.sys.Clock } {
     let now = clock_ticks()
     timing.with { mut t =>
         if t.interval is .Initial { .. } {
             t.interval = Interval.Initial { start: now }
         }
     }
-    started.store(true, std.sync.Ordering.Release)
 }
 
 priv fn stop_timing(timing: std.sync.Mutex<Timing>) -> u64 needs { std.sys.Clock } {
@@ -395,7 +391,7 @@ priv fn record_gif(
             fail CaptureError.Record { error: RecordError.Create }
         }
     }
-    begin_recording(timing, started)
+    begin_recording(timing)
     let workers = cfg.workers(std.tasks.Tasks.width())
     let queue: std.sync.Channel<Timed<RgbaFrame>> = std.sync.Channel.new<Timed<RgbaFrame>>(cfg.queued(workers))
     let (encoded, pumped) = scope {
@@ -403,7 +399,7 @@ priv fn record_gif(
             encode_queue(queue, fd, cfg.width, cfg.height, workers, written)?
         }
         let pumped: Result<(u64, u64), CaptureError> = try {
-            .Ok(pump_gif(mut live, target.rect, opts.masks, timing, mut painter, cfg, queue)?)
+            .Ok(pump_gif(mut live, target.rect, opts.masks, timing, started, mut painter, cfg, queue)?)
         } catch { e => .Err(e) }
         painter.close()
         queue.close()
@@ -447,6 +443,7 @@ priv fn pump_gif(
     rect: MonitorRect,
     masks: [MonitorRect],
     timing: std.sync.Mutex<Timing>,
+    started: std.sync.Atomic<bool>,
     mut painter: Painter,
     cfg: PipelineConfig,
     queue: std.sync.Channel<Timed<RgbaFrame>>,
@@ -461,6 +458,8 @@ priv fn pump_gif(
             .Frame { frame, at_us } => {
                 seen += 1u64
                 p.push(queue, move frame, at_us) catch { e => fail CaptureError.Record { error: e } }
+                // Pause followed by Stop must have a frame to save, even on a static screen.
+                if seen == 1u64 { started.store(true, std.sync.Ordering.Release) }
             }
         }
     }
@@ -483,7 +482,8 @@ priv fn record_replay(
     let window = r.window_us
     let painter = Painter.new(target, opts)
     let live = capture_open(target, opts)?
-    begin_recording(timing, started)
+    begin_recording(timing)
+    started.store(true, std.sync.Ordering.Release)
     let queue: std.sync.Channel<ReplaySegment> = std.sync.Channel.new<ReplaySegment>(r.capacity())
     let (collected, pumped) = scope {
         let worker: std.tasks.Task<ReplayHistory, RecordError> = fork {
@@ -553,7 +553,7 @@ test "a resolution change stops the recording like the stop button" {
         let buf: Vec<u8> = Vec.filled(4u64, 200u8)
         for paused in [false, true] {
             let control = RecordControl.new(5_000_000u64)
-            begin_recording(control.timing, control.started)
+            begin_recording(control.timing)
             std.sys.Clock.sleep(std.time.millis(1500i64))
             control.set_paused(paused)
             let stopped: Result<bool, CaptureError> = try {
@@ -588,7 +588,7 @@ test "an ended or broken capture still fails the recording" {
 test "a control freezes its time when stopped and remembers a discard" {
     provide { std.sys.Clock.Fixed } {
         let control = RecordControl.new(5_000_000u64)
-        begin_recording(control.timing, control.started)
+        begin_recording(control.timing)
         control.set_paused(true)
         let (elapsed, paused) = control.progress()
         assert elapsed == 0u64 && paused

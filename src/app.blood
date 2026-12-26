@@ -29,6 +29,7 @@ pub struct ActiveRecording {
 pub enum AppCommand {
     OpenSelector { id: SessionId }
     CloseSelector
+    ShowReady { id: SessionId, target: Target }
     ShowCountdown { id: SessionId, target: Target, seconds: u32 }
     StartCapture { id: SessionId, target: Target }
     ShowIndicator { id: SessionId, target: Target }
@@ -44,7 +45,6 @@ pub enum AppCommand {
 }
 
 pub struct AppBackend {
-    countdown: u32
     commands: std.VecDeque<AppCommand>
 }
 
@@ -55,7 +55,9 @@ impl Backend<ActiveRecording> for AppBackend {
         true
     }
     fn close_selector(mut b: Self) { b.commands.push_back(AppCommand.CloseSelector) }
-    fn countdown_secs(b: Self) -> u32 { b.countdown }
+    fn show_ready(mut b: Self, id: SessionId, target: Target) {
+        b.commands.push_back(AppCommand.ShowReady { id, target })
+    }
     fn show_countdown(mut b: Self, id: SessionId, target: Target, seconds: u32) {
         b.commands.push_back(AppCommand.ShowCountdown { id, target, seconds })
     }
@@ -94,6 +96,7 @@ pub enum SelectionRequest {
 priv struct IndicatorView {
     id: SessionId
     scale: f64
+    layout: IndicatorLayout
     state: IndicatorState
     hover: Option<IndicatorButton>
     pressed: Option<IndicatorButton>
@@ -121,6 +124,8 @@ pub struct App {
     /// When the countdown of this session ends, in clock ticks.
     countdown: Option<(SessionId, i64)>
     indicator: Option<IndicatorView>
+    /// Let the compositor remove the selector or result while the user waits for Play.
+    capture_after: i64
     /// A capture to start once the current turn is over.
     start: Option<(SessionId, Target)>
     order: RecordingOrder
@@ -156,9 +161,8 @@ priv fn App.new(
 ) -> App needs { std.sys.Fs, HostSys } {
     let settings = Settings.load(config).settings
     let commands = std.VecDeque.new<AppCommand>()
-    let countdown = settings.countdown_secs
     App {
-        flow: Controller.new(AppBackend { countdown, commands }),
+        flow: Controller.new(AppBackend { commands }),
         config: config.clone(),
         settings,
         favorites: Favorites.load(config),
@@ -168,6 +172,7 @@ priv fn App.new(
         last: .None,
         countdown: .None,
         indicator: .None,
+        capture_after: 0i64,
         start: .None,
         order: RecordingOrder.Continue,
         paused: false,
@@ -387,7 +392,6 @@ priv fn App.answer(mut a: App, mut tray: Tray, move letter: AppMail) needs { She
         .SaveSettings { settings } => {
             settings.save(a.config) catch { e => a.fail_with("Could not save the settings: $e") }
             a.settings = move settings
-            a.flow.backend.countdown = a.settings.countdown_secs
         }
         .TryShortcut { text } => {
             let failure = a.try_shortcut(mut tray, text)
@@ -496,7 +500,7 @@ priv fn App.act(mut a: App, mut tray: Tray, action: TrayAction) needs { ShellSys
         .RecordAgain => {
             if a.last is .Some(choice) {
                 a.reload_settings(mut tray)
-                a.flow.dispatch(Event.RecordAgain { target: choice.target })
+                a.flow.dispatch(Event.RecordAgain { target: choice.target, start: a.settings.recording_start })
             }
         }
         .ClearFavorites => {
@@ -536,7 +540,6 @@ priv fn App.reload_settings(mut a: App, mut tray: Tray) needs { ShellSys, HostSy
     }
     let shortcut = a.settings.shortcut.clone()
     a.settings = loaded.settings.clone()
-    a.flow.backend.countdown = a.settings.countdown_secs
     if a.settings.shortcut != shortcut { a.use_shortcut(mut tray) }
     a.tell(.SettingsChanged { settings: loaded.settings })
 }
@@ -566,7 +569,7 @@ priv fn App.settle(mut a: App, mut tray: Tray) needs { DisplaySys, CaptureSys, O
 /// Has what is slow to open ready before it is needed, and only then: Grif stays small while idle.
 priv fn App.get_ready(mut a: App) needs { CaptureSys } {
     let (capture, window) = match a.phase() {
-        .Selecting { .. } | .Countdown { .. } | .Starting { .. } => (true, false),
+        .Selecting { .. } | .Ready { .. } | .Countdown { .. } | .Starting { .. } => (true, false),
         .Recording { .. } | .Paused { .. } | .Finishing { .. } => (false, true),
         .Idle | .Done { .. } | .Error { .. } => (false, false),
     }
@@ -581,12 +584,19 @@ priv fn App.get_ready(mut a: App) needs { CaptureSys } {
 }
 
 priv fn App.run_command(mut a: App, mut tray: Tray, command: AppCommand) needs { DisplaySys, OverlaySys, ShellSys, HostSys, std.sys.Clock } {
+    if command is .CloseSelector || command is .HideResult {
+        a.capture_after = clock_ticks() + HIDE_GRACE_MS.to_i64() * (TICKS_PER_SECOND / 1000i64)
+    }
     match command {
         .OpenSelector { id } => a.open_selector(tray, id),
         .CloseSelector => {
             a.request = SelectionRequest.Region
             a.selector = .None
             tray.close_overlay(OverlayKind.Selector)
+        }
+        .ShowReady { id, target } => {
+            a.hold_escape(mut tray, id)
+            a.open_indicator(tray, id, target, IndicatorState.Ready)
         }
         .ShowCountdown { id, target, seconds } => {
             a.hold_escape(mut tray, id)
@@ -765,7 +775,11 @@ priv fn App.confirm(mut a: App, choice: Confirmation) needs { std.sys.Fs } {
         }
     }
     a.last = .Some(choice.clone())
-    a.flow.dispatch(Event.SelectionConfirmed { id, target })
+    let start = match a.settings.recording_start {
+        .Manual if choice.replay_secs.is_some() => RecordingStart.Immediately,
+        mode => mode,
+    }
+    a.flow.dispatch(Event.SelectionConfirmed { id, target, start })
 }
 
 // ---- Indicator ---------------------------------------------------------------------------
@@ -776,13 +790,13 @@ priv fn App.open_indicator(mut a: App, tray: Tray, id: SessionId, target: Target
     let origin = target.monitor.origin
     try {
         tray.open_overlay(OverlayKind.Frame, on_desktop(origin, layout.frame))?
-        tray.draw_overlay(OverlayKind.Frame, frame_drawing(layout, scale))?
+        tray.draw_overlay(OverlayKind.Frame, frame_drawing(layout, scale, state))?
         tray.open_overlay(OverlayKind.Controls, on_desktop(origin, layout.bar))?
     } catch {
         // The menu, the shortcut and Esc still control the recording.
         TrayError { code } => HostSys.log("could not show the recording controls: ${win_error_text(code)}")
     }
-    a.indicator = .Some(IndicatorView { id, scale, state, hover: .None, pressed: .None, drawn: .None })
+    a.indicator = .Some(IndicatorView { id, scale, layout, state, hover: .None, pressed: .None, drawn: .None })
     a.draw_indicator(tray)
 }
 
@@ -790,8 +804,13 @@ priv fn on_desktop(origin: (i32, i32), r: PxRect) -> PxRect {
     PxRect { x: origin.0 + r.x, y: origin.1 + r.y, w: r.w, h: r.h }
 }
 
-priv fn App.show_state(mut a: App, tray: Tray, state: IndicatorState) needs { OverlaySys } {
+priv fn App.show_state(mut a: App, tray: Tray, state: IndicatorState) needs { OverlaySys, HostSys } {
     let .Some(view) = std.mem.take(mut a.indicator) else { return }
+    if state.color() != view.state.color() {
+        tray.draw_overlay(OverlayKind.Frame, frame_drawing(view.layout, view.scale, state)) catch {
+            TrayError { code } => HostSys.log("could not update the recording outline: ${win_error_text(code)}")
+        }
+    }
     view.state = state
     a.indicator = .Some(move view)
     a.draw_indicator(tray)
@@ -888,7 +907,7 @@ priv fn App.record(mut a: App, mut tray: Tray, inbox: std.sync.Channel<AppMail>,
     }
     a.order = RecordingOrder.Continue
     a.paused = false
-    let grace = clock_ticks() + HIDE_GRACE_MS.to_i64() * (TICKS_PER_SECOND / 1000i64)
+    let grace = a.capture_after
     while clock_ticks() < grace { a.turn(mut tray, inbox, 10u32) }
     if a.quit || !a.is_starting(id) { return }
     a.unique += 1u64

@@ -24,8 +24,9 @@ system tray, saves the GIF on your computer and opens a preview so you can share
 
 1. Download `Grif-<version>-windows-x64-setup.exe` from the [latest release](https://github.com/CallMeFabioo/grif/releases/latest). Run it to install Grif for your Windows account. No administrator rights are required.
 2. Open Grif. **Settings** appears the first time. Close it and move your pointer to the monitor you want to record.
-3. Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>G</kbd> and drag around the area. Recording starts when you release the mouse.
-4. Demonstrate the steps. Click **Stop** or press the shortcut again to save.
+3. Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>G</kbd> and drag around the area. The amber outline marks the area ready to record.
+4. Click **Play** or press the shortcut to start. Use **Pause** and **Play** to skip parts.
+5. Click **Stop** or press the shortcut to save, even while paused.
 
 The preview plays your GIF and shows its dimensions, duration and file size. Choose **Copy file**
 to paste it into another app, drag the preview to attach the GIF or choose **File actions → Show in folder** to find it in Explorer.
@@ -74,8 +75,9 @@ new copy in Applications. Subsequent releases use the same signing identity to p
 | Adjusting | Arrows / Shift + arrows | Move / resize by one physical pixel |
 | Adjusting | M, then drag / Ctrl + Z | Cover an area / undo the last mask |
 | Adjusting | F / H / Enter | Toggle favorite / move the controls / confirm |
+| Ready | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>G</kbd> | Start recording |
 | Recording, paused or replaying | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>G</kbd> | Stop and save |
-| Selecting, counting down, recording or paused | <kbd>Esc</kbd> | Cancel and discard |
+| Selecting, ready, counting down, recording or paused | <kbd>Esc</kbd> | Cancel and discard |
 
 ## Settings
 
@@ -87,7 +89,8 @@ Open **Settings…** from the Grif tray icon. If you don't see it, expand the hi
 | Frames per second | 15 |
 | Show cursor | On |
 | Maximum duration | 60 seconds of active recording |
-| Countdown and demo effects | Off |
+| Recording start | Manual (Play) |
+| Demo effects | Off |
 | After saving | Preview |
 | GIF folder | `%USERPROFILE%\Videos\Grif` |
 | Start with Windows | Off unless selected during setup |

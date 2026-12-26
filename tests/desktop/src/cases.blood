@@ -2,9 +2,12 @@
 namespace desktop
 
 // Where the controls are, in pixels from the corner of what Grif draws, at 100% scale.
-const BAR_PAUSE: At = At { x: 147, y: 20 }
-/// Cancel during the countdown.
-const BAR_STOP: At = At { x: 225, y: 20 }
+/// Play in the ready state, and Pause while recording, share this place.
+const BAR_PLAY: At = At { x: 147, y: 20 }
+const BAR_PAUSE: At = BAR_PLAY
+/// Cancel in the ready/countdown state, and Stop while recording, share this place.
+const BAR_CANCEL: At = At { x: 225, y: 20 }
+const BAR_STOP: At = BAR_CANCEL
 const RESULT_AGAIN: At = At { x: 459, y: 277 }
 const RESULT_EDIT: At = At { x: 187, y: 398 }
 const RESULT_FILE: At = At { x: 263, y: 398 }
@@ -52,8 +55,10 @@ pub fn cases() -> Vec<Case> {
         Case { name: "masked pixels are black", needs: .Backdrop },
         Case { name: "five recordings in a row do not pile up memory", needs: .Backdrop },
         Case { name: "a pause is left out", needs: .Backdrop },
-        Case { name: "a cancelled countdown records nothing", needs: .Backdrop, settings: "\"countdown_secs\":3" },
-        Case { name: "the countdown is not recorded", needs: .Backdrop, settings: "\"countdown_secs\":3" },
+        Case { name: "a manual selection waits without recording", needs: .Backdrop },
+        Case { name: "a cancelled countdown records nothing", needs: .Backdrop, settings: "\"recording_start\":\"after_three\"" },
+        Case { name: "the five second countdown is not recorded", needs: .Backdrop, settings: "\"recording_start\":\"after_five\"" },
+        Case { name: "immediate start skips ready", needs: .Backdrop, settings: "\"recording_start\":\"immediately\"" },
         Case { name: "discarding leaves no file", needs: .Backdrop },
         Case { name: "a replay is saved", needs: .Backdrop },
         Case { name: "the favorite and the last region come back", needs: .Backdrop },
@@ -67,6 +72,7 @@ pub fn cases() -> Vec<Case> {
         Case { name: "the tray icon survives a restart of Explorer", needs: .Desktop },
         Case { name: "a screen reader can record", needs: .Backdrop },
         Case { name: "a new shortcut works at once", needs: .Input, args: "--settings" },
+        Case { name: "the shortcut starts a ready recording", needs: .Input, settings: "\"shortcut\":\"ctrl+alt+shift+f22\"" },
         Case { name: "esc discards a recording", needs: .Input },
         Case { name: "the GIF can be dragged into another program", needs: .Input },
     ]
@@ -90,7 +96,7 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
         }
         "a clicked window is recorded whole" => {
             tap(g.open_selector()?, At { x: 900, y: 600 })
-            let _ = g.need(.Bar)?
+            let _ = g.start_recording(g.need(.Bar)?)?
             Sys.sleep(700u32)
             g.click_tray()
             let (width, height, _) = g.length(g.need_saved(1u64)?[0u64])?
@@ -106,6 +112,7 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
             // Clicks go through the frame to the window below.
             let frame = g.need(.Frame)?
             check(Sys.window_at(500, 380) != frame, "the frame takes the clicks")?
+            let _ = g.start_recording(g.need(.Bar)?)?
             Sys.sleep(700u32)
             g.click_tray()
             g.check_colors(g.need_saved(1u64)?[0u64], .Some((At { x: 100, y: 70 }, At { x: 260, y: 170 })))?
@@ -124,15 +131,36 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
             check(last < first + 40_000u64, "memory went from $first to $last KiB")?
         }
         "a pause is left out" => {
-            let bar = g.select()?
+            let ready = g.select()?
+            let ready_labels = read_window(ready, "")?
+            check(ready_labels.contains("Start recording") && ready_labels.contains("Cancel recording"), "the ready controls are missing")?
+            Sys.sleep(1_500u32)
+            let bar = g.start_recording(ready)?
+            let running_labels = read_window(bar, "")?
+            check(running_labels.contains("Pause recording") && running_labels.contains("Stop recording"), "the recording controls are missing")?
             Sys.sleep(800u32)
             tap(bar, BAR_PAUSE)
             Sys.sleep(2_000u32)
+            let paused_labels = read_window(bar, "")?
+            check(paused_labels.contains("Resume recording") && paused_labels.contains("Stop recording"), "the pause controls are missing")?
             tap(bar, BAR_PAUSE)
             Sys.sleep(500u32)
+            let resumed_labels = read_window(bar, "")?
+            check(resumed_labels.contains("Pause recording") && resumed_labels.contains("Stop recording"), "the resume controls are missing")?
             tap(bar, BAR_STOP)
             let (_, _, ms) = g.length(g.need_saved(1u64)?[0u64])?
             check(ms > 700u64 && ms < 2_400u64, "lasts $ms ms")?
+        }
+        "a manual selection waits without recording" => {
+            let bar = g.select()?
+            let labels = read_window(bar, "")?
+            check(labels.contains("Start recording") && labels.contains("Cancel recording"), "selection did not wait for Play")?
+            check(!labels.contains("Pause recording") && !labels.contains("Stop recording"), "selection started recording without Play")?
+            Sys.sleep(1_200u32)
+            check(g.files().is_empty(), "waiting for Play created a file")?
+            tap(bar, BAR_CANCEL)
+            g.need_gone(.Bar, "")?
+            check(g.files().is_empty(), "cancelling the ready state created a file")?
         }
         "a cancelled countdown records nothing" => {
             tap(g.select()?, BAR_STOP)
@@ -141,7 +169,7 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
             check(g.find(.Bar, "", 0u32) == 0, "it recorded anyway")?
             check(g.files().is_empty(), "it left a file")?
         }
-        "the countdown is not recorded" => {
+        "the five second countdown is not recorded" => {
             let countdown = g.select()?
             // A new bar takes its place when the recording starts.
             for _ in 0u64..250u64 {
@@ -155,8 +183,17 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
             let (_, _, ms) = g.length(g.need_saved(1u64)?[0u64])?
             check(ms > 400u64 && ms < 2_000u64, "lasts $ms ms")?
         }
+        "immediate start skips ready" => {
+            let bar = g.select()?
+            check(!read_window(bar, "")?.contains("Start recording"), "immediate start showed Play")?
+            let recording = g.need_recording_bar()?
+            check(read_window(recording, "")?.contains("Pause recording"), "immediate start did not record")?
+            Sys.sleep(500u32)
+            tap(recording, BAR_STOP)
+            let _ = g.need_saved(1u64)?
+        }
         "discarding leaves no file" => {
-            let _ = g.select()?
+            let _ = g.start_recording(g.select()?)?
             Sys.sleep(500u32)
             let _ = g.menu("Discard")?
             g.need_gone(.Bar, "")?
@@ -167,7 +204,8 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
             let selector = g.open_selector()?
             press(selector, KEY_R)
             drag_area(selector)
-            let bar = g.need(.Bar)?
+            let bar = g.need_recording_bar()?
+            check(!read_window(bar, "")?.contains("Start recording"), "replay waited for Play")?
             Sys.sleep(2_000u32)
             tap(bar, BAR_STOP)
             let _ = g.need_saved(1u64)?
@@ -179,27 +217,37 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
             press(selector, KEY_F)
             press(selector, KEY_ENTER)
             let area = frame_of(g.need(.Frame)?)
+            let first_ready = g.need(.Bar)?
+            check(read_window(first_ready, "")?.contains("Start recording"), "favorite did not wait for Play")?
             Sys.sleep(300u32)
-            let _ = g.menu("Discard")?
+            let _ = g.menu("Cancel recording")?
             g.need_gone(.Bar, "")?
             let _ = g.menu("400 × 240")?
             press(g.need(.Selector)?, KEY_ENTER)
             check(frame_of(g.need(.Frame)?) == area, "the favorite is elsewhere")?
+            let favorite_ready = g.need(.Bar)?
+            let _ = g.start_recording(favorite_ready)?
             Sys.sleep(800u32)
             g.click_tray()
             let _ = g.need_window("Grif")?
             let _ = g.menu("last region")?
             check(frame_of(g.need(.Frame)?) == area, "the last region is elsewhere")?
+            let last_ready = g.need(.Bar)?
+            check(read_window(last_ready, "")?.contains("Start recording"), "record again did not wait for Play")?
+            tap(last_ready, BAR_CANCEL)
         }
         "quits while recording" => {
-            let _ = g.select()?
+            let _ = g.start_recording(g.select()?)?
             Sys.sleep(500u32)
             g.quit()?
         }
         "edits, optimizes, renames and recycles" => g.edit_and_recycle()?,
         "records again and closes" => {
-            tap(g.record(1_200u32)?, RESULT_AGAIN)
-            let _ = g.need(.Bar)?
+            let result = g.record(1_200u32)?
+            tap(result, RESULT_AGAIN)
+            let ready = g.need(.Bar)?
+            check(read_window(ready, "")?.contains("Start recording"), "record again did not show Play")?
+            let _ = g.start_recording(ready)?
             check(g.find(.Ordinary, "Grif", 0u32) == 0, "the result stayed open")?
             Sys.sleep(1_000u32)
             g.click_tray()
@@ -212,6 +260,8 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
             std.sys.Fs.remove_tree(g.gifs) catch { _ => fail Failed { why: "could not remove the folder" } }
             write_text(g.gifs, "x")?
             drag_area(g.open_selector()?)
+            let ready = g.need(.Bar)?
+            tap(ready, BAR_PLAY)
             if g.find(.Bar, "", 2_000u32) != 0 {
                 Sys.sleep(1_000u32)
                 g.click_tray()
@@ -222,7 +272,7 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
         "settings work while recording" => {
             let settings = g.need_window("Grif — Settings")?
             let _ = g.need_window("Grif — About")?
-            let _ = g.select()?
+            let _ = g.start_recording(g.select()?)?
             tap(settings, SETTINGS_20_FPS)
             g.need_setting("\"fps\":20")?
             g.click_tray()
@@ -251,16 +301,24 @@ pub fn Case.run(c: Case, g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
             let _ = read_window(selector, "Mask")?
             Sys.sleep(300u32)
             check(read_window(selector, "Record")?.contains("Mask on"), "the mask is not on")?
-            let bar = g.need(.Bar)?
-            Sys.sleep(500u32)
-            let _ = read_window(bar, "Pause")?
+            let ready = g.need(.Bar)?
+            let ready_labels = read_window(ready, "")?
+            check(ready_labels.contains("Start recording") && ready_labels.contains("Cancel recording"), "the ready controls are not accessible")?
+            let _ = read_window(ready, "Start recording")?
+            let bar = g.need_recording_bar()?
+            let running_labels = read_window(bar, "")?
+            check(running_labels.contains("Pause recording") && running_labels.contains("Stop recording"), "the recording controls are not accessible")?
+            let _ = read_window(bar, "Pause recording")?
             Sys.sleep(300u32)
-            check(read_window(bar, "Stop")?.contains("Resume recording"), "it is not paused")?
+            let paused_labels = read_window(bar, "")?
+            check(paused_labels.contains("Resume recording") && paused_labels.contains("Stop recording"), "it is not paused")?
+            let _ = read_window(bar, "Stop recording")?
             check(read_window(g.need_window("Grif")?, "")?.contains("Copy"), "the result has no Copy")?
         }
         "a new shortcut works at once" => g.new_shortcut()?,
+        "the shortcut starts a ready recording" => g.shortcut_starts_ready()?,
         "esc discards a recording" => {
-            let _ = g.select()?
+            let _ = g.start_recording(g.select()?)?
             Sys.sleep(700u32)
             type_keys([KEY_ESC])
             g.need_gone(.Bar, "")?
@@ -353,6 +411,16 @@ fn Grif.new_shortcut(g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
     Sys.sleep(300u32)
     g.need_setting("f22\"")?
     check(g.find(.Ordinary, "Grif — Settings", 0u32) == settings, "Esc closed Settings")?
+}
+
+fn Grif.shortcut_starts_ready(g: Grif) needs { Sys, std.sys.Fs } fails { Failed } {
+    let ready = g.select()?
+    check(read_window(ready, "")?.contains("Start recording"), "the selection was not ready")?
+    type_keys([KEY_CTRL, KEY_ALT, KEY_SHIFT, KEY_F22])
+    let _ = g.need_recording_bar()?
+    Sys.sleep(500u32)
+    type_keys([KEY_CTRL, KEY_ALT, KEY_SHIFT, KEY_F22])
+    let _ = g.need_saved(1u64)?
 }
 
 fn dropped() -> (u32, str) needs { Sys } {

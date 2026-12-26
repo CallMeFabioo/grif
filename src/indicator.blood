@@ -1,6 +1,9 @@
-//! Recording indicator: a red frame around the recorded area and a small bar with the clock and
+//! Recording indicator: a status frame around the recorded area and a small bar with the clock and
 //! the controls. Neither appears in the recording or takes the keyboard focus.
 namespace grif
+
+const READY_COLOR: u32 = 0xffff_bf58u32
+const PAUSED_COLOR: u32 = 0xffbe_c3cdu32
 
 /// Size of the bar, frame thickness and distance between both, in points.
 const BAR_W: i32 = 270i32
@@ -41,12 +44,14 @@ pub fn indicator_layout(target: Target) -> IndicatorLayout {
 /// What the bar shows.
 @derive(Copy, Eq, std.Show)
 pub enum IndicatorState {
+    Ready
     Countdown { seconds: u64 }
     Recording { seconds: u64, paused: bool, bytes: u64, replay_secs: Option<u32> }
 }
 
 @derive(Copy, Eq, std.Show)
 pub enum IndicatorButton {
+    Play
     Cancel
     Pause
     Resume
@@ -77,6 +82,7 @@ priv fn button_box(x: i32, scale: f64) -> PxRect {
 pub fn indicator_buttons(state: IndicatorState, scale: f64) -> Vec<(PxRect, IndicatorButton)> {
     let last = button_box(190i32, scale)
     match state {
+        .Ready => [(button_box(112i32, scale), IndicatorButton.Play), (last, IndicatorButton.Cancel)],
         .Countdown { .. } => [(last, IndicatorButton.Cancel)],
         .Recording { paused, .. } => [
             (button_box(112i32, scale), if paused { IndicatorButton.Resume } else { IndicatorButton.Pause }),
@@ -95,6 +101,7 @@ pub fn indicator_button_at(state: IndicatorState, scale: f64, p: (i32, i32)) -> 
 /// The event a button sends for its session.
 pub fn IndicatorButton.event(b: IndicatorButton, id: SessionId) -> Event {
     match b {
+        .Play => Event.PlayRequested { id },
         .Cancel => Event.CancelRequested { id },
         .Pause => Event.PauseRequested { id },
         .Resume => Event.ResumeRequested { id },
@@ -102,21 +109,32 @@ pub fn IndicatorButton.event(b: IndicatorButton, id: SessionId) -> Event {
     }
 }
 
+pub fn IndicatorState.color(state: IndicatorState) -> u32 {
+    match state {
+        .Ready => READY_COLOR,
+        .Recording { paused: true, .. } => PAUSED_COLOR,
+        _ => RED,
+    }
+}
+
 /// The frame window's drawing; everything inside the line stays transparent.
-pub fn frame_drawing(layout: IndicatorLayout, scale: f64) -> Drawing {
+pub fn frame_drawing(layout: IndicatorLayout, scale: f64, state: IndicatorState) -> Drawing {
     let rect = PxRect.new(0i32, 0i32, layout.frame.w, layout.frame.h)
-    Drawing { shapes: [Shape.Border { rect, width: points(FRAME_WIDTH, scale), color: RED }] }
+    Drawing { shapes: [Shape.Border { rect, width: points(FRAME_WIDTH, scale), color: state.color() }] }
 }
 
 /// The controls window's drawing.
 pub fn bar_drawing(state: IndicatorState, scale: f64, hover: Option<IndicatorButton>) -> Drawing {
     let d = Drawing.new()
     d.fill(PxRect.new(0i32, 0i32, points(BAR_W, scale), points(BAR_H, scale)), points(12i32, scale), faded(BLACK, 86u32))
+    if !(state is .Countdown { .. }) {
+        let dot = PxRect.new(points(10i32, scale), points(15i32, scale), points(10i32, scale), points(10i32, scale))
+        d.fill(dot, points(5i32, scale), state.color())
+    }
     let (text_x, title, hint) = match state {
+        .Ready => (28i32, "00:00", "Ready"),
         .Countdown { seconds } => (10i32, "Recording in ${std.num.max<u64>(seconds, 1u64)}…", "Esc cancels"),
         .Recording { seconds, paused, bytes, replay_secs } => {
-            let dot = PxRect.new(points(10i32, scale), points(15i32, scale), points(10i32, scale), points(10i32, scale))
-            d.fill(dot, points(5i32, scale), if paused { faded(WHITE, 65u32) } else { RED })
             // A replay shows how much of its window is filled.
             let shown = match replay_secs {
                 .Some(n) => std.num.min<u64>(seconds, n.to_u64()),
@@ -124,7 +142,7 @@ pub fn bar_drawing(state: IndicatorState, scale: f64, hover: Option<IndicatorBut
             }
             let hint = match replay_secs {
                 .Some(n) => "Replay ${n}s",
-                .None => if bytes == 0u64 { "Esc cancels" } else { "≈ ${human_bytes(bytes)}" },
+                .None => if paused { "Paused" } else if bytes == 0u64 { "Esc cancels" } else { "≈ ${human_bytes(bytes)}" },
             }
             (28i32, "${two_digits(shown / 60u64)}:${two_digits(shown % 60u64)}", hint)
         }
@@ -134,15 +152,17 @@ pub fn bar_drawing(state: IndicatorState, scale: f64, hover: Option<IndicatorBut
     let replay = state is .Recording { replay_secs: .Some(_), .. }
     for (rect, button) in indicator_buttons(state, scale) {
         let (name, caption, color) = match button {
-            .Cancel => ("Cancel recording", "Cancel", RED),
-            .Pause => ("Pause recording", "Pause", faded(WHITE, 18u32)),
-            .Resume => ("Resume recording", "Resume", faded(WHITE, 18u32)),
+            .Play => ("Start recording", "▶ Play", READY_COLOR),
+            .Cancel => ("Cancel recording", "Cancel", if state is .Ready { faded(WHITE, 18u32) } else { RED }),
+            .Pause => ("Pause recording", "Ⅱ Pause", faded(WHITE, 18u32)),
+            .Resume => ("Resume recording", "▶ Play", faded(WHITE, 18u32)),
             .Stop => if replay { ("Save replay", "Save", RED) } else { ("Stop recording", "■ Stop", RED) },
         }
         d.button(rect, name, false)
         d.fill(rect, points(8i32, scale), color)
         if hover == .Some(button) { d.fill(rect, points(8i32, scale), faded(WHITE, 12u32)) }
-        d.text(rect, caption, TextStyle.Title, scale, WHITE, true)
+        let ink = if color == READY_COLOR || color == RED { BLACK } else { WHITE }
+        d.text(rect, caption, TextStyle.Title, scale, ink, true)
     }
     d
 }
@@ -206,6 +226,8 @@ test "pause and resume share a place and stop never moves" {
     let paused = IndicatorState.Recording { seconds: 65u64, paused: true, bytes: 0u64, replay_secs: .None }
     for scale in [1.0f64, 1.5f64] {
         let (pause, stop) = ((points(147i32, scale), points(20i32, scale)), (points(225i32, scale), points(20i32, scale)))
+        assert indicator_button_at(.Ready, scale, pause) == .Some(IndicatorButton.Play)
+        assert indicator_button_at(.Ready, scale, stop) == .Some(IndicatorButton.Cancel)
         assert indicator_button_at(running, scale, pause) == .Some(IndicatorButton.Pause)
         assert indicator_button_at(paused, scale, pause) == .Some(IndicatorButton.Resume)
         assert indicator_button_at(running, scale, stop) == .Some(IndicatorButton.Stop)
@@ -213,8 +235,8 @@ test "pause and resume share a place and stop never moves" {
         assert indicator_button_at(running, scale, (points(60i32, scale), points(20i32, scale))) is .None
     }
     let d = bar_drawing(running, 1.0, .None)
-    assert d.shows("01:05") && d.shows("≈ 1.25 MB") && d.shows("Pause") && d.shows("■ Stop")
-    assert bar_drawing(paused, 1.0, .None).shows("Esc cancels")
+    assert d.shows("01:05") && d.shows("≈ 1.25 MB") && d.shows("Ⅱ Pause") && d.shows("■ Stop")
+    assert bar_drawing(paused, 1.0, .None).shows("Paused")
 }
 
 test "a replay clock stops at its window" {

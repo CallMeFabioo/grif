@@ -24,6 +24,7 @@ pub struct Target {
 pub enum Phase {
     Idle
     Selecting { id: SessionId }
+    Ready { id: SessionId, target: Target }
     Countdown { id: SessionId, target: Target }
     Starting { id: SessionId, target: Target }
     Recording { id: SessionId, target: Target }
@@ -43,12 +44,13 @@ pub enum Event {
     /// Global shortcut or "Record" tray item.
     Hotkey
     /// Record the last confirmed crop again, after checking its display.
-    RecordAgain { target: Target }
+    RecordAgain { target: Target, start: RecordingStart }
     /// Explicitly open a recording, including one from the tray.
     Preview { path: str }
 
-    SelectionConfirmed { id: SessionId, target: Target }
+    SelectionConfirmed { id: SessionId, target: Target, start: RecordingStart }
     SelectionCancelled { id: SessionId }
+    PlayRequested { id: SessionId }
     CountdownElapsed { id: SessionId }
     PauseRequested { id: SessionId }
     ResumeRequested { id: SessionId }
@@ -70,6 +72,7 @@ pub enum Event {
 pub enum Effect {
     OpenSelector { id: SessionId }
     CloseSelector
+    ShowReady { id: SessionId, target: Target }
     ShowCountdown { id: SessionId, target: Target, seconds: u32 }
     SetPaused { id: SessionId, paused: bool }
     StartCapture { id: SessionId, target: Target }
@@ -99,8 +102,11 @@ impl std.Default for Session {
     fn default() -> Self { Session.new() }
 }
 
-priv fn start_session(id: SessionId, target: Target, seconds: u32, close: Effect) -> (Phase, Vec<Effect>) {
-    if seconds == 3u32 || seconds == 5u32 {
+priv fn start_session(id: SessionId, target: Target, start: RecordingStart, close: Effect) -> (Phase, Vec<Effect>) {
+    if start is .Manual {
+        (Phase.Ready { id, target }, [close.clone(), Effect.ShowReady { id, target }])
+    } else if start is .AfterThree || start is .AfterFive {
+        let seconds = if start is .AfterThree { 3u32 } else { 5u32 }
         (
             Phase.Countdown { id, target },
             [close.clone(), Effect.ShowCountdown { id, target, seconds }],
@@ -125,6 +131,7 @@ pub fn Session.available(s: Session) -> bool {
 pub fn Session.current_id(s: Session) -> Option<SessionId> {
     match s.phase {
         .Selecting { id }
+        | .Ready { id, .. }
         | .Countdown { id, .. }
         | .Starting { id, .. }
         | .Recording { id, .. }
@@ -135,19 +142,14 @@ pub fn Session.current_id(s: Session) -> Option<SessionId> {
     }
 }
 
-/// Advances the machine one event, using the default countdown of 0 (no countdown).
+/// Advances the machine one event.
 pub fn Session.step(mut s: Session, event: Event) -> Vec<Effect> {
-    s.step_with_countdown(event, 0u32)
-}
-
-/// Advances the machine one event; `seconds` of 3 or 5 starts with a cancellable countdown.
-pub fn Session.step_with_countdown(mut s: Session, event: Event, seconds: u32) -> Vec<Effect> {
     let phase = std.mem.replace(mut s.phase, Phase.Idle)
     let result: (Phase, Vec<Effect>) = match (phase, event) {
-        (.Idle | .Done { .. } | .Error { .. }, .RecordAgain { target }) => {
+        (.Idle | .Done { .. } | .Error { .. }, .RecordAgain { target, start }) => {
             let id = SessionId { value: s.next_id }
             s.next_id += 1u64
-            start_session(id, target, seconds, Effect.HideResult)
+            start_session(id, target, start, Effect.HideResult)
         }
         (.Idle | .Done { .. } | .Error { .. }, .Preview { path }) => {
             let id = SessionId { value: s.next_id }
@@ -168,20 +170,25 @@ pub fn Session.step_with_countdown(mut s: Session, event: Event, seconds: u32) -
         }
         // The shortcut during selection cancels (equivalent to Esc).
         (.Selecting { .. }, .Hotkey) => (Phase.Idle, [Effect.CloseSelector]),
-        (.Selecting { id }, .SelectionConfirmed { id: got, target }) if got == id => {
-            start_session(id, target, seconds, Effect.CloseSelector)
+        (.Selecting { id }, .SelectionConfirmed { id: got, target, start }) if got == id => {
+            start_session(id, target, start, Effect.CloseSelector)
         }
         (.Selecting { id }, .SelectionCancelled { id: got }) if got == id => {
             (Phase.Idle, [Effect.CloseSelector])
         }
-        (.Countdown { id, target }, .CountdownElapsed { id: got }) if got == id => {
+        (.Ready { id, target }, .Hotkey) => (
+            Phase.Starting { id, target },
+            [Effect.HideIndicator, Effect.StartCapture { id, target }],
+        ),
+        (.Ready { id, target }, .PlayRequested { id: got })
+        | (.Countdown { id, target }, .CountdownElapsed { id: got }) if got == id => {
             (
                 Phase.Starting { id, target },
                 [Effect.HideIndicator, Effect.StartCapture { id, target }],
             )
         }
         (.Countdown { .. }, .Hotkey) => (Phase.Idle, [Effect.HideIndicator]),
-        (.Countdown { id, .. }, .CancelRequested { id: got }) if got == id => {
+        (.Ready { id, .. } | .Countdown { id, .. }, .CancelRequested { id: got }) if got == id => {
             (Phase.Idle, [Effect.HideIndicator])
         }
         (.Starting { id, target }, .CaptureStarted { id: got }) if got == id => (
@@ -272,7 +279,7 @@ priv fn started_session() -> (Session, SessionId) {
     let s = Session.new()
     let _ = s.step(Event.Hotkey)
     let id = s.current_id() ?? SessionId { value: 0u64 }
-    let _ = s.step(Event.SelectionConfirmed { id, target: test_target() })
+    let _ = s.step(Event.SelectionConfirmed { id, target: test_target(), start: .Immediately })
     let _ = s.step(Event.CaptureStarted { id })
     (s, id)
 }
@@ -280,14 +287,14 @@ priv fn started_session() -> (Session, SessionId) {
 test "replay and history cannot interrupt a recording or reuse its callbacks" {
     let (s, id) = started_session()
     let path = "recent.gif"
-    assert s.step(Event.RecordAgain { target: test_target() }).is_empty()
+    assert s.step(Event.RecordAgain { target: test_target(), start: .Immediately }).is_empty()
     assert s.step(Event.Preview { path: path.clone() }).is_empty()
     let _ = s.step(Event.Hotkey)
     let _ = s.step(Event.SavedSilently { id })
     assert s.phase == Phase.Idle
     let _ = s.step(Event.Preview { path: path.clone() })
     assert match s.phase { .Done { path: p, .. } => p == path, _ => false }
-    let effects = s.step(Event.RecordAgain { target: test_target() })
+    let effects = s.step(Event.RecordAgain { target: test_target(), start: .Immediately })
     let next = s.current_id() ?? SessionId { value: 0u64 }
     assert next != id
     assert effects == [
@@ -316,7 +323,7 @@ test "full flow from shortcut to gif" {
     let fx = s.step(Event.Hotkey)
     let id = SessionId { value: 1u64 }
     assert fx == [Effect.HideResult, Effect.OpenSelector { id }]
-    let fx = s.step(Event.SelectionConfirmed { id, target: test_target() })
+    let fx = s.step(Event.SelectionConfirmed { id, target: test_target(), start: .Immediately })
     assert fx == [
         Effect.CloseSelector,
         Effect.StartCapture { id, target: test_target() },
@@ -360,7 +367,7 @@ test "events from old sessions are ignored" {
     let _ = s.step(Event.Hotkey)
     let new = s.current_id() ?? SessionId { value: 0u64 }
     assert old != new
-    assert s.step(Event.SelectionConfirmed { id: old, target: test_target() }) == []
+    assert s.step(Event.SelectionConfirmed { id: old, target: test_target(), start: .Immediately }) == []
     assert s.phase == Phase.Selecting { id: new }
     assert s.step(Event.Finished { id: old, path: "x" }) == []
     assert s.step(Event.StopRequested { id: old }) == []
@@ -370,7 +377,7 @@ test "late starting capture is cancelled" {
     let s = Session.new()
     let _ = s.step(Event.Hotkey)
     let id = s.current_id() ?? SessionId { value: 0u64 }
-    let _ = s.step(Event.SelectionConfirmed { id, target: test_target() })
+    let _ = s.step(Event.SelectionConfirmed { id, target: test_target(), start: .Immediately })
     // User pressed the shortcut before capture started.
     assert s.step(Event.Hotkey) == [Effect.HideIndicator, Effect.CancelCapture { id }]
     assert s.phase == Phase.Idle

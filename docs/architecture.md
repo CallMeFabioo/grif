@@ -16,7 +16,7 @@ or later on x64, but the Windows 10 path still needs runtime validation.
 Shortcut or tray action
   → Controller.dispatch → Session.step_with_countdown → effects → Backend
   → selector → confirmed target, crop-local masks and optional replay interval
-  → optional countdown → Windows capture → cropped and masked RGBA frames
+  → Play or configured start → Windows capture → cropped and masked RGBA frames
   → optional demo effects → bounded GIF encoder or in-memory replay
   → temporary file → published GIF → optional copy and preview
   → optional edit, PNG or size-limited export to a separate file
@@ -115,8 +115,9 @@ Windows wait, in every short order of events. They do not test the C code itself
 
 ## Session lifecycle
 
-The usual path is `Idle → Selecting → Starting → Recording → Finishing → Done`.
-An optional `Countdown` precedes startup. A `Paused` session can resume, save or cancel.
+The usual path is `Idle → Selecting → Ready → Starting → Recording → Finishing → Done`.
+In `Ready`, Play or the shortcut starts capture. The clock and encoder have not started yet.
+Immediate start skips `Ready`, and timed start replaces it with `Countdown`. A `Paused` session can resume, save or cancel.
 Cancellation returns the session to `Idle`. A matching `CaptureFailed` during startup or recording,
 or `FinishFailed` during finalization, enters `Error` and produces a `ShowError` effect.
 The user can dismiss a result or error, or start a new session directly from either state.
@@ -130,10 +131,13 @@ The user can dismiss a result or error, or start a new session directly from eit
 4. The selector returns the target, crop-local masks, favorite state and optional replay
    interval together. The shell accepts this result only for the active selecting ID. Repeating
    a region retains its masks. A new session ID prevents implicit replay activation.
-5. The selector closes before a countdown or a 150 ms compositor grace period. A worker
+5. The 150 ms compositor grace period starts when the selector or previous result closes.
+   Time waiting for Play or a countdown counts toward that delay. A worker
    rechecks the native monitor handle, origin, dimensions, scale, bounds and masks. One worker
    owns the capture until it has stopped. A replacement waits for that worker to leave.
-6. The indicator requests capture exclusion and lets clicks through outside its controls.
+6. For a regular GIF, the worker announces recording once the first frame is pending.
+   This makes Pause followed immediately by Stop safe even on a static desktop.
+   The indicator requests capture exclusion and lets clicks through outside its controls.
    A temporary Esc shortcut can discard the session. The duration limit uses the
    QPC clock and does not wait for a frame. It excludes pauses and rejects
    queued frames composed before a resume. Replay has no automatic save timer.
