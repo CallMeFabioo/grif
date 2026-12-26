@@ -1,0 +1,126 @@
+//! When the user hears about a new release, and in which words.
+namespace grif
+
+/// The most bytes of release notes in a notice. Windows takes 255 UTF-16 units of text, and UTF-8
+/// never needs fewer bytes than that.
+const NOTICE_NOTES_MAX: u64 = 200u64
+
+/// Which releases the user heard of in this run, and the one still to announce.
+@derive(Eq, std.Show)
+pub struct UpdateNotice {
+    /// Versions announced, or found by a check the user asked for.
+    priv told: Vec<str>
+    /// Waits for the session to end, so that it never shows up in a GIF.
+    priv held: Option<Release>
+}
+
+pub fn UpdateNotice.new() -> UpdateNotice { UpdateNotice { told: [], held: .None } }
+
+/// The feed offers `release`. The windows already answer a check the user `asked` for.
+pub fn UpdateNotice.found(mut n: UpdateNotice, release: Release, asked: bool) {
+    n.held = .None
+    if asked { n.tell(release) } else if !n.told.contains(release.label()) { n.held = .Some(release.clone()) }
+}
+
+/// The feed offers nothing newer any more. A release never announced may still be, later.
+pub fn UpdateNotice.withdraw(mut n: UpdateNotice) { n.held = .None }
+
+/// The user is installing `release`, so they know about it.
+pub fn UpdateNotice.installing(mut n: UpdateNotice, release: Release) {
+    n.held = .None
+    n.tell(release)
+}
+
+/// The release to announce now, once; none while a session is `busy`.
+pub fn UpdateNotice.take(mut n: UpdateNotice, busy: bool) -> Option<Release> {
+    if busy { return .None }
+    let .Some(release) = std.mem.take(mut n.held) else { return .None }
+    n.tell(release)
+    .Some(release)
+}
+
+priv fn UpdateNotice.tell(mut n: UpdateNotice, release: Release) {
+    let label = release.label()
+    if !n.told.contains(label) { n.told.push(label) }
+}
+
+/// The title and text of the notice.
+pub fn update_notice(release: Release) -> (str, str) {
+    let notes = release.notes.clone()
+    if notes.len() > NOTICE_NOTES_MAX { notes = "${notes[..notes.floor_char_boundary(NOTICE_NOTES_MAX)]}…" }
+    let action = "Click to update."
+    ("Grif ${release.label()} is available", if notes.is_empty() { action } else { "$notes\n$action" })
+}
+
+priv fn notice_release(minor: u64, notes: str) -> Release {
+    Release { version: semver.Version.new(9u64, minor, 0u64), installer: "setup.exe", size: 1u64, sha256: "", notes: notes.clone() }
+}
+
+test "a release is announced once in a run, and a newer one again" {
+    let (first, second) = (notice_release(1u64, ""), notice_release(2u64, ""))
+    let n = UpdateNotice.new()
+    assert n.take(false) is .None
+    n.found(first, false)
+    assert n.take(false) == .Some(first.clone())
+    assert n.take(false) is .None
+    n.found(first, false)
+    assert n.take(false) is .None
+    n.found(second, false)
+    assert n.take(false) == .Some(second.clone())
+    // Gone and back, or the older one again: both were announced.
+    n.withdraw()
+    for known in [first, second] {
+        n.found(known, false)
+        assert n.take(false) is .None
+    }
+}
+
+test "a check the user asked for is not announced, then or later" {
+    let release = notice_release(1u64, "")
+    let n = UpdateNotice.new()
+    n.found(release, true)
+    assert n.take(false) is .None
+    n.found(release, false)
+    assert n.take(false) is .None
+    // Asked while the automatic one waits: the window has answered.
+    let next = notice_release(2u64, "")
+    n.found(next, false)
+    n.found(next, true)
+    assert n.take(false) is .None
+}
+
+test "a notice waits for the session, and only the newest offer is left" {
+    let (first, second) = (notice_release(1u64, ""), notice_release(2u64, ""))
+    let n = UpdateNotice.new()
+    n.found(first, false)
+    assert n.take(true) is .None
+    n.found(first, false)
+    n.found(second, false)
+    assert n.take(true) is .None
+    assert n.take(false) == .Some(second.clone())
+    assert n.take(false) is .None
+}
+
+test "a waiting notice goes away with its offer or its installation" {
+    let release = notice_release(1u64, "")
+    let n = UpdateNotice.new()
+    n.found(release, false)
+    n.withdraw()
+    assert n.take(false) is .None
+    // Nobody saw it, so it counts as new when it comes back.
+    n.found(release, false)
+    n.installing(release)
+    assert n.take(false) is .None
+    n.found(release, false)
+    assert n.take(false) is .None
+}
+
+test "the notice names the version, the notes and what a click does" {
+    assert update_notice(notice_release(1u64, "")) == ("Grif 9.1.0 is available", "Click to update.")
+    assert update_notice(notice_release(1u64, "Faster GIFs.")).1 == "Faster GIFs.\nClick to update."
+    let long = ""
+    for _ in 0..150 { long.push("ã") }
+    let text = update_notice(notice_release(1u64, long)).1
+    assert text.ends_with("ã…\nClick to update.")
+    assert text.len() < 255u64
+}

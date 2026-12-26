@@ -22,7 +22,7 @@ page records what changed and what the port taught. The Rust sources are at the 
 | Selector and recording controls | `selector`, `indicator`, `overlay` |
 | Result, Settings and About windows | `ui_task`, `ui_state`, `ui_kit`, `*_view`, `preview` |
 | Editing, optimizing, files | `edit`, `optimize`, `file_actions`, `output`, `recent`, `favorites` |
-| Updates and releases | `update`, `update_task`, `net`, `release`, `build_info` |
+| Updates and releases | `update`, `update_task`, `update_notice`, `net`, `release`, `build_info` |
 
 ## What is left
 

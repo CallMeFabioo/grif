@@ -184,6 +184,12 @@ When enabled, the installed app checks five seconds after startup. A folder feed
 minute. A web feed is checked every six hours. The About window's **Check now** action runs a check
 regardless of the automatic switch.
 
+When an automatic check finds a new version, Grif shows a system notification with its number and `notes`.
+A click opens About, where **Install** is. Each version is announced once while Grif runs; after a restart
+it may be announced again. During a session, from the selection to the saved GIF, the notification waits
+for the end. It is dropped if the feed stops offering the version meanwhile. **Check now** answers in About
+and shows no notification.
+
 Grif uses `update_source` first, then a folder embedded by `--feed`, then the GitHub URL below. An invalid explicit source disables the feed.
 
 ```text
@@ -202,7 +208,7 @@ Grif-<version>-macos-arm64.dmg
 `latest.json` must be signed by Grif's Ed25519 release key. To trigger an offer, its `version` must be valid SemVer and
 strictly newer than the running version. Its `installer` must be a plain `.exe` file name in the
 feed. `size` must be positive and `sha256` must be 64 hexadecimal characters. The optional `notes`
-value is shown in About. The manifest is capped at 64 KiB and the signature at 1 KiB before
+value is shown in About and, cut to 200 bytes, in the notification. The manifest is capped at 64 KiB and the signature at 1 KiB before
 verification.
 
 macOS reads `installer`, `size` and `sha256` from the signed `macos_arm64` object in the same

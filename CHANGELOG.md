@@ -7,6 +7,12 @@ adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Grif shows a notification when its automatic check finds a new version. Click it to open About,
+  where you can install the update. It appears once per version while Grif runs, and waits until you
+  finish recording.
+
 ## [0.10.0] - 2026-12-26
 
 ### Capture the moment you want

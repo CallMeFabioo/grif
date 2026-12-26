@@ -10,7 +10,8 @@ pub enum UpdateOrder {
 
 /// What `update_task` found out.
 pub enum UpdateNews {
-    Found { feed: Feed, release: Release }
+    /// `asked` by the user in About, or found by the automatic look.
+    Found { feed: Feed, release: Release, asked: bool }
     UpToDate
     /// A check the user asked for could not finish.
     CheckFailed { message: str }
@@ -69,7 +70,7 @@ pub fn update_task(orders: std.sync.Channel<UpdateOrder>, app: std.sync.Sink<App
         }
         match move order {
             .Some(.Check { feed }) => match look(feed) {
-                .Ok(.Some(release)) => tell_app(app, shell, .Update { news: .Found { feed, release } }),
+                .Ok(.Some(release)) => tell_app(app, shell, .Update { news: .Found { feed, release, asked: true } }),
                 .Ok(.None) => tell_app(app, shell, .Update { news: .UpToDate }),
                 .Err(message) => tell_app(app, shell, .Update { news: .CheckFailed { message } }),
             },
@@ -105,7 +106,7 @@ pub fn update_task(orders: std.sync.Channel<UpdateOrder>, app: std.sync.Sink<App
                     .Ok(found) => {
                         last_error = ""
                         tell_app(app, shell, .Update { news: match found {
-                            .Some(release) => UpdateNews.Found { feed: source, release },
+                            .Some(release) => UpdateNews.Found { feed: source, release, asked: false },
                             .None => UpdateNews.UpToDate,
                         } })
                     }
