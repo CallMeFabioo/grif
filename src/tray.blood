@@ -192,7 +192,7 @@ pub fn Tray.open(tooltip: str) -> Tray needs { ShellSys } fails { TrayError } {
     Tray.start(pixels, size, tooltip)?
 }
 
-priv fn Tray.start(pixels: [u8], size: u32, tooltip: str) -> Tray needs { ShellSys } fails { TrayError } {
+fn Tray.start(pixels: [u8], size: u32, tooltip: str) -> Tray needs { ShellSys } fails { TrayError } {
     let handle = 0u64
     let code = ShellSys.start(pixels, size, tooltip, mut handle)
     if code != 0u32 { fail TrayError { code } }

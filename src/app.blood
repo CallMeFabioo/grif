@@ -92,6 +92,14 @@ pub enum SelectionRequest {
     Favorite { index: u64 }
 }
 
+/// The window a click on the last notice opens.
+@derive(Copy, Eq, std.Show)
+priv enum NoticeOpens {
+    Settings
+    /// Where the Install button is.
+    About
+}
+
 /// The indicator windows on screen.
 priv struct IndicatorView {
     id: SessionId
@@ -143,6 +151,8 @@ pub struct App {
     /// The newer release the feed offers.
     update: Option<(Feed, Release)>
     installing: bool
+    update_notice: UpdateNotice
+    notice_opens: NoticeOpens
     unique: u64
     quit: bool
 }
@@ -184,6 +194,8 @@ priv fn App.new(
         window_warm: false,
         update: .None,
         installing: false,
+        update_notice: UpdateNotice.new(),
+        notice_opens: NoticeOpens.Settings,
         unique: 0u64,
         quit: false,
     }
@@ -400,7 +412,7 @@ priv fn App.answer(mut a: App, mut tray: Tray, move letter: AppMail) needs { She
         .CheckUpdates => a.check_updates(),
         .InstallUpdate => a.install_update(),
         .Update { news } => a.hear_update(move news),
-        .NoWindow { message } => a.notice(tray, "Grif", message, true),
+        .NoWindow { message } => a.notice(tray, "Grif", message, true, NoticeOpens.Settings),
     }
 }
 
@@ -422,22 +434,25 @@ priv fn App.install_update(mut a: App) {
         return
     }
     a.installing = true
+    a.update_notice.installing(release)
     a.tell(.Update { status: .Downloading { done: 0u64, total: release.size } })
     let _ = a.updates.try_send(.Install { feed, release })
 }
 
 priv fn App.hear_update(mut a: App, move news: UpdateNews) needs { HostSys } {
     match move news {
-        .Found { feed, release } => {
+        .Found { feed, release, asked } => {
             if a.installing { return }
             let known = match a.update { .Some(u) => u.1 == release, .None => false }
             if !known { HostSys.log("update: ${release.label()} is available") }
+            a.update_notice.found(release, asked)
             a.update = .Some((move feed, release.clone()))
             a.tell(.UpdateFound { release })
         }
         .UpToDate => {
             if a.installing { return }
             a.update = .None
+            a.update_notice.withdraw()
             a.tell(.Update { status: .UpToDate })
         }
         .CheckFailed { message } => {
@@ -471,8 +486,10 @@ priv fn App.handle(mut a: App, mut tray: Tray, input: ShellInput) needs { Displa
             a.selector = .Some(move s)
             a.after_selector(tray)
         }
-        // Notices only appear when a window could not.
-        .Notice => a.tell(.OpenSettings),
+        .Notice => a.tell(match a.notice_opens {
+            .Settings => UiMail.OpenSettings,
+            .About => UiMail.OpenAbout,
+        }),
         .Launch { quit } => if quit {
             HostSys.log("closing for the installer")
             a.quit = true
@@ -564,6 +581,16 @@ priv fn App.settle(mut a: App, mut tray: Tray) needs { DisplaySys, CaptureSys, O
     }
     a.get_ready()
     a.refresh_tray(tray)
+    a.announce_update(tray)
+}
+
+/// Says that a new release is there, once no session can record the notice.
+priv fn App.announce_update(mut a: App, tray: Tray) needs { ShellSys, HostSys } {
+    let busy = a.quit || !a.flow.session.available()
+    if a.update_notice.take(busy) is .Some(release) {
+        let (title, text) = update_notice(release)
+        a.notice(tray, title, text, false, NoticeOpens.About)
+    }
 }
 
 /// Has what is slow to open ready before it is needed, and only then: Grif stays small while idle.
@@ -629,7 +656,8 @@ priv fn App.run_command(mut a: App, mut tray: Tray, command: AppCommand) needs {
 }
 
 /// Shows a notice, or writes it to the console when the tray cannot.
-priv fn App.notice(a: App, tray: Tray, title: str, text: str, error: bool) needs { ShellSys, HostSys } {
+priv fn App.notice(mut a: App, tray: Tray, title: str, text: str, error: bool, opens: NoticeOpens) needs { ShellSys, HostSys } {
+    a.notice_opens = opens
     tray.notify(title, text, error) catch { TrayError { .. } => HostSys.log("$title: $text") }
 }
 
@@ -1054,4 +1082,79 @@ priv fn App.saved(mut a: App, id: SessionId, path: str) needs { FileSys, HostSys
     a.flow.dispatch(Event.Finished { id, path: path.clone() })
     // The window has to hear about the GIF first.
     if copies { a.flow.backend.commands.push_back(AppCommand.Copied { failure }) }
+}
+
+// ---- Tests -------------------------------------------------------------------------------
+
+/// The window that the letters to the windows open.
+priv fn opened(mail: std.sync.Channel<UiMail>) -> Option<NoticeOpens> {
+    let out: Option<NoticeOpens> = .None
+    loop {
+        let next: Option<UiMail> = try { .Some(mail.try_recv()?) } catch { std.sync.TryRecvError.Empty | std.sync.TryRecvError.Closed => .None }
+        let .Some(letter) = move next else { return out }
+        if letter is .OpenAbout { out = .Some(NoticeOpens.About) }
+        if letter is .OpenSettings { out = .Some(NoticeOpens.Settings) }
+    }
+}
+
+priv fn found_news(minor: u64, asked: bool) -> AppMail {
+    let release = Release { version: semver.Version.new(9u64, minor, 0u64), installer: "setup.exe", size: 1u64, sha256: "", notes: "" }
+    .Update { news: .Found { feed: Feed.Folder { path: "feed" }, release, asked } }
+}
+
+/// Whether the app announces an update when it settles.
+priv fn announces(mut a: App, mut tray: Tray) -> bool needs { DisplaySys, CaptureSys, OverlaySys, ShellSys, HostSys, std.sys.Clock } {
+    a.notice_opens = NoticeOpens.Settings
+    a.settle(mut tray)
+    a.notice_opens == NoticeOpens.About
+}
+
+/// The first broken expectation, or an empty text: an `assert` here would skip the cleanup.
+priv fn update_notice_verdict(mut a: App, mut tray: Tray, mail: std.sync.Channel<UiMail>) -> str needs { DisplaySys, CaptureSys, OverlaySys, ShellSys, FileSys, HostSys, std.sys.Fs, std.sys.Clock } {
+    let recording = Phase.Finishing { id: SessionId { value: 1u64 } }
+    a.answer(mut tray, found_news(1u64, true))
+    if announces(mut a, mut tray) { return "announced a check from About" }
+
+    a.flow.session.phase = recording.clone()
+    a.answer(mut tray, found_news(2u64, false))
+    if announces(mut a, mut tray) { return "announced during a session" }
+    a.flow.session.phase = Phase.Idle
+    if !announces(mut a, mut tray) { return "not announced after the session" }
+    let _ = opened(mail)
+    a.handle(mut tray, ShellInput.Notice)
+    if opened(mail) != .Some(NoticeOpens.About) { return "the update notice did not open About" }
+
+    a.answer(mut tray, .NoWindow { message: "a window could not open" })
+    a.handle(mut tray, ShellInput.Notice)
+    if opened(mail) != .Some(NoticeOpens.Settings) { return "another notice did not open Settings" }
+
+    a.answer(mut tray, found_news(2u64, false))
+    if announces(mut a, mut tray) { return "announced twice" }
+
+    a.flow.session.phase = recording.clone()
+    a.answer(mut tray, found_news(3u64, false))
+    a.answer(mut tray, .Update { news: .UpToDate })
+    a.flow.session.phase = Phase.Idle
+    if announces(mut a, mut tray) { return "announced a withdrawn update" }
+    ""
+}
+
+test "the app announces an update once idle, and a click on it opens About" {
+    provide { std.sys.Host, Native } {
+        let dir = std.r#test.TempDir.with_prefix("grif-notice")?
+        defer dir.close_quiet()
+        // Without an icon the system shows no notice; the app writes it to the console.
+        let tray = Tray.start([], 0u32, "test")?
+        let mail = std.sync.Channel.unbounded<UiMail>()
+        let updates = std.sync.Channel.unbounded<UpdateOrder>()
+        let app = App.new(host_join(dir.path(), "config.json"), mail.sink(), updates.sink())
+        let verdict = update_notice_verdict(mut app, mut tray, mail)
+        tray.close()
+        let App { ui, updates: feed, .. } = move app
+        ui.release()
+        feed.release()
+        mail.release()
+        updates.release()
+        assert verdict == ""
+    }
 }

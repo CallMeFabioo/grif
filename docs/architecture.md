@@ -242,7 +242,9 @@ borderless capture is unavailable.
 Update polling is independent of capture. Only installed release copies poll. The default feed is
 the Grif GitHub release feed. A custom folder or HTTPS feed can be configured as `update_source`
 in `%APPDATA%\Grif\config.json`. The app reads `latest.json` and `latest.json.sig`, verifies the Ed25519 signature, compares strict SemVer,
-then verifies the installer's declared size and SHA-256 before running the installer. See
+then verifies the installer's declared size and SHA-256 before running the installer.
+`src/update_notice.blood` decides when a new release is announced; the app shows the notice only while no
+session is active. See
 [`configuration.md`](configuration.md) for the operational details.
 
 All recording, cropping, encoding, preview decoding, and output stay local. Network access is limited to update checks and installer downloads. WinHTTP or URLSession sends the update request with the system proxy and a

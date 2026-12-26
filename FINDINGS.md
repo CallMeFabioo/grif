@@ -530,6 +530,9 @@ The [v0.1.5 release](https://github.com/CallMeFabioo/grif/releases/tag/v0.1.5) i
   then checks the downloaded installer's size and SHA-256 before launching it. The update tests
   include a Tear property that rejects altered manifest bytes. See [configuration](docs/configuration.md)
   for the switch, custom feed precedence and local polling interval.
+- **Update notification**, decided with the user on December 26, 2026: like Runeshot, Grif announces a
+  release found by the automatic check once per run, and keeps that only in memory. The notice waits for
+  an active session to end, so it cannot be recorded, and a click opens About. **Check now** does not notify.
 - **Upgrade evidence** covers two separate checks. Version 0.1.4 installed 0.1.5 from a local
   folder containing the downloaded public assets. The installed 0.1.5 then queried GitHub and
   reported that it was up to date. A direct upgrade from the public feed needs a newer release.

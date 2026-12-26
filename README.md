@@ -106,8 +106,9 @@ position before recording if a window has moved. Shortcut badges recognize only 
 and Ctrl+Z while the pointer is inside the active region.
 
 The installed app checks GitHub for updates five seconds after launch and every six hours after that.
-GitHub sees your IP address and the Grif version in the request. To review an update, open **About Grif…**
-from the tray or menu bar. Grif verifies the signed manifest before offering an update. When you choose **Install**,
+GitHub sees your IP address and the Grif version in the request. When a new version is out, Grif shows
+a notification once, never during a recording. Click it, or open **About Grif…** from the tray or menu bar,
+to review the update. Grif verifies the signed manifest before offering an update. When you choose **Install**,
 it downloads the package and checks its size and SHA-256. On macOS it also verifies the app's
 signing identity and version, replaces the app in place and reopens it. Grif needs write access
 to its enclosing folder. If you cannot update there, install the DMG manually.

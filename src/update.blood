@@ -2,7 +2,8 @@
 //!
 //! The packaging script publishes each release to a feed: the installer, `latest.json`,
 //! which names it, and `latest.json.sig`, the manifest's Ed25519 signature. A correctly signed
-//! manifest naming a strictly newer version is offered in the tray and About window.
+//! manifest naming a strictly newer version is offered in the tray and About window,
+//! and announced once (see `update_notice`).
 //!
 //! Only installed release copies look by themselves. The installer is run after its size and
 //! SHA-256 match the signed manifest; it asks this copy to close and starts the new one, which
