@@ -1,0 +1,8 @@
+allowBuilds:
+  esbuild: true
+  sharp: true
+  workerd: true
+
+# Astro runs on the Vite bundled with Vite+.
+overrides:
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000

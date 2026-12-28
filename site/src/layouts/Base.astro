@@ -1,0 +1,71 @@
+---
+import "@fontsource-variable/host-grotesk/wght.css";
+import "@fontsource-variable/inter/wght.css";
+import textFont from "@fontsource-variable/host-grotesk/files/host-grotesk-latin-wght-normal.woff2?url";
+import "../styles/global.css";
+import type { Copy } from "../i18n/types";
+
+interface Props {
+  copy: Copy;
+  title: string;
+  indexed?: boolean;
+}
+
+const { copy, title, indexed = true } = Astro.props;
+const url = (path: string) => new URL(path, Astro.site).href;
+const schema = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "Grif",
+  description: copy.description,
+  url: url(copy.path),
+  image: url(copy.shareImage),
+  applicationCategory: "UtilitiesApplication",
+  operatingSystem: "Windows 11, macOS 15",
+  inLanguage: copy.locale,
+  license: "https://opensource.org/license/mit",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  author: { "@type": "Person", name: "Fábio de Carvalho", url: "https://fabiodecarvalho.dev" },
+};
+---
+
+<!doctype html>
+<html lang={copy.locale}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <link rel="preload" href={textFont} as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#ffffff" />
+    {indexed ? (
+      <>
+        <meta name="description" content={copy.description} />
+        <link rel="canonical" href={url(copy.path)} />
+        <link rel="alternate" hreflang={copy.locale} href={url(copy.path)} />
+        <link rel="alternate" hreflang={copy.other.locale} href={url(copy.other.path)} />
+        <link rel="alternate" hreflang="x-default" href={url("/en/")} />
+        <meta property="og:type" content="website" />
+        <meta property="og:site_name" content="Grif" />
+        <meta property="og:title" content={title} />
+        <meta property="og:description" content={copy.description} />
+        <meta property="og:url" content={url(copy.path)} />
+        <meta property="og:locale" content={copy.locale === "en" ? "en_US" : "pt_BR"} />
+        <meta property="og:image" content={url(copy.shareImage)} />
+        <meta property="og:image:width" content="1200" />
+        <meta property="og:image:height" content="630" />
+        <meta property="og:image:alt" content={copy.shareAlt} />
+        <meta name="twitter:card" content="summary_large_image" />
+        <script is:inline type="application/ld+json" set:html={JSON.stringify(schema)} />
+      </>
+    ) : (
+      <meta name="robots" content="noindex" />
+    )}
+  </head>
+  <body>
+    <a class="skip" href="#main">
+      {copy.skip}
+    </a>
+    <slot />
+  </body>
+</html>

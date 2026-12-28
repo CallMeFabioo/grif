@@ -1,0 +1,31 @@
+{
+  "name": "grif-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "astro build",
+    "check": "astro sync && vp check && astro check",
+    "test": "vp test run",
+    "test:browser": "playwright test",
+    "share-images": "astro build && node scripts/share-images.ts",
+    "deploy": "astro build && cf deploy ./dist"
+  },
+  "dependencies": {
+    "@fontsource-variable/host-grotesk": "6.0.0",
+    "@fontsource-variable/inter": "6.0.0",
+    "astro": "7.5.3"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "@playwright/test": "1.66.1",
+    "cf": "1.4.0",
+    "typescript": "6.0.3",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000",
+    "vite-plus": "1.12.0"
+  },
+  "engines": {
+    "node": ">=24.22"
+  },
+  "packageManager": "pnpm@11.3.0"
+}

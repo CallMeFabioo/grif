@@ -1,0 +1,118 @@
+---
+import { GROUPS } from "../i18n/groups";
+import type { Copy } from "../i18n/types";
+import Base from "../layouts/Base.astro";
+import Group from "./Group.astro";
+import Heading from "./Heading.astro";
+import Hero from "./Hero.astro";
+import Logo from "./Logo.astro";
+
+interface Props {
+  copy: Copy;
+}
+
+const { copy } = Astro.props;
+const { menu, other, privacy, shortcuts, systems } = copy;
+const repository = "https://github.com/CallMeFabioo/grif";
+// The script changes these to the files of the latest version.
+const latest = `${repository}/releases/latest`;
+---
+
+<Base copy={copy} title={copy.title}>
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href={copy.path}>
+        <Logo />
+        Grif
+      </a>
+      <nav aria-label={copy.menuLabel}>
+        <a href="#features">{menu.features}</a>
+        <a href="#shortcuts">{menu.shortcuts}</a>
+        <a href="#privacy">{menu.privacy}</a>
+      </nav>
+      <a class="language" href={other.path} lang={other.locale} hreflang={other.locale}>
+        {other.label}
+      </a>
+      <a class="button primary" href="#download">
+        {copy.download}
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <Hero copy={copy} />
+
+    <div class="frame">
+      <div id="features">
+        {GROUPS.map((group) => (
+          <Group copy={copy} group={group} />
+        ))}
+      </div>
+
+      <section class="split" id="shortcuts">
+        <Heading title={shortcuts.title} lead={shortcuts.lead} />
+        <div>
+          <dl>
+            {shortcuts.rows.map(({ keys, drag, action }) => (
+              <>
+                <dt>
+                  {keys.map((key) => (
+                    <kbd>{key}</kbd>
+                  ))}
+                  {drag}
+                </dt>
+                <dd>{action}</dd>
+              </>
+            ))}
+          </dl>
+          <p class="note">{shortcuts.mac}</p>
+        </div>
+      </section>
+
+      <section class="split" id="privacy">
+        <Heading title={privacy.title} />
+        <p>
+          {privacy.text} <a href={repository}>{privacy.source}</a>
+        </p>
+      </section>
+    </div>
+
+    <section class="download" id="download">
+      <div class="download-inner">
+        <h2>
+          {systems.title}
+          <span data-version></span>
+        </h2>
+        <div class="cards">
+          <div class="card" id="windows">
+            <h3>Windows</h3>
+            <p>{systems.windows.text}</p>
+            <a class="button primary large" href={latest} data-download="windows">
+              {systems.windows.download}
+            </a>
+          </div>
+          <div class="card dark" id="macos">
+            <h3>macOS</h3>
+            <p>{systems.macos.text}</p>
+            <a class="button plain large" href={latest} data-download="macos">
+              {systems.macos.download}
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>
+      {copy.madeBy}&nbsp;<a href="https://fabiodecarvalho.dev">Fábio de Carvalho</a>
+    </p>
+    <p>
+      <a href={repository}>GitHub</a>
+      <a href="https://runeshot.app">Runeshot</a>
+    </p>
+  </footer>
+
+  <script is:inline type="application/json" id="page-text" set:html={JSON.stringify(copy.client)} />
+  <script src="../scripts/main.ts"></script>
+</Base>

@@ -1,0 +1,8 @@
+node_modules/
+.astro/
+.cloudflare/
+.wrangler/
+.env*
+dist/
+test-results/
+playwright-report/

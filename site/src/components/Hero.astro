@@ -1,0 +1,51 @@
+---
+import type { Copy } from "../i18n/types";
+
+interface Props {
+  copy: Copy;
+}
+
+const { hero, client } = Astro.props.copy;
+---
+
+<section class="hero">
+  <canvas class="field" data-field aria-hidden="true"></canvas>
+  <div class="hero-inner">
+    <div>
+      <h1>{hero.title}</h1>
+      <p class="pitch">{hero.text}</p>
+      <div class="actions">
+        <a class="button primary large" href="#windows" data-offer>
+          {hero.download}&nbsp;<span>Windows</span>
+        </a>
+        <a class="button plain large" href="#macos" data-offer>
+          <span>macOS</span>
+        </a>
+      </div>
+    </div>
+    <div class="stage" data-recorder>
+      <div class="screen">
+        <canvas width="1440" height="960" role="img" aria-label={hero.demo}></canvas>
+        <!-- The labels are the app's own, which is only in English. -->
+        <div class="bar" data-bar data-phase="ready">
+          <span class="light" aria-hidden="true"></span>
+          <div class="clock">
+            <span data-time>00:00</span>
+            <span class="state" data-label>
+              Ready
+            </span>
+          </div>
+          <button type="button" data-first>
+            Play
+          </button>
+          <button type="button" data-second>
+            Cancel
+          </button>
+        </div>
+      </div>
+      <p class="hint" data-hint aria-live="polite">
+        {client.hints.ready}
+      </p>
+    </div>
+  </div>
+</section>

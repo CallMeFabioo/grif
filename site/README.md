@@ -1,0 +1,51 @@
+# Grif site
+
+The landing page for `grif.fabiodecarvalho.dev`, in Portuguese at `/` and in English at `/en/`. It is a static Astro site on its own assets-only Cloudflare Worker, with the same setup as the Runeshot site.
+
+## Work on it
+
+Use Node 24.22+ and pnpm. The browser tests use the installed Google Chrome.
+
+```powershell
+pnpm --dir site install --frozen-lockfile
+pnpm --dir site dev
+```
+
+Before a commit, run
+
+```powershell
+pnpm --dir site check         # format, lint and types, with Vite+
+pnpm --dir site test          # unit tests
+pnpm --dir site test:browser  # builds, then opens the page at desktop and phone sizes
+```
+
+| Folder            | Contents                                                                                                 |
+| ----------------- | -------------------------------------------------------------------------------------------------------- |
+| `src/i18n`        | All the text. Change `pt.ts` and `en.ts` together. The types require the same keys in both.              |
+| `src/demo`        | The small Grif that records a drawn desktop. It backs the first screen.                                  |
+| `src/scripts`     | The downloads and the loop that repaints the page                                                        |
+| `src/components`  | Markup, with the styles in `src/styles`                                                                  |
+| `public/_headers` | Security policy and caching. It blocks inline scripts and styles, and every connection but GitHub's API. |
+
+The labels on the demo's controls (Play, Pause, Stop, Cancel) stay in English on both pages, because the app is only in English.
+
+Each feature shows a recording of the real app. The files are in `src/assets/clips`, one in each language, and `src/i18n/clips.ts` lists them. They show the drawn desktop, never a real one. **Pointer halo**, **Click rings**, **Shortcuts** and **Zoom** are GIFs that Grif saved. The others were filmed on Windows with a build of Grif that has one change: its overlays don't ask to stay out of captures (`OVERLAY_PRIVATE` in `native/grif_win.c`). Never release that build. Record a clip again when the part of the app that it shows changes.
+
+To add a feature, put its recordings in `src/assets/clips`, its still in `src/i18n/clips.ts`, its text in both languages and its place in `src/i18n/groups.ts`.
+
+After changing the first screen, run `pnpm --dir site share-images` to update the pictures shown when someone shares a link.
+
+## Releases
+
+A new version of Grif does not require a new version of the site. The page asks GitHub's API for the latest release and points the buttons to its installer and disk image, with the version and the sizes. If GitHub doesn't answer, the buttons open the page of the latest release. The page finds the files by the end of their names, `-windows-x64-setup.exe` and `-macos-arm64.dmg`, so change `src/scripts/release.ts` if those change.
+
+Requirements such as "Windows 11" are text in `src/i18n`. Update them when a release changes them.
+
+## Deploy
+
+The name and the domain come from `cloudflare.config.ts`. `pnpm --dir site run deploy` builds the site and publishes it from your computer. To check a deploy without credentials or changes:
+
+```powershell
+pnpm --dir site build
+pnpm --dir site exec cf deploy ./dist --dry-run
+```

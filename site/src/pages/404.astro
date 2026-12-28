@@ -1,0 +1,25 @@
+---
+// Both languages, because the address says nothing about the visitor.
+import Logo from "../components/Logo.astro";
+import { en } from "../i18n/en";
+import { pt } from "../i18n/pt";
+import Base from "../layouts/Base.astro";
+---
+
+<Base copy={pt} title={`${pt.notFound.title} | Grif`} indexed={false}>
+  <main id="main" class="missing">
+    <Logo />
+    {[pt, en].map(({ locale, path, notFound }, index) => {
+      const Title = index ? "h2" : "h1";
+      return (
+        <section lang={locale}>
+          <Title>{notFound.title}</Title>
+          <p>{notFound.text}</p>
+          <a class="button primary large" href={path}>
+            {notFound.back}
+          </a>
+        </section>
+      );
+    })}
+  </main>
+</Base>

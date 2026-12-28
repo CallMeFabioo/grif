@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://grif.fabiodecarvalho.dev/sitemap.xml

@@ -1,0 +1,48 @@
+---
+import { clipFor } from "../i18n/clips";
+import { GROUPS } from "../i18n/groups";
+import type { Copy } from "../i18n/types";
+import Heading from "./Heading.astro";
+
+interface Props {
+  copy: Copy;
+  group: (typeof GROUPS)[number];
+}
+
+const { copy, group } = Astro.props;
+const first = copy.features[group.features[0]].name;
+const { poster } = clipFor(group.features[0], copy.locale);
+---
+
+<section class="group" data-group={group.id}>
+  <Heading {...copy.groups[group.id]} />
+  <div class="pair">
+    <div class="figure">
+      <canvas
+        width="124"
+        height="96"
+        role="img"
+        aria-label={copy.client.figure.replace("{name}", first)}
+      ></canvas>
+      <video muted loop playsinline preload="none" poster={poster} aria-hidden="true"></video>
+    </div>
+    <div class="rows">
+      {group.features.map((id, index) => {
+        const clip = clipFor(id, copy.locale);
+        return (
+          <button
+            type="button"
+            data-feature={id}
+            data-clip={clip.video}
+            data-poster={clip.poster}
+            data-still={clip.still}
+            aria-pressed={index ? "false" : "true"}
+          >
+            <b>{copy.features[id].name}</b>
+            <span>{copy.features[id].text}</span>
+          </button>
+        );
+      })}
+    </div>
+  </div>
+</section>
