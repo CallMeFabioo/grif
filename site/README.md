@@ -43,7 +43,7 @@ Requirements such as "Windows 11" are text in `src/i18n`. Update them when a rel
 
 ## Deploy
 
-The name and the domain come from `cloudflare.config.ts`. `pnpm --dir site run deploy` builds the site and publishes it from your computer. To check a deploy without credentials or changes:
+Every push to `main` that changes `site/` checks, builds and publishes the site through Cloudflare's Workers Builds. The name and the domain come from `cloudflare.config.ts`. `pnpm --dir site run deploy` builds the site and publishes it from your computer. To check a deploy without credentials or changes:
 
 ```powershell
 pnpm --dir site build

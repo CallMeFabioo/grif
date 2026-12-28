@@ -5,6 +5,7 @@
 <p align="center"><strong>Record part of your screen as a GIF on Windows, with a first version for macOS.</strong></p>
 <p align="center">
   <a href="https://github.com/CallMeFabioo/grif/releases/latest"><strong>Download for Windows (.exe)</strong></a> ·
+  <a href="https://grif.fabiodecarvalho.dev">Website</a> ·
   <a href="https://github.com/CallMeFabioo/grif/blob/main/CHANGELOG.md">What's new</a> ·
   <a href="https://github.com/CallMeFabioo/grif/issues/new">Report a bug</a>
 </p>
