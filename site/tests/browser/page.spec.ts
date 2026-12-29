@@ -1,8 +1,8 @@
 import { answer, expect, FILES, test } from "./fixtures";
 
 const PAGES = [
-  { path: "/", lang: "pt-BR", other: "English", title: "Grave só o pedaço que importa." },
-  { path: "/en/", lang: "en", other: "Português", title: "Record just the part that matters." },
+  { path: "/", lang: "pt-BR", other: "English", title: "Da tela para a conversa." },
+  { path: "/en/", lang: "en", other: "Português", title: "From screen to chat." },
 ];
 const LATEST_PAGE = "https://github.com/CallMeFabioo/grif/releases/latest";
 
@@ -86,7 +86,7 @@ test.describe("on a Mac", () => {
     await page.goto("/");
     await expect(page.locator("[data-offer]").first()).toHaveText(/Baixar para\s+macOS/);
     await expect(page.locator("[data-offer]").first()).toHaveAttribute("href", /#macos$/);
-    await expect(page.locator("[data-offer]").last()).toHaveText("Windows");
+    await expect(page.locator("[data-offer]").last()).toHaveText(/Versão para\s+Windows/);
   });
 });
 

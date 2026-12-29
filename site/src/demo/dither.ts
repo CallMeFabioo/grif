@@ -1,11 +1,11 @@
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 const PALETTE = [
-  [255, 255, 255],
-  [255, 214, 196],
-  [255, 191, 88],
-  [246, 124, 124],
-  [233, 52, 52],
-  [150, 14, 34],
+  [249, 247, 240],
+  [237, 232, 251],
+  [227, 219, 249],
+  [213, 202, 245],
+  [202, 187, 242],
+  [184, 166, 237],
 ];
 
 /**
@@ -47,20 +47,5 @@ export function groupField(canvas: HTMLCanvasElement, time: number, seed: number
     (x, y) =>
       0.52 +
       0.42 * Math.sin(x * 2.6 + seed * 1.7 + time * 0.22) * Math.cos(y * 2.2 - time * 0.16 + seed),
-  );
-}
-
-/** The colors behind the first screen. They start after the text. */
-export function heroField(canvas: HTMLCanvasElement, time: number) {
-  const { offsetWidth, offsetHeight } = canvas;
-  const wave = (y: number) => 0.13 * Math.sin(y * 5 + time * 0.5);
-  dither(
-    canvas,
-    Math.ceil(offsetWidth / 5),
-    Math.ceil(offsetHeight / 5),
-    offsetWidth < 1000
-      ? (x, y) => (y - 0.5) * 2 + wave(x)
-      : (x, y) =>
-          (x - 0.5) * 1.75 + (y - 0.5) * 0.5 + wave(y) + 0.08 * Math.sin(x * 9 - time * 0.35),
   );
 }

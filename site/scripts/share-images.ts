@@ -20,8 +20,8 @@ for (const [name, path] of [
 ]) {
   await page.goto(`http://localhost:4323${path}`);
   await page.addStyleTag({
-    content: `.top nav, .language, .top .button, .actions, .hint { display: none !important }
-      .hero { height: 565px } .hero-inner { height: 100%; padding-block: 0 }`,
+    content: `.top nav, .language, .top .button, .actions, .guide, .bar { display: none !important }
+      .top-inner { height:76px } .hero-inner { height: 186px; padding: 0 0 15px } h1{font-size:66px} .screen {height: 442px}`,
   });
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(500);

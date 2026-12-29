@@ -1,11 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import {
-  areaBetween,
-  isLargeEnough,
-  MAX_SECONDS,
-  placeBar,
-  Recording,
-} from "../../src/demo/recording";
+import { areaBetween, isLargeEnough, MAX_SECONDS, Recording } from "../../src/demo/recording";
 
 test("a pause leaves no gap in the recording", () => {
   const recording = new Recording();
@@ -35,7 +29,7 @@ test("an empty recording shows the moment it started", () => {
 test("the limit counts only recorded time", () => {
   const recording = new Recording();
   recording.start(0);
-  recording.advance(40);
+  recording.advance(MAX_SECONDS / 2);
   expect(recording.full).toBe(false);
   recording.start(100);
   recording.advance(150);
@@ -49,32 +43,4 @@ test("a drag in any direction gives the same area", () => {
   expect(areaBetween([100, 80], [10, 20])).toEqual(area);
   expect(isLargeEnough(area)).toBe(true);
   expect(isLargeEnough(areaBetween([10, 20], [30, 90]))).toBe(false);
-});
-
-test("on a narrow phone, the controls don't cover the shop's button", () => {
-  const shop = { x: 40, y: 40, w: 400, h: 312 };
-  const button = 314;
-  for (const width of [272, 312, 342]) {
-    const { top } = placeBar(shop, width, { w: 254, h: 52 });
-    expect(top).toBeGreaterThan((button * width) / 720);
-  }
-});
-
-test("the controls stay on the stage", () => {
-  const bar = { w: 280, h: 52 };
-  const corners = [
-    { x: 40, y: 40, w: 400, h: 312 },
-    { x: 600, y: 300, w: 117, h: 144 },
-    { x: 3, y: 3, w: 714, h: 441 },
-    { x: 3, y: 3, w: 50, h: 40 },
-  ];
-  for (const width of [300, 342, 560, 720]) {
-    for (const area of corners) {
-      const { left, top } = placeBar(area, width, bar);
-      expect(left).toBeGreaterThanOrEqual(0);
-      expect(left + bar.w).toBeLessThanOrEqual(width);
-      expect(top).toBeGreaterThanOrEqual(0);
-      expect(top + bar.h).toBeLessThanOrEqual((width * 2) / 3);
-    }
-  }
 });

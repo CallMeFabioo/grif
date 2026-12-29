@@ -27,11 +27,18 @@ const latest = `${repository}/releases/latest`;
       </a>
       <nav aria-label={copy.menuLabel}>
         <a href="#features">{menu.features}</a>
-        <a href="#shortcuts">{menu.shortcuts}</a>
+
         <a href="#privacy">{menu.privacy}</a>
+        <a href={repository}>GitHub</a>
       </nav>
-      <a class="language" href={other.path} lang={other.locale} hreflang={other.locale}>
-        {other.label}
+      <a
+        class="language"
+        aria-label={other.label}
+        href={other.path}
+        lang={other.locale}
+        hreflang={other.locale}
+      >
+        {other.locale.slice(0, 2).toUpperCase()}
       </a>
       <a class="button primary" href="#download">
         {copy.download}
@@ -49,6 +56,17 @@ const latest = `${repository}/releases/latest`;
         ))}
       </div>
 
+      <section class="split extras">
+        <h2>{copy.extras.title}</h2>
+        <div>
+          {copy.extras.items.map(({ name, text }) => (
+            <details>
+              <summary>{name}</summary>
+              <p>{text}</p>
+            </details>
+          ))}
+        </div>
+      </section>
       <section class="split" id="shortcuts">
         <Heading title={shortcuts.title} lead={shortcuts.lead} />
         <div>

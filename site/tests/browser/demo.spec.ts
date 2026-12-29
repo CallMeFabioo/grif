@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 
@@ -34,44 +35,64 @@ const picture = (page: Page, selector: string) =>
 
 test("records, pauses, continues and shows the recording", async ({ page }) => {
   await page.goto("/");
-  await button(page, "Play").click();
+  await button(page, "Gravar").click();
   await expect(hint(page)).toContainText("Gravando");
   await expect(time(page)).toHaveText("00:01");
-  await button(page, "Pause").click();
+  await button(page, "Pausar").click();
   const paused = await time(page).textContent();
   await page.waitForTimeout(1200);
   await expect(time(page)).toHaveText(paused ?? "");
-  await button(page, "Play").click();
+  await button(page, "Continuar").click();
   await expect(time(page)).toHaveText("00:02");
-  await button(page, "Stop").click();
+  await button(page, "Parar").click();
   await expect(time(page)).toHaveText(/^[23],\d s$/);
-  await expect(page.locator("[data-label]")).toHaveText("400 × 312");
+  await expect(page.locator("[data-label]")).toHaveText("466 × 256");
+  await page.locator("[data-speed]").selectOption("2");
+  const pending = page.waitForEvent("download");
+  await button(page, "Baixar GIF").click();
+  const download = await pending;
+  const gif = await readFile(await download.path());
+  expect(gif.subarray(0, 6).toString()).toBe("GIF89a");
+  expect([gif.readUInt16LE(6), gif.readUInt16LE(8)]).toEqual([466, 256]);
+  const frames = await page.evaluate(async (encoded) => {
+    const data = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+    const decoder = new ImageDecoder({ data, type: "image/gif" });
+    await decoder.completed;
+    const { image } = await decoder.decode({ frameIndex: 1 });
+    return { count: decoder.tracks.selectedTrack?.frameCount, delay: image.duration };
+  }, gif.toString("base64"));
+  expect(frames.delay).toBe(50000);
+  expect(frames.count).toBeGreaterThanOrEqual(20);
+  expect(frames.count).toBeLessThan(35);
   await button(page, "De novo").click();
   await expect(time(page)).toHaveText("00:00");
-  await expect(button(page, "Play")).toBeVisible();
+  await expect(button(page, "Gravar")).toBeVisible();
 });
 
 test("a drag chooses another area", async ({ page }) => {
   await page.goto("/");
-  await drag(page, [0.9, 0.7], [0.6, 0.15], false);
+  await drag(page, [0.97, 0.1], [0.67, 0.65], false);
   await expect(hint(page)).toHaveText("Solte para confirmar a área.");
   await expect(page.locator("[data-bar]")).toBeHidden();
   await page.mouse.up();
-  await button(page, "Play").click();
-  await button(page, "Stop").click();
-  await expect(page.locator("[data-label]")).toHaveText(/^21[5-7] × 26[3-5]$/);
+  await button(page, "Gravar").click();
+  await button(page, "Parar").click();
+  const width = await stage(page).evaluate((canvas: HTMLCanvasElement) => canvas.width);
+  const dimensions = (await page.locator("[data-label]").innerText()).split(" × ").map(Number);
+  expect(Math.abs(dimensions[0]! - width * 0.3)).toBeLessThan(2);
+  expect(Math.abs(dimensions[1]! - 501 * 0.55)).toBeLessThan(2);
 });
 
 test("Esc and a small drag keep the area", async ({ page }) => {
   await page.goto("/");
-  await drag(page, [0.9, 0.7], [0.6, 0.15], false);
+  await drag(page, [0.97, 0.1], [0.67, 0.65], false);
   await page.keyboard.press("Escape");
   await page.mouse.up();
-  await drag(page, [0.8, 0.3], [0.83, 0.33]);
-  await expect(hint(page)).toHaveText("Clique em Play ou arraste outra área.");
-  await button(page, "Play").click();
-  await button(page, "Stop").click();
-  await expect(page.locator("[data-label]")).toHaveText("400 × 312");
+  await drag(page, [0.1, 0.1], [0.13, 0.13]);
+  await expect(hint(page)).toContainText("Arraste a moldura");
+  await button(page, "Gravar").click();
+  await button(page, "Parar").click();
+  await expect(page.locator("[data-label]")).toHaveText("466 × 256");
 });
 
 test("the controls stay on the stage and don't cover each other", async ({ page }) => {
@@ -89,6 +110,30 @@ test("the controls stay on the stage and don't cover each other", async ({ page 
       expect(bar.y + bar.height).toBeLessThanOrEqual(box.y + box.height + 1);
     }, `at ${width} px`).toPass({ timeout: 3000 });
   }
+});
+
+test("moves and resizes the crop, then restores the original area", async ({ page }) => {
+  await page.goto("/");
+  await expect(button(page, "Gravar")).toBeEnabled();
+  const frame = page.locator(".selection");
+  // Scrolling the stage into view changes viewport coordinates.
+  const bounds = () =>
+    frame.evaluate((box: HTMLElement) => ({
+      x: box.offsetLeft,
+      y: box.offsetTop,
+      width: box.offsetWidth,
+      height: box.offsetHeight,
+    }));
+  const before = await bounds();
+  await drag(page, [0.5, 0.5], [0.5, 0.38]);
+  const after = await bounds();
+  expect(after.y).toBeLessThan(before.y - 20);
+  expect(after.width).toBeCloseTo(before.width);
+  await stage(page).press("Shift+ArrowLeft");
+  await expect(page.locator("[data-label]")).toHaveText("458 × 256");
+  await button(page, "Redefinir").click();
+  await expect(page.locator("[data-label]")).toHaveText("466 × 256");
+  expect(await bounds()).toEqual(before);
 });
 
 test("a recording downloads and plays only when it is needed", async ({ page }) => {
@@ -172,11 +217,12 @@ test.describe("with reduced motion", () => {
     await page.goto("/");
     await page.waitForTimeout(500);
     const look = () =>
-      Promise.all(["[data-field]", "[data-recorder] canvas"].map((name) => picture(page, name)));
+      Promise.all(["[data-sample]", "[data-recorder] canvas"].map((name) => picture(page, name)));
+    await expect.poll(look).not.toContain(0);
     const before = await look();
     await page.waitForTimeout(500);
     expect(await look()).toEqual(before);
-    await button(page, "Play").click();
+    await button(page, "Gravar").click();
     await expect(time(page)).toHaveText("00:01");
     expect((await look())[1]).not.toBe(before[1]);
   });

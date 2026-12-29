@@ -2,26 +2,24 @@ import type { FeatureId, GroupId } from "./groups";
 
 export type Locale = "pt-BR" | "en";
 
-/** The words inside the drawn desktop. */
-export interface SceneText {
-  shop: string;
-  product: string;
-  price: string;
-  quantity: string;
-  add: string;
-  chat: string;
-  complaint: readonly [string, string];
-  request: string;
-  message: string;
-  clock: string;
-}
-
 /** What the scripts need. It goes to the page as JSON. */
 export interface ClientText {
-  scene: SceneText;
+  playSample: string;
+  pauseSample: string;
+  record: string;
+  pause: string;
+  resume: string;
+  stop: string;
+  reset: string;
+  save: string;
+  busy: string;
+  error: string;
+  animate: string;
+  freeze: string;
+  speed: string;
   hints: Record<"ready" | "selecting" | "recording" | "paused" | "saved", string>;
   again: string;
-  close: string;
+
   /** Has `{name}` where the feature goes. */
   figure: string;
 }
@@ -43,7 +41,9 @@ export interface Copy {
   menuLabel: string;
   menu: { features: string; shortcuts: string; privacy: string };
   download: string;
-  hero: { title: string; text: string; download: string; demo: string };
+  extras: { title: string; items: readonly { name: string; text: string }[] };
+  sample: { title: string; text: string; free: string; filename: string; caption: string };
+  hero: { title: string; end: string; other: string; text: string; download: string; demo: string };
   groups: Record<GroupId, { title: string; lead: string }>;
   features: Record<FeatureId, { name: string; text: string }>;
   shortcuts: {

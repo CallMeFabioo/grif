@@ -1,8 +1,7 @@
 import type { Rect } from "./draw";
-import { HEIGHT, WIDTH } from "./scene";
 
-/** The app stops a recording after this many seconds by default. */
-export const MAX_SECONDS = 60;
+/** Bound the work of encoding the demo in the browser. */
+export const MAX_SECONDS = 10;
 const SMALLEST = { w: 50, h: 40 };
 
 /** Intervals of the scene's clock. Pausing ends one and Play starts another. */
@@ -53,17 +52,3 @@ export const areaBetween = (
 });
 
 export const isLargeEnough = (area: Rect) => area.w >= SMALLEST.w && area.h >= SMALLEST.h;
-
-/** Where the controls go, in pixels: below the area, or inside it if there is no room. */
-export function placeBar(area: Rect, stageWidth: number, bar: { w: number; h: number }) {
-  const scale = stageWidth / WIDTH;
-  const gap = 6;
-  const bottom = (area.y + area.h) * scale;
-  const lowest = HEIGHT * scale - bar.h;
-  // On a phone, the controls may touch the area's edge instead of covering its middle.
-  const fits = lowest >= bottom - gap;
-  return {
-    left: Math.max(gap, Math.min(stageWidth - bar.w - gap, area.x * scale)),
-    top: fits ? Math.min(bottom + gap, lowest) : Math.max(gap, bottom - bar.h - gap),
-  };
-}

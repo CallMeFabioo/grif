@@ -1,4 +1,5 @@
-import { groupField, heroField } from "../demo/dither";
+import { groupField } from "../demo/dither";
+import { drawCrop, loaded, TRAM } from "../demo/scene";
 import { Recorder } from "../demo/recorder";
 import type { ClientText } from "../i18n/types";
 import { fetchRelease, formatSize, isMac } from "./release";
@@ -58,13 +59,53 @@ function start(text: ClientText) {
     return drawing;
   };
 
-  for (const canvas of all<HTMLCanvasElement>("[data-field]")) {
-    add(canvas, (time, calm) => heroField(canvas, calm ? 3 : time));
+  const sample = document.querySelector<HTMLCanvasElement>("[data-sample]");
+  const play = document.querySelector<HTMLButtonElement>("[data-play]");
+  const position = document.querySelector<HTMLElement>("[data-position]");
+  if (sample && play && position) {
+    const g = sample.getContext("2d")!;
+    let elapsed = 0;
+    let last = 0;
+    let playing = false;
+    const update = () => {
+      play.ariaLabel = playing ? text.pauseSample : text.playSample;
+      play.textContent = playing ? "Ⅱ" : "▶";
+      position.textContent = "00:0" + Math.floor(elapsed);
+      drawCrop(g, TRAM, elapsed);
+    };
+    play.disabled = true;
+    void loaded.then(
+      () => {
+        play.disabled = false;
+        update();
+      },
+      () => {
+        play.hidden = true;
+      },
+    );
+    play.onclick = () => {
+      playing = !playing;
+      last = performance.now() / 1000;
+      update();
+    };
+    const drawing = add(sample, (time) => {
+      if (!playing) return;
+      elapsed += Math.min(0.1, time - last);
+      last = time;
+      if (elapsed >= 4) {
+        elapsed = 0;
+        playing = false;
+      }
+      update();
+    });
+    drawing.onSight = () => {
+      last = performance.now() / 1000;
+    };
   }
 
   const stage = document.querySelector<HTMLElement>("[data-recorder]");
   const recorder = stage && new Recorder(stage, text);
-  if (recorder) add(recorder.canvas, (_, calm) => recorder.draw(calm));
+  if (recorder) add(recorder.canvas, () => recorder.draw());
 
   all("[data-group]").forEach((group, seed) => {
     const canvas = group.querySelector("canvas");
@@ -116,10 +157,10 @@ function start(text: ClientText) {
     const seconds = Math.min(0.1, (now - last) / 1000);
     last = now;
     const calm = motion.matches;
-    recorder?.advance(seconds, calm);
+    recorder?.advance(seconds);
     for (const drawing of drawings) {
       // The recorder answers to the visitor, so it repaints without motion too.
-      const moving = !calm || drawing.canvas === recorder?.canvas;
+      const moving = !calm || drawing.canvas === recorder?.canvas || drawing.canvas === sample;
       if (!drawing.stale && !(moving && drawing.visible)) continue;
       drawing.stale = false;
       drawing.paint(now / 1000, calm);
