@@ -230,7 +230,8 @@ h1 svg {
 .screen {
   position: relative;
   overflow: hidden;
-  height: max(310px, min(87vw, 355px), 36.84vw);
+  /* Keep the controls in view on wide screens while leaving sky above the tram. */
+  height: max(310px, min(87vw, 355px), clamp(30vw, 67svh, 36.84vw));
   background: #75c3ea url("/coast.webp") center / cover;
 }
 .screen canvas {
@@ -470,7 +471,21 @@ h1 svg {
 .extras details p {
   padding-bottom: 24px;
 }
-@media (max-width: 1199px) {
+@media (min-width: 961px) and (max-height: 1010px) {
+  .top-inner {
+    min-height: clamp(62px, 10svh, 98px);
+  }
+  .hero-inner {
+    padding-block: clamp(10px, 8svh - 44px, 36px) clamp(26px, 8svh - 26px, 54px);
+  }
+  h1 {
+    font-size: clamp(52px, min(6.2vw, 8.5svh), 86px);
+  }
+  .pitch {
+    margin: 0 0 clamp(12px, 4svh - 16px, 24px);
+  }
+}
+@media (max-width: 1260px) {
   .hero-inner {
     grid-template-columns: 51% 49%;
   }
@@ -572,6 +587,22 @@ h1 svg {
   }
   .transport strong {
     font-size: 16px;
+  }
+}
+@media (max-width: 960px) and (max-height: 735px) {
+  .top-inner {
+    min-height: 64px;
+  }
+  .hero-inner {
+    padding-block: 16px 20px;
+    gap: 24px;
+  }
+  .pitch {
+    margin-bottom: 12px;
+    font-size: 17px;
+  }
+  h1 {
+    font-size: clamp(40px, 12vw, 52px);
   }
 }
 @media (max-width: 359px) {

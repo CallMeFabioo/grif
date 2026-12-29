@@ -69,7 +69,8 @@ test("records, pauses, continues and shows the recording", async ({ page }) => {
   await expect(button(page, "Gravar")).toBeVisible();
 });
 
-test("a drag chooses another area", async ({ page }) => {
+test("a drag chooses another area", async ({ page, isMobile }) => {
+  if (!isMobile) await page.setViewportSize({ width: 1920, height: 930 });
   await page.goto("/");
   await drag(page, [0.97, 0.1], [0.67, 0.65], false);
   await expect(hint(page)).toHaveText("Solte para confirmar a área.");
@@ -77,10 +78,13 @@ test("a drag chooses another area", async ({ page }) => {
   await page.mouse.up();
   await button(page, "Gravar").click();
   await button(page, "Parar").click();
-  const width = await stage(page).evaluate((canvas: HTMLCanvasElement) => canvas.width);
+  const { width, height } = await stage(page).evaluate((canvas: HTMLCanvasElement) => ({
+    width: canvas.width,
+    height: canvas.height,
+  }));
   const dimensions = (await page.locator("[data-label]").innerText()).split(" × ").map(Number);
   expect(Math.abs(dimensions[0]! - width * 0.3)).toBeLessThan(2);
-  expect(Math.abs(dimensions[1]! - 501 * 0.55)).toBeLessThan(2);
+  expect(Math.abs(dimensions[1]! - height * 0.55)).toBeLessThan(2);
 });
 
 test("Esc and a small drag keep the area", async ({ page }) => {
@@ -93,6 +97,36 @@ test("Esc and a small drag keep the area", async ({ page }) => {
   await button(page, "Gravar").click();
   await button(page, "Parar").click();
   await expect(page.locator("[data-label]")).toHaveText("466 × 256");
+});
+
+test("recording and download controls fit the initial viewport without scrolling", async ({
+  page,
+  isMobile,
+}) => {
+  const sizes = isMobile
+    ? ([
+        [375, 667],
+        [390, 780],
+      ] as const)
+    : ([
+        [1920, 930],
+        [1366, 650],
+        [1536, 730],
+        [2560, 1080],
+      ] as const);
+  const bar = page.locator("[data-bar]");
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/");
+    await page.evaluate(() => document.fonts.ready);
+    await expect(button(page, "Gravar")).toBeEnabled();
+    await expect(bar).toBeInViewport({ ratio: 1 });
+    await button(page, "Gravar").click();
+    await button(page, "Parar").click();
+    await expect(button(page, "Baixar GIF")).toBeVisible();
+    await expect(bar).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  }
 });
 
 test("the controls stay on the stage and don't cover each other", async ({ page }) => {

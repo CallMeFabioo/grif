@@ -70,10 +70,11 @@ export class Recorder {
     this.canvas.addEventListener("keydown", (event) => this.#key(event));
     this.#speed.onchange = () => this.#update();
     new ResizeObserver(() => {
-      this.canvas.width = Math.min(
-        WIDTH,
-        Math.round((HEIGHT * this.canvas.offsetWidth) / this.canvas.offsetHeight),
-      );
+      // Cover the stage without stretching the scene. Keep the track and controls
+      // visible by cropping sky on wide screens and the sides on narrow ones.
+      const ratio = this.canvas.offsetWidth / this.canvas.offsetHeight;
+      this.canvas.width = Math.min(WIDTH, Math.round(HEIGHT * ratio));
+      this.canvas.height = Math.min(HEIGHT, Math.round(WIDTH / ratio));
       if (this.#state.phase === "ready") this.#fit();
       this.#place();
       this.draw();
@@ -94,10 +95,20 @@ export class Recorder {
     return (WIDTH - this.canvas.width) / 2;
   }
 
+  get #top() {
+    return HEIGHT - this.canvas.height;
+  }
+
   #fit() {
     const { x, y, w, h } = this.#area;
     const width = Math.min(w, this.canvas.width - 20);
-    this.#area = { x: clamp(x, this.#left + 10, WIDTH - this.#left - width - 10), y, w: width, h };
+    const height = Math.min(h, this.canvas.height - 16);
+    this.#area = {
+      x: clamp(x, this.#left + 10, WIDTH - this.#left - width - 10),
+      y: clamp(y, this.#top + 8, HEIGHT - height - 8),
+      w: width,
+      h: height,
+    };
   }
 
   advance(seconds: number) {
@@ -117,17 +128,18 @@ export class Recorder {
   draw() {
     if (!this.#loaded) return;
     const g = this.canvas.getContext("2d")!;
-    g.setTransform(1, 0, 0, 1, -this.#left, 0);
+    g.setTransform(1, 0, 0, 1, -this.#left, -this.#top);
     drawScene(g, this.#clock);
     const state = this.#state;
     if (state.phase !== "saved") return;
     g.resetTransform();
     g.fillStyle = "rgb(14 21 49 / 75%)";
-    g.fillRect(0, 0, this.canvas.width, HEIGHT);
+    g.fillRect(0, 0, this.canvas.width, this.canvas.height);
     const { x, y, w, h } = this.#area;
-    const scale = Math.min((this.canvas.width - 44) / w, 345 / h, 2);
+    const previewHeight = this.canvas.height * 0.76;
+    const scale = Math.min((this.canvas.width - 44) / w, (previewHeight - 35) / h, 2);
     g.save();
-    g.translate((this.canvas.width - w * scale) / 2, (380 - h * scale) / 2);
+    g.translate((this.canvas.width - w * scale) / 2, (previewHeight - h * scale) / 2);
     g.scale(scale, scale);
     g.beginPath();
     g.roundRect(0, 0, w, h, 8 / scale);
@@ -191,7 +203,7 @@ export class Recorder {
           w: clamp(w + dx * 8, 50, WIDTH - this.#left - x - 6),
           h: clamp(h + dy * 8, 40, HEIGHT - y - 6),
         }
-      : { x: x + dx * 8, y: clamp(y + dy * 8, 6, HEIGHT - h - 6), w, h };
+      : { x: x + dx * 8, y: y + dy * 8, w, h };
     this.#fit();
     this.#update();
   }
@@ -199,14 +211,14 @@ export class Recorder {
   #drag(down: PointerEvent) {
     if (down.button || !down.isPrimary || this.#state.phase !== "ready") return;
     const box = this.canvas.getBoundingClientRect();
-    const scale = HEIGHT / box.height;
+    const scale = this.canvas.height / box.height;
     const place = (event: PointerEvent): Point => [
       clamp(
         (event.clientX - box.left) * scale + this.#left,
         this.#left + 10,
         WIDTH - this.#left - 10,
       ),
-      clamp((event.clientY - box.top) * scale, 8, HEIGHT - 8),
+      clamp((event.clientY - box.top) * scale + this.#top, this.#top + 8, HEIGHT - 8),
     ];
     const before = this.#area;
     const { x, y, w, h } = before;
@@ -240,7 +252,7 @@ export class Recorder {
         else
           this.#area = {
             x: clamp(x + px - sx, this.#left + 10, WIDTH - this.#left - w - 10),
-            y: clamp(y + py - sy, 8, HEIGHT - h - 8),
+            y: clamp(y + py - sy, this.#top + 8, HEIGHT - h - 8),
             w,
             h,
           };
@@ -321,21 +333,22 @@ export class Recorder {
     const { x, y, w, h } = this.#area;
     const width = this.canvas.offsetWidth;
     const height = this.canvas.offsetHeight;
-    const scale = height / HEIGHT;
+    const scale = height / this.canvas.height;
+    const topEdge = (y - this.#top) * scale;
     Object.assign(this.#frame.style, {
       left: (x - this.#left) * scale + "px",
-      top: y * scale + "px",
+      top: topEdge + "px",
       width: w * scale + "px",
       height: h * scale + "px",
     });
     const saved = this.#state.phase === "saved";
     const bar = this.#bar;
     const center = saved ? width / 2 : (x + w / 2 - this.#left) * scale;
-    const bottom = saved ? height * 0.77 : (y + h) * scale;
+    const bottom = saved ? height * 0.77 : topEdge + h * scale;
     const limit = height - bar.offsetHeight - 6;
     const top =
       bottom > limit && !saved
-        ? Math.max(6, y * scale - bar.offsetHeight - 12)
+        ? Math.max(6, topEdge - bar.offsetHeight - 12)
         : Math.min(limit, bottom + 14);
     bar.style.left = clamp(center - bar.offsetWidth / 2, 4, width - bar.offsetWidth - 4) + "px";
     bar.style.top = top + "px";
