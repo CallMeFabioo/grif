@@ -1,5 +1,5 @@
 import { groupField } from "../demo/dither";
-import { drawCrop, loaded, TRAM } from "../demo/scene";
+import { setupStudio } from "../demo/studio";
 import { Recorder } from "../demo/recorder";
 import type { ClientText } from "../i18n/types";
 import { fetchRelease, formatSize, isMac } from "./release";
@@ -59,53 +59,22 @@ function start(text: ClientText) {
     return drawing;
   };
 
-  const sample = document.querySelector<HTMLCanvasElement>("[data-sample]");
-  const play = document.querySelector<HTMLButtonElement>("[data-play]");
-  const position = document.querySelector<HTMLElement>("[data-position]");
-  if (sample && play && position) {
-    const g = sample.getContext("2d")!;
-    let elapsed = 0;
-    let last = 0;
-    let playing = false;
-    const update = () => {
-      play.ariaLabel = playing ? text.pauseSample : text.playSample;
-      play.textContent = playing ? "Ⅱ" : "▶";
-      position.textContent = "00:0" + Math.floor(elapsed);
-      drawCrop(g, TRAM, elapsed);
-    };
-    play.disabled = true;
-    void loaded.then(
-      () => {
-        play.disabled = false;
-        update();
-      },
-      () => {
-        play.hidden = true;
-      },
-    );
-    play.onclick = () => {
-      playing = !playing;
-      last = performance.now() / 1000;
-      update();
-    };
-    const drawing = add(sample, (time) => {
-      if (!playing) return;
-      elapsed += Math.min(0.1, time - last);
-      last = time;
-      if (elapsed >= 4) {
-        elapsed = 0;
-        playing = false;
-      }
-      update();
-    });
-    drawing.onSight = () => {
-      last = performance.now() / 1000;
-    };
-  }
-
-  const stage = document.querySelector<HTMLElement>("[data-recorder]");
-  const recorder = stage && new Recorder(stage, text);
-  if (recorder) add(recorder.canvas, () => recorder.draw());
+  const studio = setupStudio(text, () => recorder.edited());
+  const recorder = new Recorder(
+    document.querySelector<HTMLElement>("[data-recorder]")!,
+    text,
+    studio.open,
+  );
+  add(recorder.canvas, () => recorder.draw());
+  const samples = new Set<Element>();
+  const watchPlayback = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (isIntersecting) samples.add(target);
+      else samples.delete(target);
+    }
+  });
+  watchPlayback.observe(studio.sample);
+  watchPlayback.observe(studio.message);
 
   all("[data-group]").forEach((group, seed) => {
     const canvas = group.querySelector("canvas");
@@ -157,10 +126,11 @@ function start(text: ClientText) {
     const seconds = Math.min(0.1, (now - last) / 1000);
     last = now;
     const calm = motion.matches;
-    recorder?.advance(seconds);
+    recorder.advance(seconds);
+    studio.advance(seconds, samples.has(studio.sample), samples.has(studio.message));
     for (const drawing of drawings) {
       // The recorder answers to the visitor, so it repaints without motion too.
-      const moving = !calm || drawing.canvas === recorder?.canvas || drawing.canvas === sample;
+      const moving = !calm || drawing.canvas === recorder.canvas;
       if (!drawing.stale && !(moving && drawing.visible)) continue;
       drawing.stale = false;
       drawing.paint(now / 1000, calm);
@@ -176,7 +146,14 @@ function start(text: ClientText) {
 /** Offers the Mac version first on a Mac. */
 function offerSystem() {
   const [first, second] = all<HTMLAnchorElement>("[data-offer]");
-  if (!first || !second || !isMac(navigator.userAgent, navigator.maxTouchPoints)) return;
+  const mac = isMac(navigator.userAgent, navigator.maxTouchPoints);
+  const id = mac ? "macos" : navigator.userAgent.includes("Windows") ? "windows" : null;
+  const card = id && document.getElementById(id);
+  if (card) {
+    card.classList.add("preferred");
+    card.parentElement?.prepend(card);
+  }
+  if (!first || !second || !mac) return;
   const [name, other] = [first, second].map((link) => link.querySelector("span"));
   if (!name || !other) return;
   [name.textContent, other.textContent] = [other.textContent, name.textContent];

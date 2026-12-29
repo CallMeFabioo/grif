@@ -1,0 +1,113 @@
+---
+import type { Copy } from "../i18n/types";
+import Logo from "./Logo.astro";
+interface Props {
+  copy: Copy;
+}
+const { client, demo, sample } = Astro.props.copy;
+---
+
+<section class="timing" id="editor">
+  <div class="timing-inner">
+    <div class="sample">
+      <div class="monitor">
+        <canvas width="466" height="256" aria-hidden="true" data-sample></canvas>
+      </div>
+      <div class="transport">
+        <button data-play type="button" aria-label={client.playSample}>
+          ▶
+        </button>
+        <strong data-source data-own={demo.own}>
+          {demo.sample}
+        </strong>
+        <span data-position>0 / 4 s</span>
+      </div>
+      <div class="timeline">
+        <canvas width="720" height="84" data-strip aria-hidden="true"></canvas>
+        <div class="range">
+          <i></i>
+        </div>
+        <input type="range" min="0" max="40" value="0" data-from aria-label={demo.start} />
+        <input type="range" min="0" max="40" value="40" data-to aria-label={demo.end} />
+      </div>
+      <div class="bounds">
+        <span>
+          {demo.start} <output data-start></output>
+        </span>
+        <button type="button" data-restore>
+          {demo.restore}
+        </button>
+        <span>
+          {demo.end} <output data-end></output>
+        </span>
+      </div>
+      <Logo />
+    </div>
+    <div class="edit-copy">
+      <h2>{sample.title}</h2>
+      <p>{sample.text}</p>
+      <div class="rates" role="group" aria-label={client.speed}>
+        {client.speed}
+        {[0.5, 1, 2].map((rate) => (
+          <button type="button" data-rate={rate} aria-pressed={rate === 1 ? "true" : "false"}>
+            {rate}×
+          </button>
+        ))}
+      </div>
+      <div class="actions">
+        <button type="button" class="button primary" data-export>
+          {demo.download}
+        </button>
+        <a href="#chat">{demo.skip} ↓</a>
+      </div>
+      <span role="status" data-error></span>
+    </div>
+  </div>
+</section>
+<section class="conversation" id="chat">
+  <div>
+    <h2>{demo.share}</h2>
+    <p>{demo.how}</p>
+    <div class="send-row">
+      <button type="button" class="attachment" data-attach aria-label={demo.attach} disabled>
+        <canvas width="192" height="106" aria-hidden="true"></canvas>
+        <span>{sample.filename}</span>
+      </button>
+      <svg viewBox="0 0 168 84" aria-hidden="true">
+        <path
+          d="M3 23C79 93 122 15 75 17C43 18 79 93 157 20M131 24L159 17L155 44"
+          stroke="currentColor"
+          stroke-width="4"
+          stroke-linecap="round"
+          fill="none"
+        />
+      </svg>
+    </div>
+  </div>
+  <div class="chat-window" data-drop>
+    <div class="chat-name">
+      <Logo />
+      {demo.chat}
+      <span aria-hidden="true">•••</span>
+    </div>
+    <div class="messages">
+      <p>{demo.message}</p>
+      <div class="target">{demo.drop}</div>
+      <div class="bubble" hidden>
+        <canvas width="466" height="256" aria-label={sample.filename} role="img"></canvas>
+        <div>
+          <button type="button" data-chat-play aria-label={client.playSample}>
+            ▶
+          </button>
+          <button type="button" data-remove>
+            {demo.remove}
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="local" aria-live="polite">
+      <span hidden>{demo.sent} </span>
+      {demo.local}
+    </div>
+  </div>
+</section>

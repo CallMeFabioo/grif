@@ -4,7 +4,7 @@ import Logo from "./Logo.astro";
 interface Props {
   copy: Copy;
 }
-const { hero, client, sample } = Astro.props.copy;
+const { hero, client, demo } = Astro.props.copy;
 ---
 
 <section class="hero">
@@ -57,6 +57,9 @@ const { hero, client, sample } = Astro.props.copy;
         ))}
       </div>
       <div class="bar" data-bar data-phase="ready">
+        <div class="reaction">
+          <Logo />
+        </div>
         <span class="light" aria-hidden="true"></span>
         <div class="clock">
           <span data-time>00:00</span>
@@ -77,6 +80,40 @@ const { hero, client, sample } = Astro.props.copy;
         </button>
       </div>
     </div>
+    <div class="tools" role="group" aria-label={demo.tools}>
+      {(["zoom", "halo", "mask", "replay"] as const).map((id, index) => (
+        <button
+          type="button"
+          data-tool={id}
+          aria-pressed={id === "replay" ? undefined : "false"}
+          disabled
+        >
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d={
+                [
+                  "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6M10 7v6M7 10h6",
+                  "M4 3l16 9-7 1 4 7-3 1-4-7-4 5Z",
+                  "M3 5h18v14H3zM3 12l7-7M4 19 18 5M12 19l9-9",
+                  "M4 5v6h6M4 11a8 8 0 1 1 2 7M12 8v5l3 2",
+                ][index]
+              }
+            />
+          </svg>
+          {demo[id]}
+        </button>
+      ))}
+    </div>
     <div class="guide">
       <button type="button" data-motion aria-label={client.freeze}>
         Ⅱ
@@ -84,27 +121,7 @@ const { hero, client, sample } = Astro.props.copy;
       <p id="instructions" data-hint aria-live="polite">
         {client.hints.ready}
       </p>
-    </div>
-  </div>
-</section>
-<section class="timing">
-  <div class="timing-inner">
-    <div class="sample">
-      <canvas width="466" height="256" aria-hidden="true" data-sample></canvas>
-      <div class="transport">
-        <button data-play type="button" aria-label={client.playSample}>
-          ▶
-        </button>
-        <strong>{sample.filename}</strong>
-        <span data-position>00:00</span>
-      </div>
-      <Logo />
-      <b>{sample.caption}</b>
-    </div>
-    <div>
-      <h2>{sample.title}</h2>
-      <p>{sample.text}</p>
-      <strong>{sample.free}</strong>
+      <a href="#editor">{demo.edit} ↓</a>
     </div>
   </div>
 </section>

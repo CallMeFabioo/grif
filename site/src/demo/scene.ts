@@ -105,10 +105,3 @@ export function drawScene(g: Context, t: number) {
     g.fill();
   }
 }
-
-export function drawCrop(g: Context, area: Rect, time: number) {
-  const sx = g.canvas.width / area.w,
-    sy = g.canvas.height / area.h;
-  g.setTransform(sx, 0, 0, sy, -area.x * sx, -area.y * sy);
-  drawScene(g, time);
-}

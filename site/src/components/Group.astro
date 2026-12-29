@@ -2,7 +2,6 @@
 import { clipFor } from "../i18n/clips";
 import { GROUPS } from "../i18n/groups";
 import type { Copy } from "../i18n/types";
-import Heading from "./Heading.astro";
 
 interface Props {
   copy: Copy;
@@ -15,7 +14,10 @@ const { poster } = clipFor(group.features[0], copy.locale);
 ---
 
 <section class="group" data-group={group.id}>
-  <Heading {...copy.groups[group.id]} />
+  <div class="group-title">
+    <h2>{copy.groups[group.id].title}</h2>
+    <p>{copy.groups[group.id].lead}</p>
+  </div>
   <div class="pair">
     <div class="figure">
       <canvas

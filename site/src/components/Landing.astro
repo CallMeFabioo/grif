@@ -5,6 +5,7 @@ import Base from "../layouts/Base.astro";
 import Group from "./Group.astro";
 import Heading from "./Heading.astro";
 import Hero from "./Hero.astro";
+import Studio from "./Studio.astro";
 import Logo from "./Logo.astro";
 
 interface Props {
@@ -12,14 +13,14 @@ interface Props {
 }
 
 const { copy } = Astro.props;
-const { menu, other, privacy, shortcuts, systems } = copy;
+const { demo, menu, other, privacy, shortcuts, systems } = copy;
 const repository = "https://github.com/CallMeFabioo/grif";
 // The script changes these to the files of the latest version.
 const latest = `${repository}/releases/latest`;
 ---
 
 <Base copy={copy} title={copy.title}>
-  <header class="top">
+  <header class="top" id="top">
     <div class="top-inner">
       <a class="brand" href={copy.path}>
         <Logo />
@@ -48,6 +49,7 @@ const latest = `${repository}/releases/latest`;
 
   <main id="main">
     <Hero copy={copy} />
+    <Studio copy={copy} />
 
     <div class="frame">
       <div id="features">
@@ -86,31 +88,63 @@ const latest = `${repository}/releases/latest`;
           <p class="note">{shortcuts.mac}</p>
         </div>
       </section>
-
-      <section class="split" id="privacy">
-        <Heading title={privacy.title} />
-        <p>
-          {privacy.text} <a href={repository}>{privacy.source}</a>
-        </p>
-      </section>
     </div>
-
+    <section id="privacy">
+      <div class="privacy-inner">
+        <div class="computer" aria-hidden="true">
+          <svg
+            viewBox="0 0 350 228"
+            fill="none"
+            stroke="#182555"
+            stroke-width="3"
+            stroke-linejoin="round"
+          >
+            <path fill="#a28be9" d="M30 50h242v129H30z" />
+            <path fill="#fffaf0" d="M28 38h244q12 0 12 12v129H16V50q0-12 12-12Z" />
+            <rect x="29" y="51" width="242" height="128" fill="#c2b1fc" />
+            <path fill="#9880e2" stroke="none" d="M31 169l62-43 35 27 63-50 78 44v31H31Z" />
+            <circle cx="67" cy="86" r="14" fill="#fff1ba" />
+            <path fill="#fffaf0" d="M3 179h295v8l-10 9H13l-10-9z" />
+            <path fill="#b29bfa" d="M122 179h54v6h-54z" />
+            <path fill="#ffcb50" d="M213 129h44l10 12h60v57H213z" />
+            <path fill="#ffe99e" d="M213 198l8-48h119l-9 48Z" />
+            <path stroke-width="8" d="M269 160v-8a12 12 0 0 1 24 0v8" />
+            <rect x="261" y="157" width="40" height="31" rx="4" fill="#ff5961" />
+            <path stroke-width="5" d="M281 168v10" />
+            <path stroke-width="5" stroke="#c51d2a" d="M309 62h24m-12-12v24M103 13h16m-8-8v16" />
+          </svg>
+          <Logo />
+        </div>
+        <div>
+          <h2>{privacy.title}</h2>
+          <p>{privacy.text}</p>
+          <a href={repository}>{privacy.source} ↗</a>
+        </div>
+      </div>
+    </section>
     <section class="download" id="download">
       <div class="download-inner">
-        <h2>
-          {systems.title}
-          <span data-version></span>
-        </h2>
+        <div class="download-title">
+          <Logo />
+          <h2>
+            {systems.title}
+            <span data-version></span>
+          </h2>
+        </div>
         <div class="cards">
           <div class="card" id="windows">
-            <h3>Windows</h3>
+            <h3>
+              Windows <span>{demo.forYou}</span>
+            </h3>
             <p>{systems.windows.text}</p>
-            <a class="button primary large" href={latest} data-download="windows">
+            <a class="button plain large" href={latest} data-download="windows">
               {systems.windows.download}
             </a>
           </div>
-          <div class="card dark" id="macos">
-            <h3>macOS</h3>
+          <div class="card" id="macos">
+            <h3>
+              macOS <span>{demo.forYou}</span>
+            </h3>
             <p>{systems.macos.text}</p>
             <a class="button plain large" href={latest} data-download="macos">
               {systems.macos.download}
@@ -128,6 +162,7 @@ const latest = `${repository}/releases/latest`;
     <p>
       <a href={repository}>GitHub</a>
       <a href="https://runeshot.app">Runeshot</a>
+      <a href="#top">{demo.back} ↑</a>
     </p>
   </footer>
 

@@ -1,3 +1,4 @@
+import { Clip, renderArea, type Cursor, type Effects } from "./clip";
 import type { ClientText } from "../i18n/types";
 import { clamp, type Point } from "./draw";
 import { downloadGif, outputSize } from "./export";
@@ -7,7 +8,7 @@ import { drawScene, HEIGHT, loaded, TRAM, WIDTH } from "./scene";
 type State =
   | { phase: "ready" | "selecting" }
   | { phase: "recording" | "paused"; recording: Recording }
-  | { phase: "saved"; recording: Recording };
+  | { phase: "saved"; clip: Clip };
 
 const find = <T extends Element>(root: Element, selector: string): T => {
   const element = root.querySelector<T>(selector);
@@ -35,7 +36,14 @@ export class Recorder {
   #loaded = false;
   #busy = false;
 
-  constructor(root: HTMLElement, text: ClientText) {
+  #effects: Effects = { zoom: false, halo: false };
+  #point: Point | undefined;
+  #path: Cursor[] = [];
+  readonly #tools: HTMLButtonElement[];
+  readonly #onClip: (clip: Clip) => void;
+
+  constructor(root: HTMLElement, text: ClientText, onClip: (clip: Clip) => void) {
+    this.#onClip = onClip;
     this.#text = text;
     this.canvas = find(root, "canvas");
     this.#frame = find(root, ".selection");
@@ -57,18 +65,44 @@ export class Recorder {
       this.#playing = !this.#playing;
       this.#update();
     };
+    this.#tools = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-tool]"));
+    for (const tool of this.#tools) tool.onclick = () => this.#apply(tool.dataset["tool"]!);
     this.#first.onclick = () => this.#firstAction();
     this.#second.onclick = () => {
       const state = this.#state;
       if (state.phase === "recording" || state.phase === "paused") this.#stop(state.recording);
       else {
-        if (state.phase === "ready") this.#area = TRAM;
+        if (state.phase === "ready") {
+          this.#area = TRAM;
+          this.#effects = { zoom: false, halo: false };
+          this.#point = undefined;
+          this.#path = [];
+        }
         this.#set({ phase: "ready" });
       }
     };
-    this.canvas.addEventListener("pointerdown", (event) => this.#drag(event));
+    const track = (event: PointerEvent) => {
+      if (this.#state.phase === "saved" || (!this.#effects.halo && !this.#effects.zoom)) return;
+      const box = this.canvas.getBoundingClientRect();
+      const scale = this.canvas.height / box.height;
+      const px = (event.clientX - box.left) * scale + this.#left;
+      const py = (event.clientY - box.top) * scale + this.#top;
+      const { x, y, w, h } = this.#area;
+      if (px >= x && px <= x + w && py >= y && py <= y + h) this.#point = [px, py];
+    };
+    this.canvas.addEventListener("pointermove", track);
+    this.canvas.addEventListener("pointerdown", (event) => {
+      track(event);
+      this.#drag(event);
+    });
     this.canvas.addEventListener("keydown", (event) => this.#key(event));
-    this.#speed.onchange = () => this.#update();
+    this.#speed.onchange = () => {
+      if (this.#state.phase === "saved") {
+        this.#state.clip.speed = Number(this.#speed.value);
+        this.#onClip(this.#state.clip);
+        this.edited();
+      }
+    };
     new ResizeObserver(() => {
       // Cover the stage without stretching the scene. Keep the track and controls
       // visible by cropping sky on wide screens and the sides on narrow ones.
@@ -111,13 +145,54 @@ export class Recorder {
     };
   }
 
+  edited() {
+    if (this.#state.phase !== "saved") return;
+    this.#elapsed = 0;
+    this.#speed.value = String(this.#state.clip.speed);
+    this.#update();
+  }
+
+  #apply(tool: string) {
+    const { x, y, w, h } = this.#area;
+    if (tool === "replay") {
+      const replay = new Recording();
+      replay.start(Math.max(0, this.#clock - 4));
+      replay.advance(this.#clock);
+      this.#stop(replay);
+      return;
+    }
+    if (tool === "mask") {
+      if (this.#effects.mask) delete this.#effects.mask;
+      else this.#effects.mask = { x: x + w * 0.18, y: y + h * 0.45, w: w * 0.27, h: h * 0.28 };
+    } else if (tool === "zoom" || tool === "halo") {
+      this.#effects[tool] = !this.#effects[tool];
+      this.#point = [x + w / 2, y + h / 2];
+    }
+    this.#update();
+  }
+
   advance(seconds: number) {
     const state = this.#state;
     if (state.phase === "saved") {
-      if (this.#playing) this.#elapsed += seconds * Number(this.#speed.value);
+      if (this.#playing) this.#elapsed += seconds;
       return;
     }
-    if (this.#playing || state.phase === "recording") this.#clock += seconds;
+    if (this.#playing || state.phase === "recording") {
+      const previous = this.#clock;
+      this.#clock += seconds;
+      if (previous < 0.2 && this.#clock >= 0.2 && state.phase === "ready") this.#update();
+    }
+    if (
+      this.#point &&
+      state.phase !== "paused" &&
+      this.#path.at(-1)?.point !== this.#point &&
+      (this.#effects.zoom || this.#effects.halo)
+    ) {
+      if (this.#path.at(-1)?.time === this.#clock) this.#path.pop();
+      this.#path.push({ time: this.#clock, point: this.#point });
+      // Keep pointer samples for replay and the whole active capture, even across pauses.
+      if (state.phase === "ready") this.#path = this.#path.filter((p) => p.time >= this.#clock - 4);
+    }
     if (state.phase === "recording") {
       state.recording.advance(this.#clock);
       if (state.recording.full) this.#stop(state.recording);
@@ -131,7 +206,11 @@ export class Recorder {
     g.setTransform(1, 0, 0, 1, -this.#left, -this.#top);
     drawScene(g, this.#clock);
     const state = this.#state;
-    if (state.phase !== "saved") return;
+    if (state.phase !== "saved") {
+      if (this.#effects.zoom || this.#effects.halo || this.#effects.mask)
+        renderArea(g, this.#area, this.#clock, this.#effects, this.#point);
+      return;
+    }
     g.resetTransform();
     g.fillStyle = "rgb(14 21 49 / 75%)";
     g.fillRect(0, 0, this.canvas.width, this.canvas.height);
@@ -145,29 +224,30 @@ export class Recorder {
     g.roundRect(0, 0, w, h, 8 / scale);
     g.clip();
     g.translate(-x, -y);
-    drawScene(g, state.recording.at(this.#elapsed));
+    state.clip.paint(g, state.clip.frameAt(this.#elapsed));
     g.restore();
   }
 
   #firstAction() {
     const state = this.#state;
     if (state.phase === "saved") {
-      void this.#download(state.recording);
+      void this.#download(state.clip);
     } else if (state.phase === "recording") {
       this.#set({ phase: "paused", recording: state.recording });
     } else if (state.phase === "ready" || state.phase === "paused") {
       const recording = state.phase === "paused" ? state.recording : new Recording();
+      if (this.#point) this.#path.push({ time: this.#clock, point: this.#point });
       recording.start(this.#clock);
       this.#set({ phase: "recording", recording });
     }
   }
 
-  async #download(recording: Recording) {
+  async #download(clip: Clip) {
     this.#busy = true;
     this.#update();
     let failed = false;
     try {
-      await downloadGif(this.#area, recording, Number(this.#speed.value));
+      await downloadGif(clip);
     } catch {
       failed = true;
     } finally {
@@ -180,7 +260,9 @@ export class Recorder {
   #stop(recording: Recording) {
     this.#elapsed = 0;
     this.#speed.value = "1";
-    this.#set({ phase: "saved", recording });
+    const clip = new Clip(this.#area, recording, { ...this.#effects }, this.#path.slice());
+    this.#set({ phase: "saved", clip });
+    this.#onClip(clip);
   }
 
   #set(state: State) {
@@ -205,6 +287,7 @@ export class Recorder {
         }
       : { x: x + dx * 8, y: y + dy * 8, w, h };
     this.#fit();
+    delete this.#effects.mask;
     this.#update();
   }
 
@@ -232,11 +315,19 @@ export class Recorder {
       edgeX && sx < x + w / 2 ? x + w : x,
       edgeY && sy < y + h / 2 ? y + h : y,
     ];
+    const oldMask = this.#effects.mask;
+    const masking = oldMask && sx >= x && sx <= x + w && sy >= y && sy <= y + h;
     const listening = new AbortController();
     const { signal } = listening;
     const finish = (keep: boolean) => {
       listening.abort();
       if (!keep || !isLargeEnough(this.#area)) this.#area = before;
+      if (
+        oldMask &&
+        (!keep || !this.#effects.mask || this.#effects.mask.w < 6 || this.#effects.mask.h < 6)
+      )
+        this.#effects.mask = oldMask;
+      if (this.#area !== before && !masking) delete this.#effects.mask;
       this.#set({ phase: "ready" });
     };
     this.canvas.setPointerCapture(down.pointerId);
@@ -246,7 +337,9 @@ export class Recorder {
         if (event.pointerId !== down.pointerId) return;
         const [px, py] = place(event);
         if (this.#state.phase === "ready" && Math.hypot(px - sx, py - sy) < 4 * scale) return;
-        if (!near) this.#area = areaBetween([sx, sy], [px, py]);
+        if (masking)
+          this.#effects.mask = areaBetween([sx, sy], [clamp(px, x, x + w), clamp(py, y, y + h)]);
+        else if (!near) this.#area = areaBetween([sx, sy], [px, py]);
         else if (edgeX || edgeY)
           this.#area = areaBetween(anchor, [edgeX ? px : x + w, edgeY ? py : y + h]);
         else
@@ -289,7 +382,20 @@ export class Recorder {
     const { phase } = state;
     const text = this.#text;
     this.#bar.dataset["phase"] = phase;
-    this.#hint.textContent = text.hints[phase];
+    document.documentElement.dataset["grif"] = phase;
+    for (const tool of this.#tools) {
+      const name = tool.dataset["tool"];
+      tool.disabled =
+        !this.#loaded || phase !== "ready" || (name === "replay" && this.#clock < 0.2);
+      if (name === "halo" || name === "mask" || name === "zoom")
+        tool.ariaPressed = String(Boolean(this.#effects[name]));
+    }
+    this.#hint.textContent =
+      phase === "ready" && this.#effects.mask
+        ? text.drawMask
+        : phase === "ready" && (this.#effects.zoom || this.#effects.halo)
+          ? text.track
+          : text.hints[phase];
     this.#frame.hidden = phase === "saved";
     this.#speed.hidden = phase !== "saved";
     this.#motion.disabled = phase === "recording" || phase === "selecting";
@@ -311,7 +417,13 @@ export class Recorder {
       this.#second.textContent = second;
       const { width, height } = outputSize(this.#area);
       this.#label.textContent = `${width} × ${height}`;
-      if ("recording" in state) this.#showTime(state.recording);
+      if (state.phase === "saved")
+        this.#time.textContent =
+          state.clip.duration.toLocaleString(document.documentElement.lang, {
+            minimumFractionDigits: 1,
+            maximumFractionDigits: 2,
+          }) + " s";
+      else if ("recording" in state) this.#showTime(state.recording);
       else this.#time.textContent = "00:00";
     }
     this.#place();
@@ -319,13 +431,7 @@ export class Recorder {
 
   #showTime(recording: Recording) {
     const seconds = recording.duration;
-    const value =
-      this.#state.phase === "saved"
-        ? (seconds / Number(this.#speed.value)).toLocaleString(document.documentElement.lang, {
-            minimumFractionDigits: 1,
-            maximumFractionDigits: 1,
-          }) + " s"
-        : "00:" + String(Math.floor(seconds)).padStart(2, "0");
+    const value = "00:" + String(Math.floor(seconds)).padStart(2, "0");
     if (this.#time.textContent !== value) this.#time.textContent = value;
   }
 

@@ -27,7 +27,7 @@ pnpm --dir site test:browser  # builds, then opens the page at desktop and phone
 | `src/components`  | Markup, with the styles in `src/styles`                                                                  |
 | `public/_headers` | Security policy and caching. It blocks inline scripts and styles, and every connection but GitHub's API. |
 
-The localized demo records up to ten seconds of the animated scene, without screen capture or uploads. The preview and the GIF encoder replay the same time intervals. The encoder loads on demand and limits the output to 500 × 320 pixels. The controls on the native app itself are in English.
+The localized demo records up to ten seconds of the animated scene, without screen capture or uploads. The preview, editor, practice chat and GIF encoder use the same selected frames. The editor starts with a four-second example. The scene offers zoom, cursor highlighting, a mask and replay of up to four seconds (separate from the desktop app’s replay settings). No message leaves the page. The encoder loads on demand and limits the output to 500 × 320 pixels. The controls on the native app itself are in English.
 
 Each feature shows a recording of the real app. The files are in `src/assets/clips`, one in each language, and `src/i18n/clips.ts` lists them. They show the drawn desktop, never a real one. **Pointer halo**, **Click rings**, **Shortcuts** and **Zoom** are GIFs that Grif saved. The others were filmed on Windows with a build of Grif that has one change: its overlays don't ask to stay out of captures (`OVERLAY_PRIVATE` in `native/grif_win.c`). Never release that build. Record a clip again when the part of the app that it shows changes.
 
