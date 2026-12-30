@@ -20,15 +20,7 @@ const repository = "https://github.com/CallMeFabioo/grif";
 const latest = `${repository}/releases/latest`;
 ---
 
-<Base
-  copy={copy}
-  title={
-    copy.locale === "en"
-      ? "Explore Grif · Interactive demo"
-      : "Conheça o Grif · Demonstração interativa"
-  }
-  demo
->
+<Base copy={copy} title={copy.title}>
   <div class="rail" aria-hidden="true">
     <svg viewBox="0 0 42 14" fill="#ff936e" shape-rendering="crispEdges">
       <path d="M0 3h18v9H0zM20 3h17l5 5v4H20z" />
@@ -41,7 +33,7 @@ const latest = `${repository}/releases/latest`;
   </div>
   <header class="top" id="top">
     <div class="top-inner">
-      <a class="brand" href={copy.path}>
+      <a class="brand" href="#top">
         <Logo />
         Grif
       </a>
@@ -54,7 +46,7 @@ const latest = `${repository}/releases/latest`;
       <a
         class="language"
         aria-label={other.label}
-        href={other.path + "demo/"}
+        href={other.path}
         lang={other.locale}
         hreflang={other.locale}
       >

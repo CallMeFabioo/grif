@@ -35,6 +35,13 @@ for (const line of (await readFile(join(root, "_headers"), "utf8")).split("\n"))
   }
 }
 
+// The site uses exact, permanent redirects for retired page addresses.
+const redirects = new Map<string, string>();
+for (const line of (await readFile(join(root, "_redirects"), "utf8")).split(/\r?\n/)) {
+  const [from, to, status] = line.split(/\s+/);
+  if (from && to && status === "301") redirects.set(from, to);
+}
+
 createServer(async (request, response) => {
   const { pathname } = new URL(request.url ?? "/", "http://localhost");
   for (const { prefix, headers } of rules) {
@@ -43,6 +50,11 @@ createServer(async (request, response) => {
         if (value === null) response.removeHeader(name);
         else response.setHeader(name, value);
       }
+  }
+  const destination = redirects.get(pathname);
+  if (destination) {
+    response.writeHead(301, { Location: destination }).end();
+    return;
   }
   const path = normalize(pathname.endsWith("/") ? `${pathname}index.html` : pathname);
   const read = async (file: string, status: number) => {

@@ -3,7 +3,7 @@
 import { chromium } from "@playwright/test";
 import { join } from "node:path";
 
-process.env["PORT"] = "4323";
+process.env["PORT"] = "4324";
 await import("./serve.ts");
 
 const browser = await chromium.launch({ channel: "chrome" });
@@ -18,13 +18,16 @@ for (const [name, path] of [
   ["pt", "/"],
   ["en", "/en/"],
 ]) {
-  await page.goto(`http://localhost:4323${path}`);
+  await page.goto(`http://localhost:4324${path}`);
   await page.addStyleTag({
     content:
-      ".lab nav, .toolbar, .drag, .systems, .lab footer { display: none !important } .lab {height:630px}",
+      ".top nav, .top .language, .top .button, .actions, .bar, .rail, .tools, .themes, .guide { display: none !important } .hero-inner {padding:24px 0 40px} .screen {height:400px}",
   });
   await page.evaluate(() => document.fonts.ready);
-  await page.locator(".area").waitFor();
+  await page.locator(".themes").waitFor({ state: "attached" });
+  await page.waitForFunction(
+    () => !document.querySelector("[data-first]")?.hasAttribute("disabled"),
+  );
   await page.screenshot({ path: join(import.meta.dirname, `../public/share-${name}.png`) });
 }
 await browser.close();

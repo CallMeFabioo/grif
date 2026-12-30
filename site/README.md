@@ -27,9 +27,9 @@ pnpm --dir site test:browser  # builds, then opens the page at desktop and phone
 | `src/components`  | Markup, with the styles in `src/styles`                                                                  |
 | `public/_headers` | Security policy and caching. It blocks inline scripts and styles, and every connection but GitHub's API. |
 
-The demo uses the same Blood module to paint the tram backdrop and the landscapes along the page. The tram uses the recording clock for deterministic playback and export. Decorative scenes only paint near the viewport and stay still with reduced motion. If WebAssembly cannot load, the tram runs over a static coastal background.
+The home page uses Blood to paint the tram backdrop and the landscapes along the page. The tram uses the recording clock for deterministic playback and export. Decorative scenes only paint near the viewport and stay still with reduced motion. If WebAssembly cannot load, the tram runs over a static coastal background.
 
-The localized demo records up to ten seconds of the animated scene, without screen capture or uploads. The preview, editor, practice chat and GIF encoder use the same selected frames. The editor starts with a four-second example. The scene offers zoom, cursor highlighting, a mask and replay of up to four seconds (separate from the desktop app’s replay settings). No message leaves the page. The encoder loads on demand and limits the output to 500 × 320 pixels. The controls on the native app itself are in English.
+The recorder captures up to ten seconds of the animated scene, without screen capture or uploads. The preview, editor, practice chat and GIF encoder use the same selected frames. The editor starts with a four-second example. The scene offers zoom, cursor highlighting, a mask and replay of up to four seconds (separate from the desktop app’s replay settings). No message leaves the page. The encoder loads on demand and limits the output to 500 × 320 pixels. The controls on the native app itself are in English.
 
 Each feature shows a recording of the real app. The files are in `src/assets/clips`, one in each language, and `src/i18n/clips.ts` lists them. They show the drawn desktop, never a real one. **Pointer halo**, **Click rings**, **Shortcuts** and **Zoom** are GIFs that Grif saved. The others were filmed on Windows with a build of Grif that has one change: its overlays don't ask to stay out of captures (`OVERLAY_PRIVATE` in `native/grif_win.c`). Never release that build. Record a clip again when the part of the app that it shows changes.
 
@@ -39,9 +39,7 @@ After changing the first screen, run `pnpm --dir site share-images` to update th
 
 ## Animated home page
 
-`/` and `/en/` run a pixel landscape and a three-second recorder locally. Click the sky for fireworks, change the lighting during a recording or move the frame before recording. The arrow keys move it, Shift speeds them up and Home restores the original area.
-
-Blood draws the scene, crops the selection and encodes thirty frames at 10 fps. The web and desktop encoders share `pkg/giflzw`. Astro supplies the text in `src/components/Home.astro`. The browser host in `src/lab` handles events, the canvas, playback and downloads. A dedicated worker runs the encoder. The Explore Grif link opens the tram demo at `/demo/` or `/en/demo/`. Its logo returns to the home page in the same language.
+The tram recorder is the home page in both languages. Old links to `/demo/` and `/en/demo/` redirect permanently to `/` and `/en/`. Choose a sky before recording. Drag the frame to move it or its edges to resize it. Arrow keys move the selection and Shift + arrow keys resize it.
 
 Cloudflare builds the site from the checked-in `lab/lab.wasm`. When changing Blood sources, rebuild the module from the repository root with Blood 0.0.23 and LLVM 21.1.8 on Windows, including `wasm-ld`. Windows CI checks that the module matches a clean build.
 

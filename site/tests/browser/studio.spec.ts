@@ -5,7 +5,7 @@ test("the timeline, chat and downloaded GIF use the same trimmed clip", async ({
   page,
   isMobile,
 }) => {
-  await page.goto("/demo/");
+  await page.goto("/");
   const strip = page.locator("[data-strip]");
   await strip.scrollIntoViewIfNeeded();
   const box = await strip.boundingBox();
@@ -52,7 +52,7 @@ test("the timeline, chat and downloaded GIF use the same trimmed clip", async ({
 });
 
 test("replay keeps the opaque mask when moving to the editor and chat", async ({ page }) => {
-  await page.goto("/demo/");
+  await page.goto("/");
   await page.locator('[data-tool="mask"]').click();
   const rect = await page.locator(".selection").boundingBox();
   if (!rect) throw new Error("Missing selection");
@@ -74,7 +74,7 @@ test("replay keeps the opaque mask when moving to the editor and chat", async ({
 });
 
 test("the mascot reacts to capture without animating under reduced motion", async ({ page }) => {
-  await page.goto("/demo/");
+  await page.goto("/");
   const mascot = page.locator(".reaction .logo-art");
   await page.locator("[data-first]").click();
   await expect(mascot).toBeVisible();

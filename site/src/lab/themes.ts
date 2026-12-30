@@ -1,4 +1,4 @@
-// The home page and tram share a choice for the lifetime of this tab.
+// Keep the chosen sky across languages for the lifetime of this tab.
 export function bindThemes(group: HTMLElement, change: (theme: number) => void) {
   const buttons = group.querySelectorAll("button");
   let selected = 0;

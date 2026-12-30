@@ -17,42 +17,6 @@ interface Lab {
     transition: number,
   ): void;
   glitter(dst: number, count: number, theme: number, samples: number, size: number): void;
-  paint(
-    dst: number,
-    count: number,
-    width: number,
-    height: number,
-    clock: number,
-    theme: number,
-    x: number,
-    y: number,
-    age: number,
-    rect: number,
-    size: number,
-    previous: number,
-    previousSize: number,
-    transition: number,
-    trail: number,
-    trailSize: number,
-  ): void;
-  crop(
-    dst: number,
-    count: number,
-    width: number,
-    rect: number,
-    size: number,
-    frames: number,
-    length: number,
-    index: number,
-  ): void;
-  gif(
-    frames: number,
-    length: number,
-    width: number,
-    height: number,
-    out: number,
-    capacity: number,
-  ): number;
 }
 
 export function open(module: WebAssembly.Module) {
@@ -64,11 +28,4 @@ export function open(module: WebAssembly.Module) {
     return ptr;
   }
   return { lab, alloc };
-}
-
-export interface Recording {
-  module: WebAssembly.Module;
-  frames: Uint32Array;
-  width: number;
-  height: number;
 }
