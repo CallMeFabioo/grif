@@ -3,6 +3,15 @@ interface Lab {
   memory: WebAssembly.Memory;
   __wasm_call_ctors(): void;
   blood_alloc(bytes: number, align: number): number;
+  journey(
+    dst: number,
+    count: number,
+    width: number,
+    scene: number,
+    clock: number,
+    shift: number,
+    age: number,
+  ): void;
   paint(
     dst: number,
     count: number,

@@ -1,0 +1,343 @@
+//! A lamplit study in front of a rainy mountain valley.
+namespace lab
+
+priv fn cabin_oval(v: View, mut dst: [u32], x: i32, y: i32, rx: i32, ry: i32, color: u32) {
+    let edge = rx * rx * ry * ry
+    for dy in -ry..=ry {
+        let dx2 = dy * dy * rx * rx
+        let dx = rx
+        while dx * dx * ry * ry + dx2 > edge { dx -= 1 }
+        box_at(v, mut dst, x - dx, y + dy, dx * 2 + 1, 1, color)
+    }
+}
+
+priv fn cabin_wall(v: View, mut dst: [u32], center: i32) {
+    box_at(v, mut dst, 0, 0, v.w, v.h, 0x201425)
+    for row in 0..14i32 {
+        let y = row * 10 + 4
+        for x in 0..((v.w + 7) / 8) {
+            let left = x * 8
+            let dx = left + 4 - center + 108
+            let dy = y - 69
+            let lamp = limit(200 - dx * dx / 90 - dy * dy / 40, 0, 200)
+            let base = blend(0x2b1c30, 0x452738, noise(row, 110))
+            let shade = blend(base, 0xae6551, lamp)
+            box_at(v, mut dst, left, y, 8, 9, shade)
+            box_at(v, mut dst, left, y, 8, 1, blend(shade, 0xe09878, 30))
+        }
+        for n in 0..(v.w / 12) {
+            let seed = row * 73 + n * 39
+            let x = noise(seed, v.w)
+            let grain = 2 + noise(seed * 37, 11)
+            let y1 = y + 2 + noise(seed + 16, 5)
+            box_at(v, mut dst, x, y1, grain, 1, 0x382238)
+        }
+    }
+    for n in -3i32..=3i32 {
+        let x = center + 155 + n * 302
+        box_at(v, mut dst, x, 2, 8, 136, 0x28172b)
+        box_at(v, mut dst, x, 2, 1, 136, 0x6a3d45)
+        box_at(v, mut dst, x + 5, 2, 1, 136, 0x44263a)
+    }
+    box_at(v, mut dst, 0, 0, v.w, 5, 0x261728)
+    box_at(v, mut dst, 0, 5, v.w, 1, 0x6f4244)
+    box_at(v, mut dst, 0, 6, v.w, 2, 0x483044)
+    box_at(v, mut dst, 0, 132, v.w, 5, 0x583346)
+    box_at(v, mut dst, 0, 137, v.w, 2, 0x291b31)
+    for y in 139..v.h {
+        let color = blend(0x352238, 0x4d2c3c, (y - 139) * 8)
+        box_at(v, mut dst, 0, y, v.w, 1, color)
+        if y == 146 || y == 156 { box_at(v, mut dst, 0, y, v.w, 1, 0x221729) }
+    }
+}
+
+priv fn cabin_window(v: View, mut dst: [u32], x: i32) {
+    let left = x - 71
+    let width: i32 = 150
+    box_at(v, mut dst, left - 6, 14, width + 14, 91, 0x1f1227)
+    box_at(v, mut dst, left - 5, 14, width + 10, 88, 0x925b53)
+    box_at(v, mut dst, left - 3, 16, width + 6, 83, 0x583347)
+    box_at(v, mut dst, left, 18, width, 78, 0x3b3154)
+    for y in 18..96i32 {
+        let color = blend(0x292343, 0x8c6888, (y - 18) * 4)
+        box_at(v, mut dst, left, y, width, 1, color)
+    }
+    // The clouds and three ridges break up the reflected light in the lake.
+    for n in 1..32i32 {
+        let xx = noise(n * 73, width - 30)
+        let y = 20 + noise(n * 67, 42)
+        let cloud = 6 + noise(n * 479, 24)
+        box_at(v, mut dst, left + xx, y, cloud, 1, blend(0x403558, 0x725475, (y - 18) * 4))
+    }
+    for dx in 0..width {
+        let far = 58 - wave(dx * 11 + 62) / 18 - wave(dx * 21) / 35 - wave(dx * 50) / 75
+        let middle = 70 - wave(dx * 9 + 600) / 17 - wave(dx * 23 + 250) / 32 - noise(dx, 3)
+        let near = 77 - wave(dx * 8) / 17 - wave(dx * 15 + 750) / 25 - noise(dx + 54, 3)
+        box_at(v, mut dst, left + dx, far, 1, 96 - far, 0x544267)
+        let ridge = far + 4 + wave(dx * 71) / 45
+        box_at(v, mut dst, left + dx, ridge, 1, middle - ridge, 0x4a3b61)
+        box_at(v, mut dst, left + dx, middle, 1, 96 - middle, 0x413751)
+        box_at(v, mut dst, left + dx, near, 1, 96 - near, 0x30283e)
+        let shore = 83 + wave(dx * 9) / 55
+        box_at(v, mut dst, left + dx, shore, 1, 96 - shore, blend(0x3e3550, 0x625176, noise(dx / 14, 100)))
+    }
+    // Distant shoreline lights and their reflection.
+    for n in 0..7i32 {
+        let xx = left + 87 + n * 4 + noise(n * 937, 3)
+        let y = 83 + wave((xx - left) * 9) / 55
+        dot(v, mut dst, xx, y - 1, 0xf1bb84)
+        dot(v, mut dst, xx + wave(v.time / 4 + n * 67) / 155, y + 2, 0x9b6e8b)
+        dot(v, mut dst, xx, y + 4 + noise(n * 39, 3), 0x705170)
+    }
+    for n in 0..55i32 {
+        let dx = 1 + (noise(n * 21 + 9, width - 5) + v.time / 83) % (width - 4)
+        let y = 18 + (noise(n * 19, 76) + v.time / (16 + n % 14)) % 77
+        let color = if n % 4 == 0 { 0x8b7399 } else { 0x67587d }
+        for i in 0..(2 + n % 4) {
+            if y + i < 96 { dot(v, mut dst, left + dx - i / 3, y + i, color) }
+        }
+    }
+    for n in 0..3i32 {
+        let seam = left + 49 * n
+        box_at(v, mut dst, seam, 18, 3, 79, 0x483042)
+        box_at(v, mut dst, seam + 2, 18, 1, 79, 0xa06358)
+        box_at(v, mut dst, seam + 4, 20, 1, 75, 0x302a46)
+    }
+    box_at(v, mut dst, left, 52, width, 2, 0x4c3346)
+    box_at(v, mut dst, left, 52, width, 1, 0x936057)
+    box_at(v, mut dst, left - 8, 96, width + 16, 3, 0xb47765)
+    box_at(v, mut dst, left - 8, 99, width + 16, 3, 0x603b4d)
+    box_at(v, mut dst, left - 6, 102, width + 12, 2, 0x312235)
+}
+
+priv fn cabin_books(v: View, mut dst: [u32], left: i32, top: i32, columns: i32) {
+    let span = columns * 7 + 9
+    box_at(v, mut dst, left - 4, top + 17, span + 8, 6, 0x2a1b2f)
+    box_at(v, mut dst, left - 4, top + 17, span + 8, 1, 0x8d544e)
+    box_at(v, mut dst, left - 4, top + 18, span + 8, 2, 0x623949)
+    for n in 0..columns {
+        let x = left + n * 7
+        let h = 9 + noise(left + n * 73, 9)
+        let y = top + 17 - h
+        let color: u32 = match noise(n * 41 + top, 6) {
+            0 => 0xae6958,
+            1 => 0x778679,
+            2 => 0x686688,
+            3 => 0xb78261,
+            4 => 0x92526b,
+            _ => 0x735063
+        }
+        box_at(v, mut dst, x, y, 6, h, 0x2d1d33)
+        box_at(v, mut dst, x + 1, y, 5, h - 1, color)
+        box_at(v, mut dst, x + 5, y + 1, 1, h - 2, blend(color, 0x300f20, 93))
+        box_at(v, mut dst, x + 1, y + 3, 3, 1, blend(color, 0xf1ba8d, 127))
+        box_at(v, mut dst, x + 1, top + 14, 3, 1, blend(color, 0xf1ba8d, 103))
+    }
+}
+
+priv fn cabin_plant(v: View, mut dst: [u32], x: i32, y: i32, size: i32) {
+    for branch in -2i32..=2i32 {
+        let height = size + noise(x + branch * 25, 9)
+        for i in 0..height {
+            let dx = branch * i / 4
+            dot(v, mut dst, x + dx, y - i, 0x7d805d)
+            if i >= 5 && i % 4 == 1 {
+                let side = if (i + branch) % 3 == 0 { -1 } else { 1 }
+                let leaf = if branch < 0 { 0x668570 } else { 0x456659 }
+                for j in 0..(3 + noise(i * 23 + branch, 4)) {
+                    box_at(v, mut dst, x + dx + j * side, y - i - j / 2, 2, 2, leaf)
+                    if j % 2 == 0 { dot(v, mut dst, x + dx + j * side, y - i - j / 2, 0x94a079) }
+                }
+            }
+        }
+    }
+    box_at(v, mut dst, x - 7, y, 14, 3, 0xd39271)
+    box_at(v, mut dst, x - 6, y + 3, 12, 5, 0xa15f56)
+    box_at(v, mut dst, x - 5, y + 8, 10, 2, 0x87505a)
+    box_at(v, mut dst, x - 5, y + 3, 2, 5, 0xb97763)
+    box_at(v, mut dst, x + 2, y + 3, 3, 6, 0x864c54)
+}
+
+priv fn cabin_picture(v: View, mut dst: [u32], x: i32, y: i32, width: i32, height: i32) {
+    let middle = x + width / 2
+    for dx in 0..width {
+        let rise = (width / 2 - (middle - x - dx).abs()) / 4
+        dot(v, mut dst, x + dx, y - rise, 0x9b6c61)
+    }
+    dot(v, mut dst, middle, y - width / 8 - 1, 0xd09874)
+    box_at(v, mut dst, x - 1, y + 2, width + 3, height, 0x28182c)
+    box_at(v, mut dst, x, y, width, height, 0x8b574f)
+    box_at(v, mut dst, x + 1, y + 1, width - 2, height - 2, 0x563648)
+    box_at(v, mut dst, x + 3, y + 3, width - 6, height - 6, 0x76607a)
+    cabin_oval(v, mut dst, middle + width / 6, y + height / 3, 3, 3, 0xd1a68d)
+    for dx in 3..(width - 3) {
+        let peak = height / 2 + wave(dx * 56) / 46
+        box_at(v, mut dst, x + dx, y + peak, 1, height - 3 - peak, 0x45415f)
+        let hill = height * 2 / 3 + wave(dx * 61 + 400) / 65
+        box_at(v, mut dst, x + dx, y + hill, 1, height - 3 - hill, 0x323043)
+    }
+}
+
+priv fn cabin_lamp(v: View, mut dst: [u32], x: i32) {
+    cabin_oval(v, mut dst, x + 3, 119, 20, 3, 0x523343)
+    cabin_oval(v, mut dst, x, 115, 13, 3, 0x6a4652)
+    box_at(v, mut dst, x - 11, 113, 22, 2, 0xb87761)
+    box_at(v, mut dst, x - 1, 71, 3, 44, 0x654354)
+    box_at(v, mut dst, x - 1, 73, 1, 41, 0xe5a471)
+    for y in 0..14i32 {
+        let w = 6 + y * 3 / 4
+        let shade = blend(0xe6a878, 0xffdda0, y * 13)
+        box_at(v, mut dst, x - w - 1, 62 + y, w * 2 + 2, 1, 0x714655)
+        box_at(v, mut dst, x - w, 62 + y, w * 2, 1, shade)
+        dot(v, mut dst, x - w / 2, 62 + y, 0xffe8ad)
+        dot(v, mut dst, x + w - 2, 62 + y, 0xd68b6c)
+    }
+    box_at(v, mut dst, x - 5, 61, 10, 1, 0xb77760)
+    box_at(v, mut dst, x - 16, 76, 32, 1, 0xf9bb80)
+    box_at(v, mut dst, x - 12, 77, 24, 1, 0xc87764)
+    box_at(v, mut dst, x + 11, 77, 1, 9, 0xe8af80)
+    dot(v, mut dst, x + 11, 86, 0xf5c58b)
+}
+
+priv fn cabin_computer(v: View, mut dst: [u32], x: i32) {
+    cabin_oval(v, mut dst, x + 4, 119, 32, 5, 0x553343)
+    box_at(v, mut dst, x - 24, 79, 49, 31, 0x30243b)
+    box_at(v, mut dst, x - 22, 77, 43, 35, 0xa46158)
+    box_at(v, mut dst, x - 21, 77, 40, 2, 0xe4a379)
+    box_at(v, mut dst, x - 24, 81, 2, 26, 0xbe7864)
+    box_at(v, mut dst, x - 19, 80, 35, 25, 0x533847)
+    box_at(v, mut dst, x - 17, 81, 31, 22, 0x252749)
+    for y in 82..102i32 {
+        let color = blend(0x423b66, 0x77648a, (y - 82) * 8)
+        box_at(v, mut dst, x - 17, y, 31, 1, color)
+    }
+    cabin_oval(v, mut dst, x + 4, 88, 4, 4, 0xefb788)
+    for dx in -17i32..14i32 {
+        let hill = 96 + wave(dx * 67) / 66
+        box_at(v, mut dst, x + dx, hill, 1, 102 - hill, 0x4e456e)
+        let front = 101 + wave(dx * 41 + 210) / 170
+        box_at(v, mut dst, x + dx, front, 1, 103 - front, 0x323557)
+    }
+    if v.time / 520 % 2 == 0 { dot(v, mut dst, x + 10, 108, 0xefc789) }
+    box_at(v, mut dst, x - 6, 112, 10, 4, 0x704551)
+    box_at(v, mut dst, x - 13, 115, 23, 2, 0xb47765)
+    box_at(v, mut dst, x - 19, 119, 36, 5, 0x643e4e)
+    box_at(v, mut dst, x - 17, 118, 32, 4, 0xca8c72)
+    for dx in -15i32..15i32 {
+        if dx % 3 != 0 {
+            dot(v, mut dst, x + dx, 119, 0x915863)
+            dot(v, mut dst, x + dx, 121, 0x975a60)
+        }
+    }
+    cabin_oval(v, mut dst, x + 27, 121, 4, 2, 0xb8796b)
+    dot(v, mut dst, x + 27, 120, 0xe7a181)
+}
+
+priv fn cabin_mug(v: View, mut dst: [u32], x: i32) {
+    cabin_oval(v, mut dst, x + 1, 120, 12, 2, 0x5d3a4a)
+    cabin_oval(v, mut dst, x, 118, 9, 2, 0xa16963)
+    box_at(v, mut dst, x + 5, 108, 4, 6, 0xd5a878)
+    box_at(v, mut dst, x + 5, 109, 3, 3, 0x6b4455)
+    box_at(v, mut dst, x - 5, 106, 11, 10, 0xd3a479)
+    box_at(v, mut dst, x - 4, 116, 9, 1, 0xae766a)
+    box_at(v, mut dst, x - 4, 108, 2, 6, 0xf2c58a)
+    box_at(v, mut dst, x + 3, 108, 2, 7, 0xb4776a)
+    cabin_oval(v, mut dst, x, 106, 5, 1, 0xf7d5a7)
+    box_at(v, mut dst, x - 3, 106, 7, 1, 0x674253)
+    for n in 0..16i32 {
+        let age = (v.time / 75 + n) % 24
+        let sway = wave(age * 37 - v.time / 3) / 66
+        let color = blend(0x6d5064, 0xe4c0a1, 170 - age * 7)
+        dot(v, mut dst, x + sway + age / 7, 103 - age, color)
+        if age < 9 { dot(v, mut dst, x + sway + 1, 103 - age, color) }
+    }
+}
+
+priv fn cabin_cat(v: View, mut dst: [u32], x: i32) {
+    cabin_oval(v, mut dst, x, 120, 33, 5, 0x4a3045)
+    cabin_oval(v, mut dst, x, 117, 31, 6, 0x94566a)
+    cabin_oval(v, mut dst, x, 115, 29, 5, 0xb37479)
+    box_at(v, mut dst, x - 21, 119, 42, 1, 0xd3908d)
+    let breath = if v.time / 480 % 4 == 2 { 1 } else { 0 }
+    cabin_oval(v, mut dst, x + 5, 106 - breath, 19, 10 + breath, 0x472c42)
+    cabin_oval(v, mut dst, x + 5, 105 - breath, 18, 9 + breath, 0xb07664)
+    cabin_oval(v, mut dst, x + 4, 103 - breath, 16, 7, 0xcf9071)
+    cabin_oval(v, mut dst, x + 8, 106, 10, 5, 0xb47a6d)
+    for n in 0..4i32 {
+        let dx = n * 5 - 2
+        let y = 98 + (n - 1).abs() - breath
+        box_at(v, mut dst, x + dx, y, 2, 2, 0x955e63)
+        dot(v, mut dst, x + dx + 1, y + 2, 0x9f6364)
+    }
+    cabin_oval(v, mut dst, x + 12, 113, 14, 3, 0x704352)
+    cabin_oval(v, mut dst, x + 11, 112, 14, 2, 0xbc786c)
+    for n in 0..3i32 {
+        box_at(v, mut dst, x + 9 + n * 4, 112, 2, 2, 0x9e6061)
+    }
+    cabin_oval(v, mut dst, x - 13, 107, 11, 8, 0x623e4c)
+    for y in 0..6i32 {
+        box_at(v, mut dst, x - 22, 96 + y, y + 1, 1, 0xb9796a)
+        box_at(v, mut dst, x - 8 - y, 96 + y, y + 1, 1, 0xb9796a)
+    }
+    box_at(v, mut dst, x - 21, 99, 2, 3, 0xd69382)
+    box_at(v, mut dst, x - 10, 99, 2, 3, 0xd69382)
+    cabin_oval(v, mut dst, x - 13, 107, 10, 7, 0xd19475)
+    cabin_oval(v, mut dst, x - 17, 110, 5, 3, 0xefb890)
+    box_at(v, mut dst, x - 20, 107, 3, 1, 0x59374b)
+    box_at(v, mut dst, x - 13, 107, 4, 1, 0x59374b)
+    dot(v, mut dst, x - 16, 109, 0x6f4055)
+    box_at(v, mut dst, x - 26, 109, 5, 1, 0xdb9d8a)
+    box_at(v, mut dst, x - 26, 111, 4, 1, 0xc7827b)
+    cabin_oval(v, mut dst, x - 7, 113, 5, 2, 0xe3a283)
+}
+
+priv fn cabin_desk(v: View, mut dst: [u32], x: i32) {
+    cabin_oval(v, mut dst, x, 155, 152, 6, 0x2a1a2d)
+    box_at(v, mut dst, x - 133, 131, 14, 26, 0x422739)
+    box_at(v, mut dst, x + 111, 130, 19, 25, 0x422739)
+    box_at(v, mut dst, x - 132, 131, 2, 26, 0x81504c)
+    box_at(v, mut dst, x + 114, 131, 2, 24, 0x81504c)
+    box_at(v, mut dst, x + 93, 131, 33, 17, 0x613745)
+    box_at(v, mut dst, x + 96, 134, 29, 11, 0x79504f)
+    box_at(v, mut dst, x + 106, 137, 8, 2, 0xc18966)
+    for y in 0..12i32 {
+        let width = 281 + y * 2
+        let shade = blend(0xa3685d, 0x74475a, y * 14)
+        box_at(v, mut dst, x - width / 2, 114 + y, width, 1, shade)
+    }
+    for n in 0..62i32 {
+        let dx = noise(n * 41, 279) - 138
+        let y = 115 + noise(n * 97, 10)
+        let shade = if n % 3 == 0 { 0xb77b64 } else { 0x936058 }
+        box_at(v, mut dst, x + dx, y, 2 + noise(n * 19, 9), 1, shade)
+    }
+    box_at(v, mut dst, x - 152, 126, 304, 2, 0xc68867)
+    box_at(v, mut dst, x - 151, 128, 302, 4, 0x81505a)
+    box_at(v, mut dst, x - 150, 132, 300, 2, 0x4a2b40)
+}
+
+priv fn cabin(v: View, mut dst: [u32]) {
+    let x = v.w / 2
+    cabin_wall(v, mut dst, x)
+    cabin_window(v, mut dst, x)
+    cabin_books(v, mut dst, x - 150, 22, 8)
+    cabin_books(v, mut dst, x + 91, 41, 7)
+    cabin_picture(v, mut dst, x - 194, 63, 29, 31)
+    cabin_picture(v, mut dst, x + 176, 30, 37, 39)
+    cabin_picture(v, mut dst, x + 228, 54, 25, 27)
+    cabin_books(v, mut dst, x - 337, 68, 13)
+    cabin_books(v, mut dst, x - 337, 104, 12)
+    cabin_books(v, mut dst, x + 270, 85, 12)
+    cabin_books(v, mut dst, x + 268, 110, 10)
+    cabin_picture(v, mut dst, x - 423, 43, 45, 49)
+    cabin_picture(v, mut dst, x + 394, 49, 37, 41)
+    cabin_plant(v, mut dst, x - 244, 111, 35)
+    cabin_plant(v, mut dst, x + 273, 92, 24)
+    cabin_desk(v, mut dst, x)
+    cabin_plant(v, mut dst, x - 132, 104, 19)
+    cabin_lamp(v, mut dst, x - 108)
+    cabin_computer(v, mut dst, x - 53)
+    cabin_mug(v, mut dst, x + 4)
+    cabin_cat(v, mut dst, x + 64)
+    cabin_plant(v, mut dst, x + 126, 105, 24)
+}

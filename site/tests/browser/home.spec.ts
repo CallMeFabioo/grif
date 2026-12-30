@@ -29,7 +29,10 @@ test("changes the landscape without autoplay, moves the crop and follows the lan
   await expect(page.getByRole("button", { name: "Record 3 s" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Português" })).toHaveAttribute("href", "/");
   const demo = await page.request.get("/demo/");
-  expect(demo.headers()["content-security-policy"]).not.toContain("wasm-unsafe-eval");
+  const policy = demo.headers()["content-security-policy"];
+  expect(policy).toContain("wasm-unsafe-eval");
+  expect(policy).toContain("media-src blob:");
+  expect(policy).not.toContain("'unsafe-eval'");
 });
 
 test("records only the chosen area and downloads three seconds of moving pixels", async ({

@@ -1,0 +1,286 @@
+/* Only the two localized tour routes load this sheet. */
+:root {
+  --cream: #fff8ea;
+  --apricot: #ffcf86;
+  --night: #110f2b;
+  --red: #ff967d;
+  --text: #d9d3ef;
+  --line: #d1b8ff30;
+  color: var(--cream);
+  background: var(--night);
+}
+body {
+  background:
+    radial-gradient(ellipse at 75% 0, #482864, transparent 62%) top / 100% 680px no-repeat,
+    radial-gradient(ellipse at 10% 42%, #33225488, transparent 58%) 0 0 / 100% 1450px,
+    var(--night);
+  isolation: isolate;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(circle at 18% 13%, #ffdcac 1px, transparent 1.5px) 0 0/193px 229px,
+    radial-gradient(circle at 47% 74%, #fff5 1px, transparent 1.5px) 0 0/127px 153px,
+    radial-gradient(circle at 81% 42%, #ffd8ee88 1px, transparent 1.5px) 0 0/281px 181px;
+  opacity: 0.55;
+}
+.top-inner {
+  border-color: var(--line);
+}
+.top .brand {
+  letter-spacing: -0.03em;
+}
+h1 span,
+.guide a,
+.edit-copy a,
+.privacy-inner a,
+details[open] summary {
+  color: var(--apricot);
+}
+h1 svg {
+  display: none;
+}
+h1 span::after {
+  content: "✦";
+  font-size: 0.42em;
+  vertical-align: top;
+  margin-left: 0.22em;
+  text-shadow: 0 0 22px #ffad63;
+}
+.top .button,
+.button.primary,
+.preferred .button,
+.card .button {
+  color: var(--night);
+  background: var(--cream);
+  box-shadow: 0 4px #af9ed6;
+}
+.button,
+.tools button,
+.rates button {
+  border-radius: 12px;
+}
+.actions .plain,
+.tools button,
+.rates button {
+  color: var(--cream);
+  background: #2a2147;
+  border: 1px solid #a998d275;
+  box-shadow: 0 3px #0d0a25;
+}
+.button:hover,
+.top .button:hover,
+.card .button:hover,
+.tools button:hover,
+.rates button:hover,
+:is(.tools, .rates) button[aria-pressed="true"] {
+  color: var(--night);
+  background: var(--apricot);
+  box-shadow: 0 4px #a36670;
+}
+.screen {
+  background: #171440;
+}
+.screen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(#21153d77, transparent 12%, transparent 84%, var(--night));
+}
+.bar,
+.selection {
+  z-index: 1;
+}
+.tools,
+.guide,
+.timing,
+#privacy,
+.download {
+  background: transparent;
+}
+.tools,
+.guide {
+  background-color: var(--night);
+}
+.guide button {
+  background: #493865;
+}
+.sample,
+.chat-window,
+.attachment,
+kbd {
+  --text: #504467;
+  --red: #aa344e;
+  color: #211939;
+  background: var(--cream);
+  border-color: #5f4f87;
+  box-shadow:
+    0 5px #534073,
+    0 20px 60px #09062366;
+}
+.sample::before,
+.sample::after {
+  color: var(--apricot);
+}
+.chat-name {
+  background: #ffdea4;
+}
+.messages {
+  background-color: #f4ebff;
+}
+.panorama,
+.figure canvas {
+  image-rendering: pixelated;
+  width: 100%;
+}
+.panorama {
+  height: clamp(180px, 25vw, 380px);
+  mask-image: linear-gradient(transparent, black 14%, black 90%, transparent);
+}
+.panorama[data-landscape="cabin"] {
+  mask-image: none;
+  border-block: 4px solid #090922;
+}
+.figure {
+  background: linear-gradient(#382962, #191433 65%);
+  align-items: start;
+  overflow: hidden;
+  border: 1px solid #a082c075;
+  box-shadow:
+    0 8px #0a0820,
+    0 0 64px #a574ff15;
+}
+.figure video {
+  margin-top: 5%;
+  border: 2px solid #c8b4ed77;
+  box-shadow: 0 5px 20px #08082980;
+  border-radius: 12px;
+}
+.figure canvas {
+  inset: auto 0 0;
+  height: 40%;
+  mask-image: linear-gradient(transparent, black 35%);
+  border-radius: 0;
+}
+.group:nth-child(even) canvas {
+  filter: none;
+}
+#features {
+  counter-reset: stop;
+}
+.group {
+  counter-increment: stop;
+}
+.group-title h2::before {
+  content: "✦  0" counter(stop);
+  display: block;
+  font: 650 15px var(--interface);
+  letter-spacing: 0.15em;
+  color: var(--apricot);
+  margin-bottom: 12px;
+}
+.group-title {
+  align-items: end;
+}
+.rows button::before {
+  border-color: #8e7dac;
+  border-radius: 4px;
+  transform: rotate(45deg);
+  width: 12px;
+  height: 12px;
+}
+.rows button:hover {
+  background: #ffffff0c;
+}
+.rows button[aria-pressed="true"] {
+  background: linear-gradient(110deg, #493062, #2e244d);
+  border-color: #f3b99588;
+  box-shadow: 0 3px #090823;
+}
+.rows button[aria-pressed="true"]::before {
+  background: var(--apricot);
+  box-shadow: 0 0 14px #ffae73;
+  border-color: var(--apricot);
+}
+.rows button[aria-pressed="true"] b {
+  color: var(--apricot);
+}
+kbd {
+  box-shadow: 0 3px #9d85aa;
+}
+.card,
+.card.preferred {
+  background: #251e44;
+  border: 1px solid #756393;
+  color: var(--cream);
+}
+.card.preferred {
+  background: linear-gradient(135deg, #50356c, #2b214a);
+  border-color: var(--apricot);
+  box-shadow: 0 6px #85576b;
+}
+.rail {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .button,
+  .rows button,
+  .tools button,
+  .rates button {
+    transition:
+      transform 0.18s,
+      background-color 0.18s;
+  }
+  .button:hover,
+  .tools button:hover,
+  .rates button:hover {
+    transform: translateY(-2px);
+  }
+  @supports (animation-timeline: scroll()) {
+    .rail {
+      display: block;
+      position: fixed;
+      pointer-events: none;
+      z-index: 5;
+      inset: auto 0 0;
+      background: repeating-linear-gradient(90deg, #a67796 0 3px, #301c46 3px 10px);
+      height: 4px;
+      border-top: 1px solid #ffcd90;
+    }
+    .rail svg {
+      position: absolute;
+      width: 42px;
+      bottom: 3px;
+      animation: ride linear both;
+      animation-timeline: scroll(root);
+      filter: drop-shadow(0 0 4px #15102c);
+    }
+    .panorama {
+      animation: arrive linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 85%;
+    }
+  }
+}
+@keyframes ride {
+  from {
+    left: 0;
+  }
+  to {
+    left: calc(100% - 42px);
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0.3;
+    clip-path: inset(0 0 25%);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0);
+  }
+}

@@ -3,5 +3,5 @@ Package {
     src: "src"
     caps: []
     deps: [Dep { name: "giflzw", source: .Path { path: "../../pkg/giflzw" } }]
-    ffi: Ffi { symbols: ["paint", "crop", "gif"] }
+    ffi: Ffi { symbols: ["journey", "paint", "crop", "gif"] }
 }

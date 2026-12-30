@@ -1,0 +1,246 @@
+//! A mountain lake, from the last light over the ridges to the fireflies on the shore.
+namespace lab
+
+priv fn woods_sky(v: View, mut dst: [u32], observatory: bool, moon: i32) {
+    for x in 0..v.w {
+        let curtain = 38 + wave(x * 3 + v.time / 28) / 16 + wave(x * 8 - v.time / 39) / 26
+        let folds = 95 + wave(x * 21) / 4 + wave(x * 77 + v.time / 19) / 9
+        for y in 0..94i32 {
+            let base = if y < 52 { blend(0x10142d, 0x3f315d, y * 5) }
+                else { blend(0x3f315d, 0xb6757a, (y - 52) * 5) }
+            let dx = x - moon
+            let dy = y - 33
+            let distance = dx * dx + dy * dy
+            let c = blend(base, 0xf5b599, limit(67 - distance / 30, 0, 67))
+            if observatory && y < curtain {
+                let falloff = curtain - y
+                let shine = limit(52 - falloff, 0, 52) * folds / 40
+                c = blend(c, if falloff < 6 { 0x89ffe0 } else { 0x48bfb1 }, shine)
+            }
+            if distance < 145 {
+                c = if distance < 124 { 0xffe3b8 } else { 0xfabf9e }
+                if (dx + 5) * (dx + 5) + (dy - 4) * (dy - 4) < 17 { c = 0xedbaaa }
+                if (dx - 3) * (dx - 3) + (dy + 3) * (dy + 3) < 8 { c = 0xfff2d3 }
+            }
+            dst[(y * v.w + x).to_u64()] = rgba(c)
+        }
+    }
+    for n in 1..(v.w / 2) {
+        let x = noise(n * 71, v.w)
+        let y = 3 + noise(n * 109, 73)
+        if (x - moon).abs() < 16 && (y - 33).abs() < 16 { continue }
+        let pulse = wave(n * 719 + v.time / 10)
+        let color = blend(0x554a73, 0xffe7bb, 58 + noise(n * 317, 110) + pulse / 5)
+        star(v, mut dst, x, y, if n % 23 == 0 { 1 } else { 0 }, color)
+    }
+}
+
+priv fn woods_mountains(v: View, mut dst: [u32]) {
+    for x in 0..v.w {
+        let space = 140 + v.w / 11
+        let range = (x + 92) / space
+        let peak = (x + 92) % space
+        let left = 39 + noise(range * 19 + 31, 14) + peak * (5 + noise(range + 14, 4)) / 13
+        let right = 39 + noise(range * 19 + 50, 14) + (space - peak) * (4 + noise(range * 3 + 7, 3)) / 13
+        let steep = left < right
+        let crest = std.num.min<i32>(left, right) + wave(x * 14) / 26 + wave(x * 31) / 73
+        let facet = blend(0x494064, 0x725473, if steep { 65 } else { 198 })
+        box_at(v, mut dst, x, crest, 1, 99 - crest, facet)
+        let drift = 21 + wave(x * 35) / 37 + noise(x * 9, 3) - crest / 4
+        box_at(v, mut dst, x, crest, 1, drift, blend(facet, 0xe3a7a9, 170))
+        if x % 3 == 0 {
+            dot(v, mut dst, x, crest + drift + noise(x * 97, 6), blend(facet, 0xe3a7a9, 65))
+        }
+        let ridge = 76 + wave(x * 6 + 147) / 24 + wave(x * 17) / 53 + noise(x * 37, 2)
+        box_at(v, mut dst, x, ridge, 1, 29, 0x373b59)
+        dot(v, mut dst, x, ridge, 0x5d526b)
+    }
+}
+
+priv fn woods_pine(v: View, mut dst: [u32], x: i32, base: i32, height: i32, shade: u32, light: u32) {
+    let tip = base - height
+    let tier = height / 5 + 2
+    let trunk = blend(shade, 0x533a42, 74)
+    box_at(v, mut dst, x - height / 35, tip + height / 2, 1 + height / 24, height / 2, trunk)
+    for y in 0..(height * 9 / 10) {
+        let branch = y % tier
+        let half = y / 8 + branch / 2
+        let left = half + noise(x * 51 + y / 2, 3) - 1
+        let right = half + noise(x * 111 - y / 2, 3) - 1
+        let color = blend(shade, light, 100 - branch * 96 / tier)
+        box_at(v, mut dst, x - left, tip + y, left + right + 1, 1, shade)
+        box_at(v, mut dst, x - left + 1, tip + y, left + 1, 1, color)
+        if branch + 2 >= tier {
+            dot(v, mut dst, x - left - 1, tip + y - 1, color)
+            dot(v, mut dst, x + right, tip + y - 1, color)
+        }
+    }
+}
+
+priv fn woods_water(v: View, mut dst: [u32], cabin: i32, moon: i32) {
+    for y in 104..v.h {
+        let water = blend(0x364a65, 0x13263c, (y - 104) * 5)
+        box_at(v, mut dst, 0, y, v.w, 1, water)
+        for n in 0..(v.w / 7) {
+            let seed = y * 823 + n * 19
+            let x = noise(seed, v.w) + wave(v.time / 14 + seed) / 91
+            let ripple = 35 + wave(seed * 31 + v.time / 8) / 8
+            let light = if (x - cabin).abs() < 15 && y > 122 { 0xd89b69 }
+                else if (x - moon).abs() < 9 + (y - 104) / 2 { 0xd7a3a8 }
+                else { 0x658597 }
+            box_at(v, mut dst, x, y, 1 + noise(seed * 53, 2 + (y - 98) / 5), 1, blend(water, light, ripple))
+        }
+    }
+    for x in 0..v.w {
+        let y = 112 + wave(x * 6 + 39) / 47 + wave(x * 14) / 64
+        let bank = 86 + wave(x * 6 + 147) / 35 + wave(x * 17) / 62
+        box_at(v, mut dst, x, bank, 1, y - bank, 0x263e50)
+        dot(v, mut dst, x, y, 0x61747b)
+    }
+    for x in 0..v.w {
+        let y = 102 + wave(x * 6 + 39) / 47 + wave(x * 14) / 64
+        if x % 5 == 0 {
+            woods_pine(v, mut dst, x, y + 4, 8 + noise(x * 17, 15), 0x2b4657, 0x627489)
+        }
+        if x % 9 == 0 {
+            woods_pine(v, mut dst, x, y + 8, 14 + noise(x * 23, 22), 0x20384a, 0x4c6d75)
+        }
+    }
+}
+
+priv fn woods_window(v: View, mut dst: [u32], x: i32, y: i32, size: i32) {
+    box_at(v, mut dst, x - 2, y - 1, size + 4, size + 3, 0x9a6252)
+    box_at(v, mut dst, x, y, size, size, 0xffca75)
+    box_at(v, mut dst, x + 1, y + 1, size - 2, size / 2, 0xffe5a2)
+    box_at(v, mut dst, x + size / 2, y, 1, size, 0x8c5348)
+    box_at(v, mut dst, x - 1, y + size, size + 2, 1, 0x442d3a)
+}
+
+priv fn woods_island(v: View, mut dst: [u32], x: i32, base: i32, radius: i32) {
+    for dx in -radius..=radius {
+        let depth = (radius * radius - dx * dx) * 12 / (radius * radius)
+        let col = x + dx
+        let top = base - depth + wave(col * 39) / 100
+        let bottom = base + depth / 2 + wave(col * 29) / 111
+        box_at(v, mut dst, col, top, 1, bottom - top, 0x283d4c)
+        if depth > 3 { dot(v, mut dst, col, top, 0x506268) }
+        if noise(col * 41, 5) == 0 {
+            box_at(v, mut dst, col, bottom - 1, 2, 1, 0x66777b)
+        }
+    }
+}
+
+priv fn woods_cabin(v: View, mut dst: [u32], x: i32, base: i32, width: i32) {
+    let side = width / 4
+    let eave = width / 2
+    let wall = base - eave
+    let ridge = wall - eave * 3 / 4
+    box_at(v, mut dst, x - width / 2, wall, width, eave, 0x72494a)
+    box_at(v, mut dst, x + width / 2 - side, wall, side, eave, 0x473344)
+    for row in 2..eave {
+        if row % 3 == 0 {
+            box_at(v, mut dst, x - width / 2, wall + row, width, 1, 0x553b43)
+        }
+    }
+    box_at(v, mut dst, x + side, ridge - 3, 4, 10, 0x5f454f)
+    box_at(v, mut dst, x + side - 1, ridge - 4, 6, 2, 0xb77560)
+    for row in 0..(wall - ridge + 2) {
+        let span = 1 + row * (width + 4) / (wall - ridge + 1)
+        box_at(v, mut dst, x - side / 2 - span / 2, ridge + row, span + side, 1, 0x312a42)
+        box_at(v, mut dst, x - side / 2 - span / 2, ridge + row, span, 1, blend(0x493249, 0xa36767, 175 - row * 5))
+        if row % 4 == 0 {
+            box_at(v, mut dst, x - side / 2 - span / 2 + 1, ridge + row, span / 2, 1, 0x99616d)
+        }
+    }
+    box_at(v, mut dst, x - width / 2 - 3, wall + 1, width + 6, 2, 0x29243b)
+    woods_window(v, mut dst, x - width / 3, wall + 5, width / 5)
+    box_at(v, mut dst, x + 1, base - eave / 2 - 3, width / 6, eave / 2 + 3, 0x372b40)
+    box_at(v, mut dst, x + 2, base - eave / 2 - 1, width / 6 - 2, 4, 0xffba69)
+    box_at(v, mut dst, x - width / 2 - 3, base, width + 6, 2, 0x263342)
+    for n in 0..12i32 {
+        let age = (v.time / 46 + n * 4) % 48
+        let dx = age / 2 + wave(age * 25 + n * 191) / 62
+        let c = blend(0x614e72, 0xb98694, limit(130 - age * 3, 0, 130))
+        box_at(v, mut dst, x + side + dx, ridge - 6 - age / 2, 2 + age / 6, 1 + age / 18, c)
+    }
+}
+
+priv fn woods_observatory(v: View, mut dst: [u32], x: i32, base: i32) {
+    box_at(v, mut dst, x - 23, base - 18, 47, 18, 0x746581)
+    box_at(v, mut dst, x + 13, base - 18, 11, 18, 0x4e4867)
+    for row in 0..23i32 {
+        let dy = 22 - row
+        let half = (23 * 23 - dy * dy).to_f32().sqrt().to_i32()
+        let y = base - 42 + row
+        box_at(v, mut dst, x - half, y, half * 2 + 1, 1, blend(0xaab7bf, 0x595370, row * 9))
+        box_at(v, mut dst, x + half / 3, y, half * 2 / 3, 1, 0x504964)
+        dot(v, mut dst, x - half + 1, y, 0xc7bbcb)
+        dot(v, mut dst, x - half / 2, y, 0xbea6bd)
+        if row > 4 { box_at(v, mut dst, x - row / 3, y, 4, 1, 0x262941) }
+    }
+    let tilt = wave(v.time / 30) / 130
+    for n in 0..14i32 {
+        let y = base - 37 - n + tilt * n / 9
+        box_at(v, mut dst, x + n - 3, y, if n > 9 { 9 } else { 7 }, 4, 0x444260)
+        box_at(v, mut dst, x + n - 2, y, if n > 9 { 8 } else { 6 }, 1, 0xc1b5c5)
+        if n == 13 { dot(v, mut dst, x + n + 5, y + 1, 0x9ef3e0) }
+    }
+    box_at(v, mut dst, x - 25, base - 20, 51, 3, 0x3c354e)
+    box_at(v, mut dst, x - 27, base - 1, 54, 3, 0x302f48)
+    woods_window(v, mut dst, x - 15, base - 14, 7)
+    woods_window(v, mut dst, x + 8, base - 14, 7)
+    box_at(v, mut dst, x - 3, base - 14, 8, 13, 0x39334c)
+    box_at(v, mut dst, x - 1, base - 12, 4, 3, 0xc29b83)
+    box_at(v, mut dst, x - 7, base + 2, 16, 2, 0x756279)
+}
+
+priv fn woods_foreground(v: View, mut dst: [u32], cabin: i32) {
+    for x in 0..v.w {
+        let d = (x - v.w / 2).abs()
+        let y = v.h - 7 - d * 30 / v.w + wave(x * 11) / 48 + wave(x * 4) / 48
+        box_at(v, mut dst, x, y, 1, v.h - y, 0x101e31)
+        if noise(x * 71, 5) < 2 {
+            box_at(v, mut dst, x, y, 1, 2 + noise(x, 4), 0x314854)
+        }
+        if x % 3 == 0 {
+            let height = 2 + noise(x * 87, 11)
+            for row in 0..height {
+                let dx = row * wave(x * 39 + v.time / 10) / 660
+                dot(v, mut dst, x + dx, y - row, if row > 2 { 0x263b4a } else { 0x172b3c })
+            }
+        }
+    }
+    for n in 0..(v.w / 19) {
+        let x = n * 19 + noise(n * 157 + 23, 14)
+        if (x - v.w / 2).abs() < v.w / 4 || (x - cabin).abs() < 43 { continue }
+        let height = 21 + noise(n * 89 + 7, 51)
+        woods_pine(v, mut dst, x, v.h - 3 - noise(n * 31 + 11, 15), height, 0x111f32, 0x3d5d62)
+    }
+    for n in 0..(v.w / 9) {
+        let x = noise(n * 63 + 7, v.w) + wave(n * 453 + v.time / 9) / 22
+        let y = 121 + noise(n * 61 + 11, 38) + wave(n * 331 - v.time / 7) / 45
+        let glow = wave(n * 719 + v.time / 4)
+        if glow > 80 {
+            star(v, mut dst, x, y, if glow > 236 { 1 } else { 0 }, blend(0x655348, 0xffe6a6, glow))
+        }
+    }
+}
+
+priv fn woods(v: View, mut dst: [u32], observatory: bool) {
+    let moon = if observatory { v.w * 27 / 100 } else { v.w * 67 / 100 }
+    let cabin = if observatory { v.w * 62 / 100 } else { v.w * 51 / 100 }
+    woods_sky(v, mut dst, observatory, moon)
+    woods_mountains(v, mut dst)
+    woods_water(v, mut dst, cabin, moon)
+    woods_island(v, mut dst, v.w * 28 / 100, 113, 22)
+    woods_cabin(v, mut dst, v.w * 28 / 100, 113, 25)
+    woods_island(v, mut dst, cabin, 123, 42)
+    if observatory { woods_observatory(v, mut dst, cabin, 122) }
+    else { woods_cabin(v, mut dst, cabin, 122, 44) }
+    let dock = cabin + 17
+    box_at(v, mut dst, dock - 5, 128, 8, 6, 0x493c4a)
+    box_at(v, mut dst, dock - 7, 130, 17, 3, 0x6a585b)
+    box_at(v, mut dst, dock - 7, 134, 2, 4, 0x292c44)
+    box_at(v, mut dst, dock + 8, 134, 2, 4, 0x292c44)
+    woods_foreground(v, mut dst, cabin)
+}

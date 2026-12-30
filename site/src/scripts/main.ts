@@ -1,4 +1,4 @@
-import { groupField } from "../demo/dither";
+import { landscapes } from "../demo/journey";
 import { setupStudio } from "../demo/studio";
 import { Recorder } from "../demo/recorder";
 import type { ClientText } from "../i18n/types";
@@ -76,13 +76,28 @@ function start(text: ClientText) {
   watchPlayback.observe(studio.sample);
   watchPlayback.observe(studio.message);
 
-  all("[data-group]").forEach((group, seed) => {
+  function landscape(canvas: HTMLCanvasElement) {
+    const drawing = add(canvas, () => {});
+    void landscapes.then((create) => {
+      if (!create) {
+        if (canvas.classList.contains("panorama")) canvas.hidden = true;
+        return;
+      }
+      const paint = create(canvas, canvas.dataset["landscape"]!);
+      drawing.paint = (time, calm) => paint(calm ? 2 : time, calm);
+      drawing.stale = true;
+    });
+    return drawing;
+  }
+  all<HTMLCanvasElement>(".panorama").forEach(landscape);
+
+  all("[data-group]").forEach((group) => {
     const canvas = group.querySelector("canvas");
     const video = group.querySelector("video");
     const buttons = all<HTMLButtonElement>("[data-feature]", group);
     let chosen = buttons[0];
     if (!canvas || !video) return;
-    const drawing = add(canvas, (time, calm) => groupField(canvas, calm ? 2 : time, seed));
+    const drawing = landscape(canvas);
     // Downloads a recording only when it is about to appear, and plays it only then.
     let loaded: string | undefined;
     const play = () => {
@@ -131,7 +146,7 @@ function start(text: ClientText) {
     for (const drawing of drawings) {
       // The recorder answers to the visitor, so it repaints without motion too.
       const moving = !calm || drawing.canvas === recorder.canvas;
-      if (!drawing.stale && !(moving && drawing.visible)) continue;
+      if (!drawing.visible || (!drawing.stale && !moving)) continue;
       drawing.stale = false;
       drawing.paint(now / 1000, calm);
     }

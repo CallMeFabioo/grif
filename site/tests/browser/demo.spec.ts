@@ -261,3 +261,28 @@ test.describe("with reduced motion", () => {
     expect((await look())[1]).not.toBe(before[1]);
   });
 });
+
+test("the cabin stays still until the visitor allows motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/demo/");
+  const cabin = '[data-landscape="cabin"]';
+  await page.locator(cabin).scrollIntoViewIfNeeded();
+  const frame = () => picture(page, cabin);
+  await expect.poll(frame).not.toBe(0);
+  const still = await frame();
+  await page.waitForTimeout(400);
+  expect(await frame()).toBe(still);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect.poll(frame).not.toBe(still);
+});
+
+test("the tram recorder still works without WebAssembly", async ({ page }) => {
+  await page.route("**/*.wasm", (route) =>
+    route.fulfill({ contentType: "application/wasm", body: "invalid" }),
+  );
+  await page.goto("/demo/");
+  await button(page, "Gravar").click();
+  await expect(time(page)).toHaveText("00:01");
+  await button(page, "Parar").click();
+  await expect(button(page, "Baixar GIF")).toBeEnabled();
+});

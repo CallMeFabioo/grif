@@ -1,3 +1,4 @@
+import { landscapes } from "./journey";
 import type { Context, Rect } from "./draw";
 
 export const WIDTH = 1360;
@@ -10,23 +11,19 @@ function asset(url: string) {
   return image;
 }
 
-const coast = asset("/coast.webp");
 const tram = asset("/tram.webp");
-const decoded = Promise.all([coast.decode(), tram.decode()]);
-
-// Blend the moving track into the grass, keeping the distant shore stationary.
-const track = document.createElement("canvas");
-track.width = WIDTH;
-track.height = HEIGHT - 306;
-export const loaded = decoded.then(() => {
-  const g = track.getContext("2d")!;
-  g.drawImage(coast, 0, -306, WIDTH, HEIGHT);
-  const fade = g.createLinearGradient(0, 0, 0, 37);
-  fade.addColorStop(0, "transparent");
-  fade.addColorStop(1, "black");
-  g.globalCompositeOperation = "destination-in";
-  g.fillStyle = fade;
-  g.fillRect(0, 0, WIDTH, track.height);
+const backdrop = document.createElement("canvas");
+let paint: ((seconds: number) => void) | undefined;
+export const loaded = Promise.all([landscapes, tram.decode()]).then(async ([create]) => {
+  if (create) {
+    paint = create(backdrop, "tram");
+    return;
+  }
+  const coast = asset("/coast.webp");
+  await coast.decode();
+  backdrop.width = WIDTH;
+  backdrop.height = HEIGHT;
+  backdrop.getContext("2d")!.drawImage(coast, 0, 0, WIDTH, HEIGHT);
 });
 
 function pole(g: Context, x: number) {
@@ -66,27 +63,12 @@ function pole(g: Context, x: number) {
 // Every frame is a function of scene time. Playback and GIF export can therefore
 // reproduce a crop without retaining a sequence of full-resolution screenshots.
 export function drawScene(g: Context, t: number) {
-  g.drawImage(coast, 0, 0, WIDTH, HEIGHT);
-  g.fillStyle = "#fff";
-  for (let i = 0; i < 120; i++) {
-    const light = Math.sin(i * 11 + t * 4);
-    if (light < 0.65) continue;
-    const x = 260 + ((i * 197) % 1060),
-      y = 245 + ((i * 53) % 65);
-    g.globalAlpha = light;
-    g.fillRect(x, y, 6 * light, 1.6);
-    if (light > 0.94) g.fillRect(x + 2, y - 2, 1.4, 5);
-  }
-  g.globalAlpha = 1;
+  paint?.(t);
+  g.save();
+  g.imageSmoothingEnabled = false;
+  g.drawImage(backdrop, 0, 0, WIDTH, HEIGHT);
+  g.restore();
   const distance = t * 114;
-  const offset = distance % (2 * WIDTH);
-  for (let i = 0; i < 3; i++) {
-    g.save();
-    g.translate((i + (i % 2)) * WIDTH - offset, 306);
-    if (i % 2) g.scale(-1, 1);
-    g.drawImage(track, 0, 0);
-    g.restore();
-  }
   g.fillStyle = "#2e262a";
   g.fillRect(0, 144, WIDTH, 1.6);
   for (let x = 285 - (distance % 800); x < WIDTH + 120; x += 800) pole(g, x);

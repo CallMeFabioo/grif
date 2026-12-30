@@ -2,6 +2,7 @@
 import { GROUPS } from "../i18n/groups";
 import type { Copy } from "../i18n/types";
 import Base from "../layouts/Base.astro";
+import "../styles/journey.css";
 import Group from "./Group.astro";
 import Heading from "./Heading.astro";
 import Hero from "./Hero.astro";
@@ -28,6 +29,16 @@ const latest = `${repository}/releases/latest`;
   }
   demo
 >
+  <div class="rail" aria-hidden="true">
+    <svg viewBox="0 0 42 14" fill="#ff936e" shape-rendering="crispEdges">
+      <path d="M0 3h18v9H0zM20 3h17l5 5v4H20z" />
+      <path
+        fill="#fff1ad"
+        d="M2 5h4v4H2zM8 5h4v4H8zM14 5h2v4h-2zM22 5h4v4h-4zM28 5h4v4h-4zM34 5h2l4 4h-6z"
+      />
+      <path fill="#624075" d="M2 12h4v2H2zm10 0h4v2h-4zm10 0h4v2h-4zm12 0h4v2h-4z" />
+    </svg>
+  </div>
   <header class="top" id="top">
     <div class="top-inner">
       <a class="brand" href={copy.path}>
@@ -65,7 +76,9 @@ const latest = `${repository}/releases/latest`;
           <Group copy={copy} group={group} />
         ))}
       </div>
-
+    </div>
+    <canvas class="panorama" aria-hidden="true" data-landscape="observatory"></canvas>
+    <div class="frame">
       <section class="split extras">
         <h2>{copy.extras.title}</h2>
         <div>
@@ -97,6 +110,7 @@ const latest = `${repository}/releases/latest`;
         </div>
       </section>
     </div>
+    <canvas class="panorama" aria-hidden="true" data-landscape="aurora"></canvas>
     <section id="privacy">
       <div class="privacy-inner">
         <div class="computer" aria-hidden="true">
@@ -161,6 +175,7 @@ const latest = `${repository}/releases/latest`;
         </div>
       </div>
     </section>
+    <canvas class="panorama" aria-hidden="true" data-landscape="dawn"></canvas>
   </main>
 
   <footer>
