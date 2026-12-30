@@ -1,0 +1,93 @@
+//! The host supplies a clock in milliseconds and a point in canvas pixels.
+//! Everything in the canvas can be recorded. The selection itself lives in HTML.
+namespace lab
+
+priv fn sparks(v: View, mut dst: [u32], x: i32, y: i32, age: i32, l: Light) {
+    if age < 0 || age >= 1200 { return }
+    for n in 1..76i32 {
+        let dir = n * 391
+        let spread = (15 + noise(n, 85)) * age / (age + 240)
+        let dx = wave(dir) * spread / 256
+        let dy = wave(dir + 256) * spread / 256 + age * age / 35000
+        let c = if n % 3 == 0 { l.disc } else if n % 3 == 1 { l.glint } else { 0xff98bb }
+        if age < 600 + noise(n * 27, 600) {
+            star(v, mut dst, x + dx, y + dy, (1200 - age) / 500, c)
+        }
+    }
+}
+
+/// Reveal a new sky from its sun, breaking the edge into small blocks.
+priv fn dissolve(v: View, mut dst: [u32], previous: [u32], age: i32) {
+    if age < 0 || age >= 800 || previous.len() != dst.len() { return }
+    let radius = age * (v.w + v.h) / 960
+    for y in 0..v.h {
+        let dy = y - v.horizon + v.radius
+        for x in 0..v.w {
+            let dx = x - v.sun
+            let edge = radius - noise(x / 4 + (y / 4) * 1024, 47)
+            let d = dx * dx + dy * dy
+            let i = (y * v.w + x).to_u64()
+            if edge < 0 || d > edge * edge {
+                dst[i] = previous[i]
+            } else if d > (edge - 3) * (edge - 3) {
+                dst[i] = rgba(0xffe6ae)
+            }
+        }
+    }
+}
+
+@export("paint")
+pub fn paint(mut dst: [u32], w: i32, h: i32, clock: i32, mode: i32, px: i32, py: i32,
+    age: i32, mut rect: [i32], previous: [u32], transition: i32, trail: [i32]) {
+    if w < 280 || w > 960 || h < 360 || h > 800 || dst.len() < (w * h).to_u64() || rect.len() < 4 { return }
+    let portrait = w < h
+    let horizon = h * (if portrait { 68 } else { 53 }) / 100
+    let sun = if portrait { w / 2 } else { w * 73 / 100 }
+    let width = limit(if portrait { w * 4 / 5 } else { w * 41 / 100 }, 168, std.num.min<i32>(h * 4 / 5, 384))
+    let height = width * 5 / 8
+    let v = View {
+        w, h, sun, horizon, radius: width * 18 / 100,
+        time: limit(clock, 0, 86400000), mode
+    }
+    let l = light(mode)
+    sky(v, mut dst, l)
+    clouds(v, mut dst, l)
+    sea(v, mut dst, l)
+    harbor(v, mut dst, l)
+    railway(v, mut dst, l)
+    shore(v, mut dst, l)
+    dissolve(v, mut dst, previous, transition)
+    // The host samples the pointer at the display rate. Each older spark drifts up.
+    for i in 0..(trail.len() / 2) {
+        let x = trail[i * 2]
+        let y = trail[i * 2 + 1]
+        if x < 0 || x >= w || y < 0 || y >= h { continue }
+        let n = i.to_i32()
+        let dx = wave(n * 315 + clock / 3) * n / 320
+        star(v, mut dst, x + dx, y - n, if n < 5 { 1 } else { 0 }, if n % 2 == 0 { l.disc } else { l.glint })
+    }
+    sparks(v, mut dst, limit(px, 0, w), limit(py, 0, h), age, l)
+    let cx = if rect[0] < 0 { sun } else { limit(rect[0], 0, w) }
+    let cy = if rect[1] < 0 { horizon - width / 16 } else { limit(rect[1], 0, h) }
+    rect[0] = limit(cx - width / 2, 5, w - width - 5)
+    rect[1] = limit(cy - height / 2, 5, h - height - 5)
+    rect[2] = width
+    rect[3] = height
+}
+
+/// Copy one tightly packed crop into its slot in the fixed 30-frame recording.
+@export("crop")
+pub fn crop(screen: [u32], stride: u32, rect: [i32], mut frames: [u32], index: u32) {
+    if rect.len() != 4 || index >= 30 || rect[0] < 0 || rect[1] < 0 || rect[2] <= 0 || rect[3] <= 0 { return }
+    let x = rect[0].to_u64()
+    let y = rect[1].to_u64()
+    let w = rect[2].to_u64()
+    let h = rect[3].to_u64()
+    let pitch = stride.to_u64()
+    if w > 384 || h > 240 || x + w > pitch || (y + h) * pitch > screen.len() || frames.len() < 30 * w * h { return }
+    for row in 0..h {
+        let src = (y + row) * pitch + x
+        let target = (index.to_u64() * h + row) * w
+        for col in 0..w { frames[target + col] = screen[src + col] }
+    }
+}

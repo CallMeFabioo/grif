@@ -1,0 +1,143 @@
+//! Atmosphere, sun, two moving cloud layers and their reflection.
+namespace lab
+
+@derive(Copy)
+priv struct Light {
+    high: u32
+    mid: u32
+    low: u32
+    rim: u32
+    disc: u32
+    haze: u32
+    water: u32
+    glint: u32
+    far: u32
+    near: u32
+}
+
+priv fn light(mode: i32) -> Light {
+    if mode == 1 {
+        return Light {
+            high: 0x0a123a, mid: 0x134474, low: 0x42cebc, rim: 0xffddac, disc: 0xfffddd,
+            haze: 0x7fffd6, water: 0x0b2959, glint: 0x74ffdb, far: 0x29768d, near: 0x193763
+        }
+    }
+    if mode == 2 {
+        return Light {
+            high: 0x07092d, mid: 0x222672, low: 0x8859c4, rim: 0xff91cb, disc: 0xe2f4ff,
+            haze: 0xa48bff, water: 0x101749, glint: 0x61c7ff, far: 0x553e95, near: 0x292365
+        }
+    }
+    Light {
+        high: 0x161344, mid: 0x55398e, low: 0xec5a94, rim: 0xffac52, disc: 0xfff5a8,
+        haze: 0xff9037, water: 0x321956, glint: 0xffb359, far: 0x964580, near: 0x502761
+    }
+}
+
+priv fn sky(v: View, mut dst: [u32], l: Light) {
+    let r = v.radius
+    let cy = v.horizon - r * 4 / 5
+    let reach = r * 4
+    for y in 0..v.horizon {
+        let z = y * 768 / v.horizon
+        let base = if z < 320 { blend(l.high, l.mid, z * 4 / 5) }
+            else if z < 600 { blend(l.mid, l.low, (z - 320) * 256 / 280) }
+            else { blend(l.low, l.rim, (z - 600) * 256 / 168) }
+        let dy = y - cy
+        for x in 0..v.w {
+            let dx = x - v.sun
+            let d = dx * dx + dy * dy
+            let c = base
+            if d < reach * reach {
+                let glow = 256 - d * 256 / (reach * reach)
+                c = blend(c, l.haze, glow * glow / 540)
+            }
+            if v.mode == 1 {
+                let bend = wave(x * 3 + v.time / 27) / 7 + wave(x * 7 - v.time / 34) / 16
+                let veil = y - v.horizon / 2 - bend
+                if veil < 24 && veil > -120 {
+                    let intensity = if veil < 0 { 120 + veil } else { 120 - veil * 5 }
+                    let shine = intensity * (290 + wave(x * 6 + v.time / 14) / 2 + wave(x * 31) / 6)
+                    c = blend(c, 0x56ffd2, shine / 260)
+                }
+            }
+            if d < r * r {
+                let stripe = (dy + r) * 100 / r
+                if v.mode != 0 || stripe < 107 || stripe % 13 > (stripe - 103) / 12 {
+                    c = if v.mode == 0 { blend(l.disc, 0xff6447, stripe * 2 - 80) } else { l.disc }
+                    if v.mode == 2 && (dx - r / 3) * (dx - r / 3) + (dy + r / 3) * (dy + r / 3) < r * r * 8 / 9 {
+                        c = blend(base, l.haze, 100)
+                    }
+                }
+            }
+            dst[(y * v.w + x).to_u64()] = rgba(c)
+        }
+    }
+    for n in 1..(v.w * 2 / 3) {
+        let x = noise(n * 23, v.w)
+        let y = noise(n * 19, v.horizon * 3 / 4)
+        if (x - v.sun).abs() < r && y > cy - r { continue }
+        let flicker = wave(v.time / 3 + n * 321)
+        let c = blend(l.mid, 0xfff3d1, 120 + flicker / 2)
+        if n % 17 == 0 && flicker > 100 {
+            star(v, mut dst, x, y, flicker / 94, 0xffebbd)
+        } else { dot(v, mut dst, x, y, c) }
+    }
+    // A meteor crosses the upper sky, with a broken tail.
+    for i in 0..3i32 {
+        let age = (v.time + i * 2800 + 670) % 8500
+        if age > 1500 { continue }
+        for j in 0..80i32 {
+            let x = v.w * (9 - 2 * i) / 10 - age / 5 + j
+            let y = 10 + i * 13 + (age / 5 - j) * 2 / 5
+            if j > 42 && noise(j, 3) == 1 { continue }
+            dot(v, mut dst, x, y, blend(0xffffde, l.mid, j * 3))
+            if j == 0 { star(v, mut dst, x, y, 2, 0xffffef) }
+        }
+    }
+}
+
+priv fn clouds(v: View, mut dst: [u32], l: Light) {
+    // Overlapping scalloped banks with a bright lower edge and wind-sheared wisps.
+    for i in 1..27i32 {
+        let speed = 55 + noise(i, 95)
+        let cx = (noise(i * 112, v.w + 320) + v.time / speed) % (v.w + 320) - 160
+        let cy = v.horizon * (40 + noise(i * 31, 56)) / 100
+        let size = 3 + noise(i * 38, 12)
+        let c = blend(l.mid, l.low, cy * 210 / v.horizon)
+        let edge = blend(c, l.rim, 120)
+        if (cx - v.sun).abs() < v.radius + size * 4 { continue }
+        for j in 1..20i32 {
+            let x = cx + noise(i * 100 + j, size * 12) - size * 6
+            let r = 1 + noise(i * 44 + j, size)
+            let h = r * (size * 8 - (cx - x).abs()) / (size * 7)
+            for y in 0..=h {
+                let w = (r * r - y * y * r * r / ((h + 1) * (h + 1))).to_f32().sqrt().to_i32() * 2
+                box_at(v, mut dst, x - w, cy - y, 2 * w, 1, if y == 0 { edge } else { c })
+            }
+            if j % 3 == 0 { box_at(v, mut dst, x, cy + j / 3, 4 * r, 1, edge) }
+        }
+    }
+}
+
+priv fn sea(v: View, mut dst: [u32], l: Light) {
+    let depth = v.h - v.horizon
+    for row in 0..depth {
+        let y = v.horizon + row
+        let c = blend(l.far, l.water, row * 800 / depth + 12)
+        box_at(v, mut dst, 0, y, v.w, 1, c)
+        let phase = wave(v.time / 3 + row * 87)
+        let center = v.sun + phase * row / 1100
+        let half = v.radius + noise(row * 133, v.radius) / 2 + phase / 10
+        for i in 1..(v.w / 8) {
+            let seed = row * 937 + i * 13
+            let x = noise(seed, v.w) + wave(seed + v.time / 3) / 42
+            let lit = (center - x).abs() < half
+            let bright = wave(v.time / 2 + seed * 13) + 256
+            let tone = if lit { blend(l.glint, l.disc, bright - 238) } else { l.low }
+            let amount = if lit { bright / 2 + 45 - row } else { bright / 5 }
+            box_at(v, mut dst, x, y, 1 + noise(seed * 9, 5 + row / 9), 1, blend(c, tone, amount))
+            if lit && bright > 505 && i % 5 == 0 { star(v, mut dst, x, y, 1, l.disc) }
+        }
+    }
+}

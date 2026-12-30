@@ -1,0 +1,67 @@
+//! Pixel primitives. Colors are written as RGB in the drawing code, RGBA in Wasm memory.
+namespace lab
+
+priv fn limit(n: i32, lo: i32, hi: i32) -> i32 {
+    std.num.clamp<i32>(n, lo, hi)
+}
+
+priv fn rgba(rgb: u32) -> u32 {
+    0xff000000 | ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >> 16)
+}
+
+priv fn blend(a: u32, b: u32, weight: i32) -> u32 {
+    let n = limit(weight, 0, 256).to_u32()
+    let inv = 256u32 - n
+    let rb = ((a & 0xff00ff) * inv + (b & 0xff00ff) * n) >> 8
+    let g = ((a & 0xff00) * inv + (b & 0xff00) * n) >> 8
+    (rb & 0xff00ff) | (g & 0xff00)
+}
+
+@overflow(wrap)
+priv fn noise(seed: i32, span: i32) -> i32 {
+    let n = seed.to_u32() * 0x9e3779b1u32
+    n = (n ^ (n >> 16)) * 0x85ebca6bu32
+    ((n ^ (n >> 13)) % span.to_u32()).to_i32()
+}
+
+/// A smooth periodic wave, with a period of 1024 and amplitude 256.
+priv fn wave(phase: i32) -> i32 {
+    let p = phase & 511
+    let v = p * (512 - p) / 256
+    if (phase & 512) == 0 { v } else { -v }
+}
+
+@derive(Copy)
+priv struct View {
+    w: i32
+    h: i32
+    horizon: i32
+    sun: i32
+    radius: i32
+    time: i32
+    mode: i32
+}
+
+priv fn dot(v: View, mut dst: [u32], x: i32, y: i32, color: u32) {
+    if x >= 0 && x < v.w && y >= 0 && y < v.h {
+        dst[(y * v.w + x).to_u64()] = rgba(color)
+    }
+}
+
+priv fn box_at(v: View, mut dst: [u32], x: i32, y: i32, width: i32, height: i32, color: u32) {
+    let left = limit(x, 0, v.w)
+    let right = limit(x + width, 0, v.w)
+    let top = limit(y, 0, v.h)
+    let bottom = limit(y + height, 0, v.h)
+    let c = rgba(color)
+    for row in top..bottom {
+        let start = row * v.w
+        for col in left..right { dst[(start + col).to_u64()] = c }
+    }
+}
+
+priv fn star(v: View, mut dst: [u32], x: i32, y: i32, size: i32, color: u32) {
+    box_at(v, mut dst, x - size, y, 2 * size + 1, 1, color)
+    box_at(v, mut dst, x, y - size, 1, 2 * size + 1, color)
+    if size > 2 { box_at(v, mut dst, x - 1, y - 1, 3, 3, color) }
+}

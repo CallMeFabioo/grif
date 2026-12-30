@@ -1,0 +1,115 @@
+//! GIF LZW shared by the desktop writer and the browser recorder.
+namespace giflzw
+
+priv fn lzw_flush_subblock(mut out: Vec<u8>, mut sub: [u8; 264], spos: u64) -> u64 {
+    out.push_bytes(sub[0u64..256u64])
+    let remaining: u64 = spos - 256u64
+    let carry: u64 = std.bytes.load_u64_le(sub, 256u64)
+    std.bytes.store_u64_le_slice(mut sub, 1u64, carry)
+    1u64 + remaining
+}
+
+/// Packs `code` (`width <= 12` bits) into a 64-bit little-endian accumulator, commits whole
+/// bytes into `sub`, and flushes full 255-byte GIF sub-blocks when `spos` reaches 256.
+@inline(always)
+@overflow(wrap)
+priv fn lzw_emit_code(
+    mut out: Vec<u8>,
+    mut sub: [u8; 264],
+    mut spos: u64,
+    mut acc: u64,
+    mut used: u32,
+    code: u32,
+    width: u32,
+) {
+    acc |= code.to_u64() << (used & 63u32)
+    used += width
+    std.bytes.store_u64_le_slice(mut sub, spos, acc)
+    let advance: u32 = used >> 3u32
+    spos += advance.to_u64()
+    acc >>= (advance << 3u32) & 63u32
+    used &= 7u32
+    if spos >= 256u64 {
+        spos = lzw_flush_subblock(mut out, mut sub, spos)
+    }
+}
+
+/// Compresses palette indices into GIF LZW sub-blocks, ending with the block terminator.
+@overflow(wrap)
+pub fn encode(indices: [u8], min_code: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(indices.len() + indices.len() / 2u64 + 64u64)
+    if indices.len() == 0u64 {
+        out.push(0u8)
+        return out
+    }
+    let clear = 1u32 << min_code
+    let end = clear + 1u32
+    let next = end + 1u32
+    let width = min_code + 1u32
+    let limit = 1u32 << width
+    // A 20-bit (prefix, suffix) key and a 12-bit result fit one word.
+    // At most 4090 entries in 32768 heap-allocated slots; zero cannot be a phrase code.
+    let dict_buf = std.buf.filled<u32>(32768u64, 0u32)
+    let dict = dict_buf.slice_mut(0u64, 32768u64)
+    let sub = [0u8; 264]
+    sub[0u64] = 255u8
+    let spos: u64 = 1u64
+    let acc: u64 = 0u64
+    let used: u32 = 0u32
+    lzw_emit_code(mut out, mut sub, mut spos, mut acc, mut used, clear, width)
+    let n = indices.len()
+    let prefix = indices[0u64].to_u32()
+    for i in 1u64..n {
+        let suffix = indices[i].to_u32()
+        let key = (prefix << 8u32) | suffix
+        let slot: u64 = ((key * 0x9e37_79b1u32) >> 17u32).to_u64()
+        let e: u32 = dict[slot]
+        while e != 0u32 && (e >> 12u32) != key {
+            slot = (slot + 1u64) & 32767u64
+            e = dict[slot]
+        }
+        if e != 0u32 {
+            prefix = e & 4095u32
+            continue
+        }
+        lzw_emit_code(mut out, mut sub, mut spos, mut acc, mut used, prefix, width)
+        if next < 4096u32 {
+            dict[slot] = (key << 12u32) | next
+            next += 1u32
+            // The encoder installs each entry one code ahead of the reader.
+            if next > limit && width < 12u32 {
+                width += 1u32
+                limit <<= 1u32
+            }
+        } else {
+            lzw_emit_code(mut out, mut sub, mut spos, mut acc, mut used, clear, width)
+            for slot in mut dict {
+                slot = 0u32
+            }
+            next = end + 1u32
+            width = min_code + 1u32
+            limit = 1u32 << width
+        }
+        prefix = suffix
+    }
+    lzw_emit_code(mut out, mut sub, mut spos, mut acc, mut used, prefix, width)
+    // Reading the last prefix can itself widen the following end code.
+    if next == limit && width < 12u32 {
+        width += 1u32
+    }
+    lzw_emit_code(mut out, mut sub, mut spos, mut acc, mut used, end, width)
+    if used > 0u32 {
+        sub[spos] = acc.to_u8()
+        spos += 1u64
+        if spos == 256u64 {
+            out.push_bytes(sub[0u64..256u64])
+            spos = 1u64
+        }
+    }
+    if spos > 1u64 {
+        sub[0u64] = (spos - 1u64).to_u8()
+        out.push_bytes(sub[0u64..spos])
+    }
+    out.push(0u8)
+    out
+}

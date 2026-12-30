@@ -1,0 +1,7 @@
+Package {
+    name: "lab"
+    src: "src"
+    caps: []
+    deps: [Dep { name: "giflzw", source: .Path { path: "../../pkg/giflzw" } }]
+    ffi: Ffi { symbols: ["paint", "crop", "gif"] }
+}

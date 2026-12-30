@@ -5,6 +5,7 @@ Package {
     src: "src"
     deps: [
         Dep { name: "capture", source: .Path { path: "pkg/capture" } }
+        Dep { name: "giflzw", source: .Path { path: "pkg/giflzw" } }
         Dep { name: "semver", source: .Blood }
         Dep { name: "image", source: .Blood }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

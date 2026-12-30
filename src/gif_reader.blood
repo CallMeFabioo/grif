@@ -506,7 +506,7 @@ test "long lzw streams decode to the encoded indices" {
         // Noise, then long runs, so the table fills, resets and repeats strings.
         indices.push(if i % 5000u64 < 3000u64 { ((seed >> 16u32) & 255u64).to_u8() } else { (i / 700u64 & 255u64).to_u8() })
     }
-    let packed = lzw_encode(indices.view_of(), 8u32)
+    let packed = giflzw.encode(indices.view_of(), 8u32)
     let joined: Vec<u8> = []
     let at = 0u64
     while packed[at] != 0u8 {

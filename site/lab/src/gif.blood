@@ -1,0 +1,83 @@
+//! One palette for the entire clip. Rank populated RGB555 bins by frequency,
+//! then map rarer bins to the nearest retained color once per clip.
+namespace lab
+
+priv fn bucket(pixel: u32) -> u64 {
+    ((pixel >> 3 & 31) | (pixel >> 6 & 992) | (pixel >> 9 & 31744)).to_u64()
+}
+
+priv fn distance(a: u64, b: u64) -> i32 {
+    let dr = (a & 31).to_i32() - (b & 31).to_i32()
+    let dg = ((a >> 5) & 31).to_i32() - ((b >> 5) & 31).to_i32()
+    let db = (a >> 10).to_i32() - (b >> 10).to_i32()
+    dr * dr + dg * dg + db * db
+}
+
+priv fn palette(frames: [u32], mut out: Vec<u8>) -> Vec<u8> {
+    let counts = Vec.filled(32768, 0u64)
+    for pixel in frames { counts[bucket(pixel)] += 1 }
+    let ranked: Vec<u64> = []
+    for i in 0..counts.len() {
+        if counts[i] != 0 { ranked.push((counts[i] << 15) | i) }
+    }
+    ranked.sort()
+    let lookup = Vec.filled(32768, 0u8)
+    for i in 0..ranked.len() {
+        let bin = ranked[ranked.len() - 1 - i] & 32767
+        if i < 256 {
+            lookup[bin] = i.to_u8()
+            for mask in 0..3u32 {
+                let channel = (bin >> (5 * mask)) & 31
+                out.push((channel * 255 / 31).to_u8())
+            }
+        } else {
+            let best = 4096i32
+            for j in 0..256u64 {
+                let d = distance(bin, ranked[ranked.len() - 1 - j] & 32767)
+                if d < best {
+                    best = d
+                    lookup[bin] = j.to_u8()
+                }
+            }
+        }
+    }
+    if ranked.len() < 256 { for i in ranked.len()..256 { out.push_bytes(b"\x00\x00\x00") } }
+    lookup
+}
+
+priv fn word(mut data: Vec<u8>, value: u32) {
+    data.push((value & 255).to_u8())
+    data.push((value >> 8).to_u8())
+}
+
+/// Thirty opaque RGBA frames at 10 fps. The maximum input is 2,764,800
+/// pixels. Even one 12-bit LZW code per pixel plus clears fits in 8 MiB.
+@export("gif")
+pub fn gif(frames: [u32], width: u32, height: u32, mut out: [u8]) -> u32 {
+    if width == 0 || height == 0 || width > 384 || height > 240 { return 0 }
+    let size = width.to_u64() * height.to_u64()
+    if frames.len() != size * 30 { return 0 }
+    let data = Vec.with_capacity_u8(size * 12)
+    data.push_bytes(b"GIF89a")
+    word(mut data, width)
+    word(mut data, height)
+    data.push_bytes(b"\xf7\x00\x00")
+    let lookup = palette(frames, mut data)
+    data.push_bytes(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00")
+    let indices = Vec.with_capacity_u8(size)
+    for frame in 0..30u64 {
+        indices.clear()
+        for i in 0..size { indices.push(lookup[bucket(frames[frame * size + i])]) }
+        // Keep the previous frame, delay ten centiseconds, no transparency.
+        data.push_bytes(b"\x21\xf9\x04\x04\x0a\x00\x00\x00")
+        data.push_bytes(b"\x2c\x00\x00\x00\x00")
+        word(mut data, width)
+        word(mut data, height)
+        data.push_bytes(b"\x00\x08")
+        data.push_bytes(giflzw.encode(indices.view_of(), 8))
+    }
+    data.push(0x3b)
+    if data.len() > out.len() { return 0 }
+    for i in 0..data.len() { out[i] = data[i] }
+    data.len().to_u32()
+}

@@ -1,0 +1,18 @@
+namespace lab
+
+test "a crop on the lower right keeps its own row width and frame slot" {
+    let screen: [u32; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    let recording = [0u32; 120]
+    crop(screen, 4, [2, 1, 2, 2], mut recording, 29)
+    assert recording[115] == 0 && recording[116] == 6 && recording[117] == 7
+    assert recording[118] == 10 && recording[119] == 11
+    crop(screen, 4, [3, 1, 2, 2], mut recording, 0)
+    assert recording[0] == 0
+}
+
+test "an incomplete clip or a short output buffer cannot publish a GIF" {
+    let output = [99u8; 16]
+    assert gif([0u32; 29], 1, 1, mut output) == 0
+    assert gif([0u32; 30], 1, 1, mut output) == 0
+    assert output[0] == 99
+}

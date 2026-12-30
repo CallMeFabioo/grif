@@ -1,0 +1,135 @@
+//! Harbor, rail viaduct and foreground silhouettes.
+namespace lab
+
+priv fn harbor(v: View, mut dst: [u32], l: Light) {
+    for layer in 0..3i32 {
+        let c = if layer == 0 { l.far } else if layer == 1 { l.near } else { blend(l.near, 0x100f2d, 145) }
+        let step = 4 + layer * 3
+        for x in 0..v.w {
+            let dist = (v.sun - x).abs()
+            let u = x + 240 * layer
+            let ridge = wave(u * 4) / 13 + wave(u * 11) / 36 + wave(u * 43) / 90 + noise(u, 3)
+            let slope = limit((dist - v.radius) / 3, 0, v.horizon / 3)
+            let hill = limit(slope + ridge - 14 * layer, 0, v.horizon / 2)
+            let h = hill * limit(dist - v.radius, 0, 110) / 110
+            box_at(v, mut dst, x, v.horizon - h, 1, h, c)
+            if layer == 0 || x % step != 0 || dist < v.radius + 16 * layer { continue }
+            let floors = noise(u, 10) + 1
+            let y = v.horizon - floors * 3 - 1
+            box_at(v, mut dst, x, y, step, floors * 3 + 1, c)
+            if floors >= 7 {
+                box_at(v, mut dst, x + 2, y - 3, step - 4, 3, c)
+                box_at(v, mut dst, x + 3, y - 9, 1, 9, c)
+                dot(v, mut dst, x + 3, y - 10, 0xff7963)
+            }
+            for f in 0..floors {
+                for a in 0..3i32 {
+                    let seed = u * 831 + f * 37 + a
+                    if noise(seed, 5) < 2 {
+                        box_at(v, mut dst, x + 1 + a * 3, y + 1 + f * 3, 2, 1, blend(l.rim, l.disc, noise(seed, 200)))
+                    }
+                }
+            }
+            if noise(u, 4) == 0 {
+                for b in 0..13i32 {
+                    box_at(v, mut dst, x + wave(v.time / 4 + b * 83 + u) / 85, v.horizon + 2 * b, 3, 1, blend(l.water, l.rim, 145 - b * 10))
+                }
+            }
+        }
+    }
+    for n in 0..8i32 {
+        let x = v.w - (v.time / 62 + n * 11 + v.w / 6) % (v.w + 70)
+        let y = v.horizon - v.radius + n * 3 + wave(v.time / 9 + n * 127) / 58
+        for wing in -4i32..=4i32 {
+            let dy = wing.abs() * wave(v.time + n * 257) / 450
+            dot(v, mut dst, x + wing, y - dy, 0x291741)
+        }
+    }
+}
+
+priv fn railway(v: View, mut dst: [u32], l: Light) {
+    let rail = v.horizon + v.radius
+    let dark: u32 = 0x120f30
+    let lit = blend(l.near, l.rim, 110)
+    box_at(v, mut dst, 0, rail, v.w, 8, dark)
+    box_at(v, mut dst, 0, rail, v.w, 1, lit)
+    for x in 0..v.w {
+        let section = (x + 22) % 92
+        let d = (section - 46).abs()
+        let y = rail + 8 + d * d * d / 3000
+        box_at(v, mut dst, x, rail + 8, 1, y - rail - 7, dark)
+        if d >= 41 { box_at(v, mut dst, x, rail, 1, v.h - rail, dark) }
+        if x % 6 == 0 { box_at(v, mut dst, x, rail - 3, 1, 4, dark) }
+        if x % 15 == 0 { box_at(v, mut dst, x, rail + 2, 3, 1, lit) }
+        if section == 0 {
+            box_at(v, mut dst, x, rail - 42, 2, 42, dark)
+            box_at(v, mut dst, x - 4, rail - 40, 10, 2, dark)
+            box_at(v, mut dst, x - 1, rail - 43, 3, 2, l.rim)
+        }
+        dot(v, mut dst, x, rail - 31 - d * d / 390, dark)
+    }
+    box_at(v, mut dst, 0, rail - 4, v.w, 1, dark)
+    // A second train follows so there is always motion across the bridge.
+    let spacing = v.w / 2 + 52
+    for i in -1i32..=2i32 {
+        let head = v.sun + 58 + v.time / 28 % spacing + i * spacing
+        if head < -10 || head > v.w + 275 { continue }
+        for car in 0..4i32 {
+            let x = head - 62 - car * 65
+            let y = rail - 21
+            box_at(v, mut dst, x - 3, y + 11, 64, 5, dark)
+            box_at(v, mut dst, x, y, 62, 18, dark)
+            box_at(v, mut dst, x + 1, y - 1, 59, 1, lit)
+            box_at(v, mut dst, x + 8, y - 3, 14, 2, dark)
+            box_at(v, mut dst, x + 2, y + 2, 58, 11, 0x864058)
+            box_at(v, mut dst, x + 1, y + 12, 60, 3, 0xe94c45)
+            box_at(v, mut dst, x + 1, y + 12, 60, 1, 0xffad62)
+            for j in 0..8i32 {
+                let wx = x + 4 + j * 7
+                box_at(v, mut dst, wx, y + 3, 5, 7, 0xffad4c)
+                box_at(v, mut dst, wx, y + 3, 5, 4, 0xffec99)
+                if noise(car * 27 + j, 3) != 0 {
+                    box_at(v, mut dst, wx + 1, y + 7, 3, 3, 0x4a2344)
+                    box_at(v, mut dst, wx + 2, y + 6, 2, 1, 0x4a2344)
+                }
+            }
+            for j in 0..2i32 {
+                box_at(v, mut dst, x + 5 + j * 42, rail - 3, 10, 3, dark)
+            }
+        }
+        box_at(v, mut dst, head - 2, rail - 12, 3, 3, 0xfff8c9)
+        for j in 0..30i32 {
+            dot(v, mut dst, head + j, rail - 10 + j / 5, blend(l.disc, l.water, j * 8))
+        }
+    }
+}
+
+priv fn shore(v: View, mut dst: [u32], l: Light) {
+    for x in 0..v.w {
+        let d = (v.sun - x).abs()
+        let y = v.h * 87 / 100 - limit(d / 3, 0, v.h / 7) + wave(x * 4) / 17 + wave(x * 13) / 43
+        box_at(v, mut dst, x, y, 1, v.h - y, 0x100e2b)
+        if noise(x, 8) == 0 {
+            let h = 6 + noise(x * 23, 24) + limit(d - v.radius * 2, 0, 200) / 5
+            for j in 0..h {
+                let w = j / 5 - noise(j * 21 + x, 3)
+                if w > 0 { box_at(v, mut dst, x - w, y - h + j, 2 * w, 1, 0x100e2b) }
+            }
+        }
+        let grass = v.h * 9 / 10 + wave(x * 3) / 25 - noise(x + 21, 18)
+        box_at(v, mut dst, x, grass, 1, v.h - grass, 0x090923)
+        if x % 3 == 0 {
+            let top = grass - noise(x, 28)
+            for j in top..grass {
+                let dx = wave(x * 13 + v.time / 6) * (grass - j) / 780
+                dot(v, mut dst, x + dx, j, 0x100c29)
+            }
+        }
+    }
+    for n in 1..(v.w / 4) {
+        let x = noise(n, v.w) + wave(n * 37 + v.time / 6) / 14
+        let y = v.h - noise(n * 53, v.h / 4) + wave(n * 79 + v.time / 5) / 25
+        let glow = wave(n * 123 - v.time / 3)
+        if glow > 0 { star(v, mut dst, x, y, glow / 230, blend(l.water, l.disc, glow)) }
+    }
+}

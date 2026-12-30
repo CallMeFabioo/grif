@@ -10,6 +10,7 @@ const types: Record<string, string> = {
   ".css": "text/css",
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript",
+  ".wasm": "application/wasm",
   ".mp4": "video/mp4",
   ".png": "image/png",
   ".svg": "image/svg+xml",
@@ -19,10 +20,11 @@ const types: Record<string, string> = {
   ".xml": "application/xml",
 };
 
-const rules: { prefix: string; headers: [string, string][] }[] = [];
+const rules: { prefix: string; headers: [string, string | null][] }[] = [];
 for (const line of (await readFile(join(root, "_headers"), "utf8")).split("\n")) {
   const separator = line.indexOf(":");
   if (line.startsWith("/")) rules.push({ prefix: line.trim().replace(/\*$/, ""), headers: [] });
+  else if (line.trim().startsWith("! ")) rules.at(-1)?.headers.push([line.trim().slice(2), null]);
   // This one would force HTTPS on every other port of the computer that runs this.
   else if (separator > 0 && !line.includes("Strict-Transport-Security")) {
     const header: [string, string] = [
@@ -36,7 +38,11 @@ for (const line of (await readFile(join(root, "_headers"), "utf8")).split("\n"))
 createServer(async (request, response) => {
   const { pathname } = new URL(request.url ?? "/", "http://localhost");
   for (const { prefix, headers } of rules) {
-    if (pathname.startsWith(prefix)) for (const header of headers) response.setHeader(...header);
+    if (pathname.startsWith(prefix))
+      for (const [name, value] of headers) {
+        if (value === null) response.removeHeader(name);
+        else response.setHeader(name, value);
+      }
   }
   const path = normalize(pathname.endsWith("/") ? `${pathname}index.html` : pathname);
   const read = async (file: string, status: number) => {

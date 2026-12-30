@@ -42,7 +42,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: llvm
-          key: llvm-windows-x64-${{ env.LLVM_VERSION }}-r1
+          key: llvm-windows-x64-${{ env.LLVM_VERSION }}-r2
 
       - name: Install and verify LLVM
         if: steps.llvm.outputs.cache-hit != 'true'
@@ -57,7 +57,7 @@ jobs:
           # Only what Blood uses; the whole of LLVM would fill the cache.
           $llvm = Join-Path $env:GITHUB_WORKSPACE 'llvm'
           New-Item -ItemType Directory -Force $llvm | Out-Null
-          & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $llvm --strip-components=1 '*/bin/clang.exe' '*/bin/lld-link.exe' '*/lib/clang/*'
+          & "$env:SystemRoot\System32\tar.exe" -xf $archive -C $llvm --strip-components=1 '*/bin/clang.exe' '*/bin/lld-link.exe' '*/bin/wasm-ld.exe' '*/lib/clang/*'
           if ($LASTEXITCODE -ne 0) { throw 'unpacking LLVM failed' }
 
       - name: Keep LLVM
@@ -65,7 +65,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: llvm
-          key: llvm-windows-x64-${{ env.LLVM_VERSION }}-r1
+          key: llvm-windows-x64-${{ env.LLVM_VERSION }}-r2
 
       - name: Install and verify Blood
         run: |
@@ -103,6 +103,15 @@ jobs:
           Write-Host "$(@($report.findings).Count) findings, $($new.Count) unexpected"
           if ($new.Count -gt 0) { exit 1 }
           exit 0
+
+      - name: Verify the static site's Blood module
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'lab.wasm'
+          blood --db "$env:RUNNER_TEMP/lab-db" build lab --target wasm32-unknown-unknown --emit cdylib --release -o $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash $out).Hash -ne (Get-FileHash site/lab/lab.wasm).Hash) {
+            throw 'Rebuild site/lab/lab.wasm as described in site/README.md'
+          }
 
       - name: Build the installer
         run: |
