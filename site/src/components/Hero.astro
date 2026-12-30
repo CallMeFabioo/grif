@@ -1,5 +1,6 @@
 ---
 import type { Copy } from "../i18n/types";
+import Themes from "./Themes.astro";
 import Logo from "./Logo.astro";
 interface Props {
   copy: Copy;
@@ -80,6 +81,7 @@ const { hero, client, demo } = Astro.props.copy;
         </button>
       </div>
     </div>
+    <Themes english={Astro.props.copy.locale === "en"} />
     <div class="tools" role="group" aria-label={demo.tools}>
       {(["zoom", "halo", "mask", "replay"] as const).map((id, index) => (
         <button

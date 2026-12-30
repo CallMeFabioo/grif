@@ -286,3 +286,26 @@ test("the tram recorder still works without WebAssembly", async ({ page }) => {
   await button(page, "Parar").click();
   await expect(button(page, "Baixar GIF")).toBeEnabled();
 });
+
+test("the tram inherits the home sky and changes even with a frozen clock", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  await button(page, "Luar").click();
+  await page.getByRole("link", { name: "Conheça o Grif" }).click();
+  await expect(button(page, "Luar")).toHaveAttribute("aria-pressed", "true");
+  const sky = () => picture(page, "[data-recorder] canvas");
+  const moon = await sky();
+  await button(page, "Aurora").click();
+  const aurora = await sky();
+  await button(page, "Pôr do sol").click();
+  expect(new Set([moon, aurora, await sky()]).size).toBe(3);
+  await button(page, "Aurora").click();
+  expect(await sky()).toBe(aurora);
+  await button(page, "Gravar").click();
+  await expect(button(page, "Luar")).toBeDisabled();
+  await button(page, "Parar").click();
+  const clip = await picture(page, "[data-sample]");
+  await button(page, "De novo").click();
+  await button(page, "Luar").click();
+  expect(await picture(page, "[data-sample]")).toBe(clip);
+});

@@ -13,17 +13,18 @@ function asset(url: string) {
 
 const tram = asset("/tram.webp");
 const backdrop = document.createElement("canvas");
-let paint: ((seconds: number) => void) | undefined;
+let paint: ((seconds: number, calm: boolean, theme: number) => void) | undefined;
 export const loaded = Promise.all([landscapes, tram.decode()]).then(async ([create]) => {
   if (create) {
     paint = create(backdrop, "tram");
-    return;
+    return true;
   }
   const coast = asset("/coast.webp");
   await coast.decode();
   backdrop.width = WIDTH;
   backdrop.height = HEIGHT;
   backdrop.getContext("2d")!.drawImage(coast, 0, 0, WIDTH, HEIGHT);
+  return false;
 });
 
 function pole(g: Context, x: number) {
@@ -62,8 +63,8 @@ function pole(g: Context, x: number) {
 
 // Every frame is a function of scene time. Playback and GIF export can therefore
 // reproduce a crop without retaining a sequence of full-resolution screenshots.
-export function drawScene(g: Context, t: number) {
-  paint?.(t);
+export function drawScene(g: Context, t: number, theme: number) {
+  paint?.(t, false, theme);
   g.save();
   g.imageSmoothingEnabled = false;
   g.drawImage(backdrop, 0, 0, WIDTH, HEIGHT);

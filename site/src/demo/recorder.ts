@@ -1,3 +1,4 @@
+import { bindThemes } from "../lab/themes";
 import { Clip, renderArea, type Cursor, type Effects } from "./clip";
 import type { ClientText } from "../i18n/types";
 import { clamp, type Point } from "./draw";
@@ -36,7 +37,8 @@ export class Recorder {
   #loaded = false;
   #busy = false;
 
-  #effects: Effects = { zoom: false, halo: false };
+  readonly #themes: HTMLElement;
+  #effects: Effects = { theme: 0, zoom: false, halo: false };
   #point: Point | undefined;
   #path: Cursor[] = [];
   readonly #tools: HTMLButtonElement[];
@@ -65,6 +67,13 @@ export class Recorder {
       this.#playing = !this.#playing;
       this.#update();
     };
+    this.#themes = find(root, ".themes");
+    this.#effects.theme = bindThemes(this.#themes, (theme) => {
+      this.#effects.theme = theme;
+      this.draw();
+      if (!motion.matches && this.#playing)
+        this.canvas.animate([{ filter: "brightness(1.4) saturate(1.4)" }, { filter: "none" }], 380);
+    });
     this.#tools = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-tool]"));
     for (const tool of this.#tools) tool.onclick = () => this.#apply(tool.dataset["tool"]!);
     this.#first.onclick = () => this.#firstAction();
@@ -74,7 +83,7 @@ export class Recorder {
       else {
         if (state.phase === "ready") {
           this.#area = TRAM;
-          this.#effects = { zoom: false, halo: false };
+          this.#effects = { theme: this.#effects.theme, zoom: false, halo: false };
           this.#point = undefined;
           this.#path = [];
         }
@@ -114,7 +123,8 @@ export class Recorder {
       this.draw();
     }).observe(this.canvas);
     void loaded
-      .then(() => {
+      .then((hasThemes) => {
+        this.#themes.hidden = !hasThemes;
         this.#loaded = true;
         this.draw();
         this.#update();
@@ -204,7 +214,7 @@ export class Recorder {
     if (!this.#loaded) return;
     const g = this.canvas.getContext("2d")!;
     g.setTransform(1, 0, 0, 1, -this.#left, -this.#top);
-    drawScene(g, this.#clock);
+    drawScene(g, this.#clock, this.#effects.theme);
     const state = this.#state;
     if (state.phase !== "saved") {
       if (this.#effects.zoom || this.#effects.halo || this.#effects.mask)
@@ -383,6 +393,8 @@ export class Recorder {
     const text = this.#text;
     this.#bar.dataset["phase"] = phase;
     document.documentElement.dataset["grif"] = phase;
+    for (const button of this.#themes.querySelectorAll("button"))
+      button.disabled = phase !== "ready";
     for (const tool of this.#tools) {
       const name = tool.dataset["tool"];
       tool.disabled =

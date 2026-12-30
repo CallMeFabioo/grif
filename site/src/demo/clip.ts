@@ -3,6 +3,7 @@ import { Recording } from "./recording";
 import { drawScene, TRAM } from "./scene";
 
 export interface Effects {
+  theme: number;
   zoom: boolean;
   halo: boolean;
   mask?: Rect;
@@ -23,7 +24,7 @@ export function renderArea(g: Context, area: Rect, time: number, effects: Effect
     g.scale(1.75, 1.75);
     g.translate(-px, -py);
   }
-  drawScene(g, time);
+  drawScene(g, time, effects.theme);
   g.restore();
   if (effects.mask) {
     const mask = effects.mask;
@@ -60,7 +61,7 @@ export class Clip {
   constructor(
     readonly area: Rect,
     readonly recording: Recording,
-    readonly effects: Effects = { zoom: false, halo: false },
+    readonly effects: Effects = { theme: 0, zoom: false, halo: false },
     readonly path: Cursor[] = [],
   ) {
     this.frames = Math.max(1, Math.round(recording.duration * 10));

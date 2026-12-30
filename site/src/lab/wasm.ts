@@ -11,6 +11,7 @@ interface Lab {
     clock: number,
     shift: number,
     age: number,
+    theme: number,
   ): void;
   paint(
     dst: number,

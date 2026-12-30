@@ -1,3 +1,4 @@
+import { bindThemes } from "./themes";
 import { fetchRelease, isMac } from "../scripts/release";
 import url from "../../lab/lab.wasm?url";
 import Encoder from "./encode?worker";
@@ -19,7 +20,6 @@ function start(module: WebAssembly.Module) {
   const capture = root.querySelector<HTMLElement>(".capture")!;
   const area = root.querySelector<HTMLElement>(".area")!;
   const themes = root.querySelector<HTMLElement>(".themes")!;
-  const buttons = themes.querySelectorAll("button");
   const play = root.querySelector<HTMLButtonElement>("#play")!;
   const reset = root.querySelector<HTMLButtonElement>("#reset")!;
   const intro = root.querySelector<HTMLElement>(".intro")!;
@@ -269,19 +269,14 @@ function start(module: WebAssembly.Module) {
     sy = p.y;
     burst = clock;
   });
-  buttons.forEach(
-    (button, i) =>
-      (button.onclick = () => {
-        if (theme === i) return;
-        if (playing && !motion.matches) {
-          new Uint8Array(lab.memory.buffer, previous, image.data.length).set(image.data);
-          transition = clock;
-        } else transition = -1000;
-        theme = i;
-        buttons.forEach((b) => (b.ariaPressed = String(b === button)));
-        draw();
-      }),
-  );
+  theme = bindThemes(themes, (next) => {
+    if (playing && !motion.matches) {
+      new Uint8Array(lab.memory.buffer, previous, image.data.length).set(image.data);
+      transition = clock;
+    } else transition = -1000;
+    theme = next;
+    draw();
+  });
   play.onclick = () => {
     playing = !playing;
     updateControls();

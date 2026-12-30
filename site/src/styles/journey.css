@@ -284,3 +284,45 @@ kbd {
     clip-path: inset(0);
   }
 }
+
+.stage .themes {
+  display: flex;
+  justify-content: center;
+  padding-top: 12px;
+  background: var(--night);
+  gap: 4px;
+}
+.stage .themes button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: none;
+  border-radius: 24px;
+  padding: 0 clamp(6px, 2vw, 15px);
+  min-height: 44px;
+  font-size: clamp(14px, 3.8vw, 17px);
+  font-weight: 600;
+}
+.stage .themes button[aria-pressed="true"] {
+  background: #ffffff1f;
+  box-shadow: inset 0 0 0 1px #ffffff50;
+}
+.stage .themes button:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+.stage .themes svg {
+  width: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: #ffbe73;
+}
+.stage .themes button:nth-child(2) svg {
+  color: #72eccd;
+}
+.stage .themes button:nth-child(3) svg {
+  color: #c5b2ff;
+}

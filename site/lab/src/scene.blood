@@ -50,7 +50,7 @@ pub fn paint(mut dst: [u32], w: i32, h: i32, clock: i32, mode: i32, px: i32, py:
         time: limit(clock, 0, 86400000), mode
     }
     let l = light(mode)
-    sky(v, mut dst, l)
+    sky(v, mut dst, l, 0)
     clouds(v, mut dst, l)
     sea(v, mut dst, l)
     harbor(v, mut dst, l)

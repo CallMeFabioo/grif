@@ -1,5 +1,6 @@
 ---
 import Base from "../layouts/Base.astro";
+import Themes from "./Themes.astro";
 import Logo from "./Logo.astro";
 import { pt } from "../i18n/pt";
 import { en } from "../i18n/en";
@@ -12,12 +13,6 @@ const { english } = Astro.props;
 const copy = english ? en : pt;
 const t = (br: string, us: string) => (english ? us : br);
 const github = "https://github.com/CallMeFabioo/grif";
-const themes = [t("Pôr do sol", "Sunset"), "Aurora", t("Luar", "Moonlight")];
-const paths = [
-  "M3 14h18M5 17h14M8 20h8M6 12a6 6 0 1 1 12 0M12 1v2M2 6l2 1m16 0 2-1",
-  "m2 17 5-12v13L13 3v16l5-13v12l4-9",
-  "M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11ZM16 3v6m-3-3h6",
-];
 ---
 
 <Base copy={copy} title={copy.title}>
@@ -156,21 +151,7 @@ const paths = [
       </div>
     </section>
     <footer>
-      <div
-        class="themes"
-        role="group"
-        aria-label={t("Escolha a paisagem", "Choose a scene")}
-        hidden
-      >
-        {themes.map((name, i) => (
-          <button aria-pressed={i === 0}>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d={paths[i]} />
-            </svg>
-            {name}
-          </button>
-        ))}
-      </div>
+      <Themes english={english} />
       <p
         role="status"
         data-failed={t(

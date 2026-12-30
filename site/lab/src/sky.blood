@@ -34,9 +34,9 @@ priv fn light(mode: i32) -> Light {
     }
 }
 
-priv fn sky(v: View, mut dst: [u32], l: Light) {
+priv fn sky(v: View, mut dst: [u32], l: Light, rise: i32) {
     let r = v.radius
-    let cy = v.horizon - r * 4 / 5
+    let cy = v.horizon - r * 4 / 5 - rise
     let reach = r * 4
     for y in 0..v.horizon {
         let z = y * 768 / v.horizon
