@@ -5,7 +5,7 @@ test("changes the landscape without autoplay, moves the crop and follows the lan
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  const response = await page.goto("/lab/");
+  const response = await page.goto("/");
   expect(response?.headers()["content-security-policy"]).toContain("'wasm-unsafe-eval'");
   await expect(page.getByRole("button", { name: "Animar cena" })).toBeVisible();
   const pixels = () => page.locator("canvas").evaluate((c: HTMLCanvasElement) => c.toDataURL());
@@ -27,15 +27,15 @@ test("changes the landscape without autoplay, moves the crop and follows the lan
   );
   await page.getByRole("link", { name: "English" }).click();
   await expect(page.getByRole("button", { name: "Record 3 s" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Português" })).toHaveAttribute("href", "/lab/");
-  const home = await page.request.get("/");
-  expect(home.headers()["content-security-policy"]).not.toContain("wasm-unsafe-eval");
+  await expect(page.getByRole("link", { name: "Português" })).toHaveAttribute("href", "/");
+  const demo = await page.request.get("/demo/");
+  expect(demo.headers()["content-security-policy"]).not.toContain("wasm-unsafe-eval");
 });
 
 test("records only the chosen area and downloads three seconds of moving pixels", async ({
   page,
 }) => {
-  await page.goto("/lab/");
+  await page.goto("/");
   const record = page.getByRole("button", { name: "Gravar 3 s" });
   await record.click();
   await page.getByRole("button", { name: /Cancelar/ }).click();
@@ -93,7 +93,7 @@ test("both download links survive a missing WebAssembly module", async ({ page }
   await page.route("**/*.wasm", (route) =>
     route.fulfill({ contentType: "application/wasm", body: "invalid" }),
   );
-  await page.goto("/lab/");
+  await page.goto("/");
   await expect(page.getByRole("status")).toContainText("animação não carregou");
   await expect(page.getByRole("button", { name: "Gravar 3 s" })).toBeHidden();
   await expect(page.locator("[data-os=macos]")).toHaveAttribute(
@@ -102,3 +102,22 @@ test("both download links survive a missing WebAssembly module", async ({ page }
   );
   await expect(page.locator("[data-os=windows]")).toBeVisible();
 });
+
+for (const [path, link] of [
+  ["/", "Conheça o Grif"],
+  ["/en/", "Explore Grif"],
+] as const) {
+  test(`opens the full demo and returns to ${path} through the logo`, async ({ page }) => {
+    await page.goto(path);
+    await expect(page.locator("link[rel=canonical]")).toHaveAttribute(
+      "href",
+      "https://grif.fabiodecarvalho.dev" + path,
+    );
+    await page.getByRole("link", { name: link }).click();
+    await expect(page).toHaveURL(new URL(path + "demo/", page.url()).href);
+    await expect(page.locator("[data-recorder] canvas")).toBeVisible();
+    await page.locator(".brand").click();
+    await expect(page).toHaveURL(new URL(path, page.url()).href);
+    await expect(page.locator("#record")).toBeVisible();
+  });
+}

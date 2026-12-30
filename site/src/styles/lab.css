@@ -71,16 +71,6 @@
   width: 44px;
   height: 44px;
 }
-.lab .wordmark small {
-  font: 600 14px/1 var(--interface);
-  letter-spacing: 0;
-  color: #eddfff;
-  border: 1px solid #d7c0fd7a;
-  background: #c4a0ff26;
-  border-radius: 7px;
-  padding: 4px 7px;
-  margin: 3px 0 0 2px;
-}
 .lab nav {
   gap: clamp(20px, 3vw, 54px);
   font-size: 16px;
@@ -444,9 +434,6 @@
   .lab .logo {
     width: 35px;
     height: 35px;
-  }
-  .lab .wordmark small {
-    font-size: 12px;
   }
   .lab nav {
     font-size: 14px;

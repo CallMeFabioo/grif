@@ -20,11 +20,11 @@ for (const [name, path] of [
 ]) {
   await page.goto(`http://localhost:4323${path}`);
   await page.addStyleTag({
-    content: `.top nav, .language, .top .button, .actions, .guide, .bar { display: none !important }
-      .top-inner { height:76px } .hero-inner { height: 186px; padding: 0 0 15px } h1{font-size:66px} .screen {height: 442px}`,
+    content:
+      ".lab nav, .toolbar, .drag, .systems, .lab footer { display: none !important } .lab {height:630px}",
   });
   await page.evaluate(() => document.fonts.ready);
-  await page.waitForTimeout(500);
+  await page.locator(".area").waitFor();
   await page.screenshot({ path: join(import.meta.dirname, `../public/share-${name}.png`) });
 }
 await browser.close();

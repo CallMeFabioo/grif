@@ -34,7 +34,7 @@ const picture = (page: Page, selector: string) =>
   });
 
 test("records, pauses, continues and shows the recording", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/demo/");
   await button(page, "Gravar").click();
   await expect(hint(page)).toContainText("Gravando");
   await expect(time(page)).toHaveText("00:01");
@@ -71,7 +71,7 @@ test("records, pauses, continues and shows the recording", async ({ page }) => {
 
 test("a drag chooses another area", async ({ page, isMobile }) => {
   if (!isMobile) await page.setViewportSize({ width: 1920, height: 930 });
-  await page.goto("/");
+  await page.goto("/demo/");
   await drag(page, [0.97, 0.1], [0.67, 0.65], false);
   await expect(hint(page)).toHaveText("Solte para confirmar a área.");
   await expect(page.locator("[data-bar]")).toBeHidden();
@@ -88,7 +88,7 @@ test("a drag chooses another area", async ({ page, isMobile }) => {
 });
 
 test("Esc and a small drag keep the area", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/demo/");
   await drag(page, [0.97, 0.1], [0.67, 0.65], false);
   await page.keyboard.press("Escape");
   await page.mouse.up();
@@ -117,7 +117,7 @@ test("recording and download controls fit the initial viewport without scrolling
   const bar = page.locator("[data-bar]");
   for (const [width, height] of sizes) {
     await page.setViewportSize({ width, height });
-    await page.goto("/");
+    await page.goto("/demo/");
     await page.evaluate(() => document.fonts.ready);
     await expect(button(page, "Gravar")).toBeEnabled();
     await expect(bar).toBeInViewport({ ratio: 1 });
@@ -130,7 +130,7 @@ test("recording and download controls fit the initial viewport without scrolling
 });
 
 test("the controls stay on the stage and don't cover each other", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/demo/");
   for (const width of [320, 390, 768, 961, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     await expect(async () => {
@@ -147,7 +147,7 @@ test("the controls stay on the stage and don't cover each other", async ({ page 
 });
 
 test("moves and resizes the crop, then restores the original area", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/demo/");
   await expect(button(page, "Gravar")).toBeEnabled();
   const frame = page.locator(".selection");
   // Scrolling the stage into view changes viewport coordinates.
@@ -175,7 +175,7 @@ test("a recording downloads and plays only when it is needed", async ({ page }) 
   page.on("request", (request) => requests.push(request.url()));
   const asked = (clip: string) =>
     requests.filter((url) => url.includes(`/${clip}.`) && url.endsWith(".mp4")).length;
-  await page.goto("/");
+  await page.goto("/demo/");
   await page.waitForTimeout(500);
   expect(asked("trim-pt")).toBe(0);
   const video = page.locator("[data-group=edit] video");
@@ -200,7 +200,7 @@ test("a recording downloads and plays only when it is needed", async ({ page }) 
 });
 
 test("the recording stays in sight of every feature", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/demo/");
   for (const id of ["area", "mask", "zoom", "freeze", "recent"]) {
     await page.locator(`[data-feature=${id}]`).click();
     const video = page.locator(`[data-group]:has([data-feature=${id}]) video`);
@@ -212,8 +212,8 @@ test.describe("with reduced motion", () => {
   test.use({ contextOptions: { reducedMotion: "reduce" } });
 
   for (const { path, prefix } of [
-    { path: "/", prefix: "Demonstração: " },
-    { path: "/en/", prefix: "Demo: " },
+    { path: "/demo/", prefix: "Demonstração: " },
+    { path: "/en/demo/", prefix: "Demo: " },
   ]) {
     test(`every feature at ${path} has its own recording`, async ({ page }) => {
       await page.goto(path);
@@ -248,7 +248,7 @@ test.describe("with reduced motion", () => {
   }
 
   test("nothing moves until the visitor records", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/demo/");
     await page.waitForTimeout(500);
     const look = () =>
       Promise.all(["[data-sample]", "[data-recorder] canvas"].map((name) => picture(page, name)));

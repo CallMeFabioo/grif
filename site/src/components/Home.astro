@@ -20,11 +20,7 @@ const paths = [
 ];
 ---
 
-<Base
-  copy={copy}
-  title={t("Grif Lab · Sua tela em GIF", "Grif Lab · Your screen in a GIF")}
-  indexed={false}
->
+<Base copy={copy} title={copy.title}>
   <main class="lab" id="main">
     <canvas
       aria-label={t("Um trem atravessa a baía.", "A train crosses the bay.")}
@@ -32,10 +28,10 @@ const paths = [
     ></canvas>
     <header>
       <a class="wordmark" href={copy.path}>
-        <Logo /> Grif <small>Lab</small>
+        <Logo /> Grif
       </a>
       <nav aria-label={copy.menuLabel}>
-        <a href={copy.path}>
+        <a href={copy.path + "demo/"}>
           {t("Conheça o Grif", "Explore Grif")}{" "}
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M5 19 19 5M6 5h13v13" />
@@ -49,7 +45,8 @@ const paths = [
         </a>
         <a
           class="lang"
-          href={english ? "/lab/" : "/lab/en/"}
+          hreflang={copy.other.locale}
+          href={copy.other.path}
           lang={copy.other.locale}
           aria-label={copy.other.label}
         >
@@ -196,7 +193,7 @@ const paths = [
       <h2 id="result-title">{t("Seu GIF está pronto.", "Your GIF is ready.")}</h2>
       <img alt={t("Sua gravação da paisagem", "Your recording of the landscape")} />
       <div>
-        <a download="grif-lab.gif">{t("Baixar GIF", "Download GIF")}</a>
+        <a download="grif.gif">{t("Baixar GIF", "Download GIF")}</a>
         <form method="dialog">
           <button>{t("Voltar", "Back")}</button>
         </form>

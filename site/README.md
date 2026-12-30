@@ -35,11 +35,11 @@ To add a feature, put its recordings in `src/assets/clips`, its still in `src/i1
 
 After changing the first screen, run `pnpm --dir site share-images` to update the pictures shown when someone shares a link.
 
-## Grif Lab
+## Animated home page
 
-`/lab/` and `/lab/en/` run a pixel landscape and a three-second recorder locally. Click the sky for fireworks, change the lighting during a recording or move the frame before recording. The arrow keys move it, Shift speeds them up and Home restores the original area.
+`/` and `/en/` run a pixel landscape and a three-second recorder locally. Click the sky for fireworks, change the lighting during a recording or move the frame before recording. The arrow keys move it, Shift speeds them up and Home restores the original area.
 
-Blood draws the scene, crops the selection and encodes thirty frames at 10 fps. The web and desktop encoders share `pkg/giflzw`. Astro supplies the text in `src/components/Lab.astro`. The browser host in `src/lab` handles events, the canvas, playback and downloads. A dedicated worker runs the encoder. Only the lab pages allow Wasm compilation.
+Blood draws the scene, crops the selection and encodes thirty frames at 10 fps. The web and desktop encoders share `pkg/giflzw`. Astro supplies the text in `src/components/Home.astro`. The browser host in `src/lab` handles events, the canvas, playback and downloads. A dedicated worker runs the encoder. The Explore Grif link opens the tram demo at `/demo/` or `/en/demo/`. Its logo returns to the home page in the same language.
 
 Cloudflare builds the site from the checked-in `lab/lab.wasm`. When changing Blood sources, rebuild the module from the repository root with Blood 0.0.23 and LLVM 21.1.8 on Windows, including `wasm-ld`. Windows CI checks that the module matches a clean build.
 

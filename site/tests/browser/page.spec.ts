@@ -1,8 +1,8 @@
 import { answer, expect, FILES, test } from "./fixtures";
 
 const PAGES = [
-  { path: "/", lang: "pt-BR", other: "English", title: "Da tela para a conversa." },
-  { path: "/en/", lang: "en", other: "Português", title: "From screen to chat." },
+  { path: "/demo/", lang: "pt-BR", other: "English", title: "Da tela para a conversa." },
+  { path: "/en/demo/", lang: "en", other: "Português", title: "From screen to chat." },
 ];
 const LATEST_PAGE = "https://github.com/CallMeFabioo/grif/releases/latest";
 
@@ -56,7 +56,7 @@ for (const { path, lang, other, title } of PAGES) {
 }
 
 test("the downloads lead to the files of the latest version", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/demo/");
   await expect(page.getByRole("heading", { name: "Baixe o Grif 1.2.3" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Baixar .exe, 3,4 MB" })).toHaveAttribute(
     "href",
@@ -71,7 +71,7 @@ test("the downloads lead to the files of the latest version", async ({ page }) =
 test("without an answer from GitHub, the downloads open the release page", async ({ page }) => {
   await answer(page, 403);
   const answered = page.waitForResponse(/api\.github\.com/);
-  await page.goto("/");
+  await page.goto("/demo/");
   await answered;
   await expect(page.getByRole("heading", { name: "Baixe o Grif", exact: true })).toBeVisible();
   for (const name of ["Baixar .exe", "Baixar .dmg"]) {
@@ -83,7 +83,7 @@ test("without an answer from GitHub, the downloads open the release page", async
 test.describe("on a Mac", () => {
   test.use({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", hasTouch: false });
   test("offers the Mac version first", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/demo/");
     await expect(page.locator("[data-offer]").first()).toHaveText(/Baixar para\s+macOS/);
     await expect(page.locator("[data-offer]").first()).toHaveAttribute("href", /#macos$/);
     await expect(page.locator("[data-offer]").last()).toHaveText(/Versão para\s+Windows/);

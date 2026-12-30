@@ -19,7 +19,15 @@ const repository = "https://github.com/CallMeFabioo/grif";
 const latest = `${repository}/releases/latest`;
 ---
 
-<Base copy={copy} title={copy.title}>
+<Base
+  copy={copy}
+  title={
+    copy.locale === "en"
+      ? "Explore Grif · Interactive demo"
+      : "Conheça o Grif · Demonstração interativa"
+  }
+  demo
+>
   <header class="top" id="top">
     <div class="top-inner">
       <a class="brand" href={copy.path}>
@@ -35,7 +43,7 @@ const latest = `${repository}/releases/latest`;
       <a
         class="language"
         aria-label={other.label}
-        href={other.path}
+        href={other.path + "demo/"}
         lang={other.locale}
         hreflang={other.locale}
       >
