@@ -61,6 +61,8 @@ export class Recorder {
     this.#playing = !motion.matches;
     motion.addEventListener("change", () => {
       this.#playing = !motion.matches;
+      delete this.#effects.transition;
+      delete this.#effects.particles;
       this.#update();
     });
     this.#motion.onclick = () => {
@@ -69,10 +71,11 @@ export class Recorder {
     };
     this.#themes = find(root, ".themes");
     this.#effects.theme = bindThemes(this.#themes, (theme) => {
+      if (!motion.matches && this.#playing)
+        this.#effects.transition = { from: this.#effects.theme, time: this.#clock };
+      else delete this.#effects.transition;
       this.#effects.theme = theme;
       this.draw();
-      if (!motion.matches && this.#playing)
-        this.canvas.animate([{ filter: "brightness(1.4) saturate(1.4)" }, { filter: "none" }], 380);
     });
     this.#tools = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-tool]"));
     for (const tool of this.#tools) tool.onclick = () => this.#apply(tool.dataset["tool"]!);
@@ -91,11 +94,20 @@ export class Recorder {
       }
     };
     const track = (event: PointerEvent) => {
-      if (this.#state.phase === "saved" || (!this.#effects.halo && !this.#effects.zoom)) return;
+      if (this.#state.phase === "saved" || !event.isPrimary) return;
       const box = this.canvas.getBoundingClientRect();
       const scale = this.canvas.height / box.height;
       const px = (event.clientX - box.left) * scale + this.#left;
       const py = (event.clientY - box.top) * scale + this.#top;
+      if (!motion.matches && (this.#playing || this.#state.phase === "recording")) {
+        const particles = (this.#effects.particles ??= []);
+        const click = event.type === "pointerdown";
+        const last = particles.at(-1);
+        const sample = { time: this.#clock, x: px, y: py, click };
+        if (last?.time !== this.#clock) particles.push(sample);
+        else if (!last.click || click) particles[particles.length - 1] = sample;
+      }
+      if (!this.#effects.halo && !this.#effects.zoom) return;
       const { x, y, w, h } = this.#area;
       if (px >= x && px <= x + w && py >= y && py <= y + h) this.#point = [px, py];
     };
@@ -203,6 +215,11 @@ export class Recorder {
       // Keep pointer samples for replay and the whole active capture, even across pauses.
       if (state.phase === "ready") this.#path = this.#path.filter((p) => p.time >= this.#clock - 4);
     }
+    // Replay can start four seconds ago, with a burst already in flight.
+    const particles = this.#effects.particles;
+    if (particles && state.phase === "ready") {
+      while (particles.length && particles[0]!.time < this.#clock - 5.2) particles.shift();
+    }
     if (state.phase === "recording") {
       state.recording.advance(this.#clock);
       if (state.recording.full) this.#stop(state.recording);
@@ -214,7 +231,7 @@ export class Recorder {
     if (!this.#loaded) return;
     const g = this.canvas.getContext("2d")!;
     g.setTransform(1, 0, 0, 1, -this.#left, -this.#top);
-    drawScene(g, this.#clock, this.#effects.theme);
+    drawScene(g, this.#clock, this.#effects);
     const state = this.#state;
     if (state.phase !== "saved") {
       if (this.#effects.zoom || this.#effects.halo || this.#effects.mask)
@@ -271,6 +288,8 @@ export class Recorder {
     this.#elapsed = 0;
     this.#speed.value = "1";
     const clip = new Clip(this.#area, recording, { ...this.#effects }, this.#path.slice());
+    delete this.#effects.particles;
+    delete this.#effects.transition;
     this.#set({ phase: "saved", clip });
     this.#onClip(clip);
   }

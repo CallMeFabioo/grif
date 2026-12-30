@@ -12,7 +12,11 @@ interface Lab {
     shift: number,
     age: number,
     theme: number,
+    previous: number,
+    previousLength: number,
+    transition: number,
   ): void;
+  glitter(dst: number, count: number, theme: number, samples: number, size: number): void;
   paint(
     dst: number,
     count: number,

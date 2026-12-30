@@ -1,4 +1,4 @@
-import { landscapes } from "./journey";
+import { landscapes, type Sky } from "./journey";
 import type { Context, Rect } from "./draw";
 
 export const WIDTH = 1360;
@@ -13,10 +13,13 @@ function asset(url: string) {
 
 const tram = asset("/tram.webp");
 const backdrop = document.createElement("canvas");
-let paint: ((seconds: number, calm: boolean, theme: number) => void) | undefined;
-export const loaded = Promise.all([landscapes, tram.decode()]).then(async ([create]) => {
-  if (create) {
-    paint = create(backdrop, "tram");
+type Renderer = NonNullable<Awaited<typeof landscapes>>;
+let paint: ReturnType<Renderer["create"]> | undefined;
+let glitter: Renderer["glitter"] | undefined;
+export const loaded = Promise.all([landscapes, tram.decode()]).then(async ([renderer]) => {
+  if (renderer) {
+    paint = renderer.create(backdrop, "tram");
+    glitter = renderer.glitter;
     return true;
   }
   const coast = asset("/coast.webp");
@@ -63,8 +66,8 @@ function pole(g: Context, x: number) {
 
 // Every frame is a function of scene time. Playback and GIF export can therefore
 // reproduce a crop without retaining a sequence of full-resolution screenshots.
-export function drawScene(g: Context, t: number, theme: number) {
-  paint?.(t, false, theme);
+export function drawScene(g: Context, t: number, sky: Sky) {
+  paint?.(t, false, sky);
   g.save();
   g.imageSmoothingEnabled = false;
   g.drawImage(backdrop, 0, 0, WIDTH, HEIGHT);
@@ -87,4 +90,5 @@ export function drawScene(g: Context, t: number, theme: number) {
     g.arc(x + axle + 5 * Math.cos(angle), 328 + 5 * Math.sin(angle), 1.2, 0, Math.PI * 2);
     g.fill();
   }
+  glitter?.(g, t, sky);
 }

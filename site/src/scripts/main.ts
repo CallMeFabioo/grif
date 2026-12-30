@@ -78,12 +78,12 @@ function start(text: ClientText) {
 
   function landscape(canvas: HTMLCanvasElement) {
     const drawing = add(canvas, () => {});
-    void landscapes.then((create) => {
-      if (!create) {
+    void landscapes.then((renderer) => {
+      if (!renderer) {
         if (canvas.classList.contains("panorama")) canvas.hidden = true;
         return;
       }
-      const paint = create(canvas, canvas.dataset["landscape"]!);
+      const paint = renderer.create(canvas, canvas.dataset["landscape"]!);
       drawing.paint = (time, calm) => paint(calm ? 2 : time, calm);
       drawing.stale = true;
     });

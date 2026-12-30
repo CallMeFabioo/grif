@@ -17,11 +17,11 @@ priv fn sparks(v: View, mut dst: [u32], x: i32, y: i32, age: i32, l: Light) {
 }
 
 /// Reveal a new sky from its sun, breaking the edge into small blocks.
-priv fn dissolve(v: View, mut dst: [u32], previous: [u32], age: i32) {
+priv fn dissolve(v: View, mut dst: [u32], previous: [u32], age: i32, center_y: i32) {
     if age < 0 || age >= 800 || previous.len() != dst.len() { return }
     let radius = age * (v.w + v.h) / 960
     for y in 0..v.h {
-        let dy = y - v.horizon + v.radius
+        let dy = y - center_y
         for x in 0..v.w {
             let dx = x - v.sun
             let edge = radius - noise(x / 4 + (y / 4) * 1024, 47)
@@ -50,13 +50,13 @@ pub fn paint(mut dst: [u32], w: i32, h: i32, clock: i32, mode: i32, px: i32, py:
         time: limit(clock, 0, 86400000), mode
     }
     let l = light(mode)
-    sky(v, mut dst, l, 0)
+    sky(v, mut dst, l, 0, false)
     clouds(v, mut dst, l)
     sea(v, mut dst, l)
-    harbor(v, mut dst, l)
+    harbor(v, mut dst, l, false)
     railway(v, mut dst, l)
     shore(v, mut dst, l)
-    dissolve(v, mut dst, previous, transition)
+    dissolve(v, mut dst, previous, transition, horizon - v.radius * 4 / 5)
     // The host samples the pointer at the display rate. Each older spark drifts up.
     for i in 0..(trail.len() / 2) {
         let x = trail[i * 2]

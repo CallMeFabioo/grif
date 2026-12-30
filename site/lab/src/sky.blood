@@ -34,7 +34,7 @@ priv fn light(mode: i32) -> Light {
     }
 }
 
-priv fn sky(v: View, mut dst: [u32], l: Light, rise: i32) {
+priv fn sky(v: View, mut dst: [u32], l: Light, rise: i32, tram: bool) {
     let r = v.radius
     let cy = v.horizon - r * 4 / 5 - rise
     let reach = r * 4
@@ -88,8 +88,9 @@ priv fn sky(v: View, mut dst: [u32], l: Light, rise: i32) {
         let age = (v.time + i * 2800 + 670) % 8500
         if age > 1500 { continue }
         for j in 0..80i32 {
-            let x = v.w * (9 - 2 * i) / 10 - age / 5 + j
-            let y = 10 + i * 13 + (age / 5 - j) * 2 / 5
+            let start = if tram { v.w / 2 + 123 - i * 24 } else { v.w * (9 - 2 * i) / 10 }
+            let x = start - age / 5 + j
+            let y = if tram { 8 + i * 5 + (age / 5 - j) / 5 } else { 10 + i * 13 + (age / 5 - j) * 2 / 5 }
             if j > 42 && noise(j, 3) == 1 { continue }
             dot(v, mut dst, x, y, blend(0xffffde, l.mid, j * 3))
             if j == 0 { star(v, mut dst, x, y, 2, 0xffffef) }

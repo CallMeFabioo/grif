@@ -2,8 +2,9 @@ import { clamp, type Context, type Rect, type Point } from "./draw";
 import { Recording } from "./recording";
 import { drawScene, TRAM } from "./scene";
 
-export interface Effects {
-  theme: number;
+import type { Sky } from "./journey";
+
+export interface Effects extends Sky {
   zoom: boolean;
   halo: boolean;
   mask?: Rect;
@@ -24,7 +25,7 @@ export function renderArea(g: Context, area: Rect, time: number, effects: Effect
     g.scale(1.75, 1.75);
     g.translate(-px, -py);
   }
-  drawScene(g, time, effects.theme);
+  drawScene(g, time, effects);
   g.restore();
   if (effects.mask) {
     const mask = effects.mask;

@@ -58,7 +58,7 @@ priv fn platform(v: View, mut dst: [u32]) {
 
 // Scene numbers are shared with the browser host in demo/journey.ts.
 @export("journey")
-pub fn journey(mut dst: [u32], w: i32, scene: i32, clock: i32, shift: i32, age: i32, theme: i32) {
+pub fn journey(mut dst: [u32], w: i32, scene: i32, clock: i32, shift: i32, age: i32, theme: i32, previous: [u32], transition: i32) {
     let h = if scene == 0 { 251 } else { 160 }
     if w < 320 || w > 960 || dst.len() < (w * h).to_u64() { return }
     let mode = if scene == 0 { limit(theme, 0, 2) } else if scene == 8 { 0 } else if scene == 7 { 1 } else { 2 }
@@ -81,12 +81,40 @@ pub fn journey(mut dst: [u32], w: i32, scene: i32, clock: i32, shift: i32, age: 
             haze: 0xffcf8d, water: 0x62427f, glint: 0xffd294, far: 0xae6484, near: 0x73436d
         }
     } else { light(mode) }
-    sky(v, mut dst, l, if moon { 40 } else { 0 })
+    let rise = if moon { 40 } else { 0 }
+    sky(v, mut dst, l, rise, scene == 0)
     clouds(v, mut dst, l)
     sea(v, mut dst, l)
-    harbor(v, mut dst, l)
-    if scene == 0 { tracks(v, mut dst); return }
+    harbor(v, mut dst, l, scene == 0)
+    if scene == 0 {
+        tracks(v, mut dst)
+        dissolve(v, mut dst, previous, transition, v.horizon - v.radius * 4 / 5 - rise)
+        return
+    }
     if scene != 7 && scene != 5 { railway(v, mut dst, l) }
     if scene == 3 { platform(v, mut dst) } else { shore(v, mut dst, l) }
     sparks(v, mut dst, w / 2, 110, age, l)
+}
+
+/// Transparent foreground above the tram, below the optional privacy mask.
+/// Each sample contains x, y, age in milliseconds and a click flag.
+@export("glitter")
+pub fn glitter(mut dst: [u32], theme: i32, samples: [i32]) {
+    if dst.len() != 680 * 251 { return }
+    let v = View { w: 680, h: 251, mode: theme, time: 0, horizon: 123, radius: 49, sun: 504 }
+    let l = light(theme)
+    for pixel in mut dst { pixel = 0u32 }
+    for i in 0..(samples.len() / 4) {
+        let x = samples[i * 4]
+        let y = samples[i * 4 + 1]
+        let age = samples[i * 4 + 2]
+        if x < 0 || y < 0 || x >= v.w || y >= v.h || age < 0 { continue }
+        if samples[i * 4 + 3] == 1 {
+            sparks(v, mut dst, x, y, age, l)
+        } else if age < 400 {
+            let dx = wave(x * 19 + y * 3 + age) * age / 9800
+            star(v, mut dst, x + dx, y - age / 28, (400 - age) / 180,
+                if x % 2 == 0 { l.disc } else { l.glint })
+        }
+    }
 }

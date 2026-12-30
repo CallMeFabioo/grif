@@ -1,7 +1,7 @@
 //! Harbor, rail viaduct and foreground silhouettes.
 namespace lab
 
-priv fn harbor(v: View, mut dst: [u32], l: Light) {
+priv fn harbor(v: View, mut dst: [u32], l: Light, tram: bool) {
     for layer in 0..3i32 {
         let c = if layer == 0 { l.far } else if layer == 1 { l.near } else { blend(l.near, 0x100f2d, 145) }
         let step = 4 + layer * 3
@@ -38,8 +38,10 @@ priv fn harbor(v: View, mut dst: [u32], l: Light) {
         }
     }
     for n in 0..8i32 {
-        let x = v.w - (v.time / 62 + n * 11 + v.w / 6) % (v.w + 70)
-        let y = v.horizon - v.radius + n * 3 + wave(v.time / 9 + n * 127) / 58
+        let lead = if tram { v.w / 2 - 65 } else { v.w / 6 }
+        let x = v.w - (v.time / (if tram { 39 } else { 62 }) + n * 11 + lead) % (v.w + 70)
+        let flight = if tram { 48 } else { v.horizon - v.radius }
+        let y = flight + n * 3 + wave(v.time / 9 + n * 127) / 58
         for wing in -4i32..=4i32 {
             let dy = wing.abs() * wave(v.time + n * 257) / 450
             dot(v, mut dst, x + wing, y - dy, 0x291741)
