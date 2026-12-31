@@ -37,21 +37,33 @@ function loadClip(address: string) {
 
 function confetti(diamond: HTMLElement) {
   diamond.replaceChildren();
-  for (let i = 0; i < 24; i++) {
+  const count = 28;
+  for (let i = 0; i < count; i++) {
     const piece = document.createElement("i");
     diamond.append(piece);
-    const angle = (i * Math.PI) / 12;
-    const radius = 24 + (i % 3) * 13;
-    const x = Math.cos(angle) * radius;
-    const y = Math.sin(angle) * radius;
-    const flight = piece.animate(
-      [
-        { transform: "translate(0, 0)" },
-        { transform: `translate(${x}px, ${y}px) rotate(90deg)`, opacity: 1, offset: 0.6 },
-        { transform: `translate(${x * 1.2}px, ${y + 14}px) rotate(180deg)`, opacity: 0 },
-      ],
-      { duration: 650, easing: "ease-out" },
-    );
+    const angle = ((i + Math.random()) * 2 * Math.PI) / count;
+    const speed = 100 + Math.random() * 180;
+    const vx = Math.cos(angle) * speed;
+    const vy = Math.sin(angle) * speed - 150;
+    const lifetime = 0.72 + Math.random() * 0.46;
+    const phase = Math.random() * Math.PI * 2;
+    const spin = (Math.random() < 0.5 ? -1 : 1) * (180 + Math.random() * 450);
+
+    // Air drag slows the initial burst. Gravity takes over as the paper flutters down.
+    const frames = Array.from({ length: 21 }, (_, step) => {
+      const progress = step / 20;
+      const t = progress * lifetime;
+      const travel = (1 - Math.exp(-4 * t)) / 4;
+      const flutter = Math.sin(phase + 13 * t) * 7 * progress;
+      const x = vx * travel + flutter;
+      const y = vy * travel + 155 * (t - travel);
+      const turn = phase + t * (10 + (i % 7));
+      return {
+        transform: `translate(${x}px, ${y}px) rotate(${spin * t}deg) rotateX(${turn}rad)`,
+        opacity: Math.min(1, (1 - progress) * 4),
+      };
+    });
+    const flight = piece.animate(frames, { duration: lifetime * 1000 });
     flight.onfinish = () => piece.remove();
   }
 }

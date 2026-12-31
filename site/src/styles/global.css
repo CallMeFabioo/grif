@@ -1121,8 +1121,17 @@ html[data-grif="saved"] .tools {
   position: absolute;
   pointer-events: none;
   width: 4px;
-  height: 4px;
+  height: 7px;
   background: var(--apricot);
+}
+.diamond i:nth-child(even) {
+  width: 3px;
+  height: 5px;
+}
+.diamond i:nth-child(5n) {
+  height: 4px;
+  border-radius: 50%;
+  background: #72eccd;
 }
 .diamond i:nth-child(3n) {
   background: #ff98bb;
