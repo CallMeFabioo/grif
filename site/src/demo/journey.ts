@@ -54,13 +54,6 @@ async function load() {
     let lastTheme = -1;
     let lastTransition: Sky["transition"];
     let cachedSky: Sky["transition"];
-    let burst = -1200;
-    canvas
-      .closest("[data-group]")
-      ?.querySelector(".rows")
-      ?.addEventListener("click", () => {
-        burst = performance.now();
-      });
     return (seconds: number, calm = false, sky?: Sky) => {
       const theme = sky?.theme ?? 0;
       const transition = sky?.transition;
@@ -106,7 +99,7 @@ async function load() {
         id,
         clock,
         shift,
-        calm ? -1 : clock - burst,
+        -1,
         theme,
         previous,
         transition ? width * height : 0,

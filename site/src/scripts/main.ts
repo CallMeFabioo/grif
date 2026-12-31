@@ -35,6 +35,27 @@ function loadClip(address: string) {
   return url;
 }
 
+function confetti(diamond: HTMLElement) {
+  diamond.replaceChildren();
+  for (let i = 0; i < 24; i++) {
+    const piece = document.createElement("i");
+    diamond.append(piece);
+    const angle = (i * Math.PI) / 12;
+    const radius = 24 + (i % 3) * 13;
+    const x = Math.cos(angle) * radius;
+    const y = Math.sin(angle) * radius;
+    const flight = piece.animate(
+      [
+        { transform: "translate(0, 0)" },
+        { transform: `translate(${x}px, ${y}px) rotate(90deg)`, opacity: 1, offset: 0.6 },
+        { transform: `translate(${x * 1.2}px, ${y + 14}px) rotate(180deg)`, opacity: 0 },
+      ],
+      { duration: 650, easing: "ease-out" },
+    );
+    flight.onfinish = () => piece.remove();
+  }
+}
+
 function start(text: ClientText) {
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const drawings: Drawing[] = [];
@@ -124,6 +145,7 @@ function start(text: ClientText) {
     for (const button of buttons) {
       button.addEventListener("click", () => {
         chosen = button;
+        if (!motion.matches) confetti(button.querySelector<HTMLElement>(".diamond")!);
         // The chosen recording starts from its beginning.
         if (video.src) video.currentTime = 0;
         play();

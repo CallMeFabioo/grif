@@ -72,6 +72,8 @@ h1 span::after {
   box-shadow: 0 3px #0d0a25;
 }
 .button:hover,
+.button.primary:hover,
+.button.plain:hover,
 .top .button:hover,
 .card .button:hover,
 .tools button:hover,
@@ -186,7 +188,7 @@ kbd {
 .group-title {
   align-items: end;
 }
-.rows button::before {
+.diamond::before {
   border-color: #8e7dac;
   border-radius: 4px;
   transform: rotate(45deg);
@@ -201,7 +203,7 @@ kbd {
   border-color: #f3b99588;
   box-shadow: 0 3px #090823;
 }
-.rows button[aria-pressed="true"]::before {
+.rows button[aria-pressed="true"] .diamond::before {
   background: var(--apricot);
   box-shadow: 0 0 14px #ffae73;
   border-color: var(--apricot);

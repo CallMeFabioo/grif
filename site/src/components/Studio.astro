@@ -14,9 +14,7 @@ const { client, demo, sample } = Astro.props.copy;
         <canvas width="466" height="256" aria-hidden="true" data-sample></canvas>
       </div>
       <div class="transport">
-        <button data-play type="button" aria-label={client.playSample}>
-          ▶
-        </button>
+        <button class="playback" data-play type="button" aria-label={client.playSample}></button>
         <strong data-source data-own={demo.own}>
           {demo.sample}
         </strong>
@@ -97,9 +95,12 @@ const { client, demo, sample } = Astro.props.copy;
       <div class="bubble" hidden>
         <canvas width="466" height="256" aria-label={sample.filename} role="img"></canvas>
         <div>
-          <button type="button" data-chat-play aria-label={client.playSample}>
-            ▶
-          </button>
+          <button
+            type="button"
+            class="playback"
+            data-chat-play
+            aria-label={client.playSample}
+          ></button>
           <button type="button" data-remove>
             {demo.remove}
           </button>

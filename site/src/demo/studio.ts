@@ -40,7 +40,7 @@ export function setupStudio(text: ClientText, onEdit: () => void) {
 
   const setPlay = (control: HTMLButtonElement, active: boolean) => {
     control.ariaLabel = active ? text.pauseSample : text.playSample;
-    control.textContent = active ? "Ⅱ" : "▶";
+    control.toggleAttribute("data-playing", active);
   };
   function show(frame: number) {
     clip.draw(sample.getContext("2d")!, frame);

@@ -431,7 +431,7 @@ export class Recorder {
     this.#speed.hidden = phase !== "saved";
     this.#motion.disabled = phase === "recording" || phase === "selecting";
     const playing = this.#playing || phase === "recording";
-    this.#motion.textContent = playing ? "Ⅱ" : "▶";
+    this.#motion.toggleAttribute("data-playing", playing);
     this.#motion.ariaLabel = playing ? text.freeze : text.animate;
     this.#first.disabled =
       this.#second.disabled =
