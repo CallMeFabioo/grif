@@ -6,5 +6,14 @@
   Strict-Transport-Security: max-age=31536000
   X-Content-Type-Options: nosniff
 
+/
+  Cache-Control: public, no-cache, no-transform
+
+/en/
+  Cache-Control: public, no-cache, no-transform
+
+/404.html
+  Cache-Control: public, no-cache, no-transform
+
 /_astro/*
   Cache-Control: public, max-age=31536000, immutable

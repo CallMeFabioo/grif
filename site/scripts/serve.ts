@@ -20,10 +20,10 @@ const types: Record<string, string> = {
   ".xml": "application/xml",
 };
 
-const rules: { prefix: string; headers: [string, string | null][] }[] = [];
+const rules: { pattern: string; headers: [string, string | null][] }[] = [];
 for (const line of (await readFile(join(root, "_headers"), "utf8")).split("\n")) {
   const separator = line.indexOf(":");
-  if (line.startsWith("/")) rules.push({ prefix: line.trim().replace(/\*$/, ""), headers: [] });
+  if (line.startsWith("/")) rules.push({ pattern: line.trim(), headers: [] });
   else if (line.trim().startsWith("! ")) rules.at(-1)?.headers.push([line.trim().slice(2), null]);
   // This one would force HTTPS on every other port of the computer that runs this.
   else if (separator > 0 && !line.includes("Strict-Transport-Security")) {
@@ -44,8 +44,8 @@ for (const line of (await readFile(join(root, "_redirects"), "utf8")).split(/\r?
 
 createServer(async (request, response) => {
   const { pathname } = new URL(request.url ?? "/", "http://localhost");
-  for (const { prefix, headers } of rules) {
-    if (pathname.startsWith(prefix))
+  for (const { pattern, headers } of rules) {
+    if (pattern.endsWith("*") ? pathname.startsWith(pattern.slice(0, -1)) : pathname === pattern)
       for (const [name, value] of headers) {
         if (value === null) response.removeHeader(name);
         else response.setHeader(name, value);
